@@ -88,6 +88,7 @@ private fun RelayDeps.closeLink(link: VoiceLink, reason: String) {
 private fun RelayDeps.sendRoster(roomId: String, only: VoiceLink? = null) {
     synchronized(voice.roomLockFor(roomId)) {
         val roster = (if (only != null) voice.sentRosters[roomId] else null) ?: voice.participants(roomId)
+        val previous = voice.sentRosters[roomId]
         if (roster.isEmpty()) {
             voice.sentRosters.remove(roomId)
             voice.roomSpaces.remove(roomId)
@@ -96,8 +97,13 @@ private fun RelayDeps.sendRoster(roomId: String, only: VoiceLink? = null) {
         }
         val text = MjolnirJson.encodeToString(VoiceRoster.serializer(), VoiceRoster(participants = roster))
         val targets = if (only != null) listOf(only) else roster.mapNotNull { id -> voice.linkOf(id)?.takeIf { it.roomId == roomId } }
-        // Rosters are rare; a socket that lets them pile up is stuck, and is cut (it may reconnect within the grace).
-        for (l in targets) if (!l.control.trySend(text).isSuccess) l.session.cancel()
+        for (l in targets) {
+            // Control frames go out first, so audio still queued under the old order would follow the new roster and be
+            // credited to whoever now has its index: drop it (stale audio is worthless anyway).
+            if (roster != previous) l.dropQueuedAudio()
+            // Rosters are rare; a socket that lets them pile up is stuck, and is cut (it may reconnect within the grace).
+            if (!l.control.trySend(text).isSuccess) l.session.cancel()
+        }
     }
 }
 

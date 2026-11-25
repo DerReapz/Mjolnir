@@ -136,6 +136,33 @@ class VoiceSocketTest {
         listOf(sa, sb, sc).forEach { it.close() }
     }
 
+    /** Audio queued for a receiver under the old roster is dropped when a new roster goes out, so no index points at the wrong person. */
+    @Test fun noAudioIndexedByAnOldRosterFollowsANewOne() = relayTest {
+        val a = register("A"); val b = register("B"); val c = register("C")
+        val lounge = lounge(spaceOf(a, b, c))
+        val sa = voice(a, lounge); sa.awaitRoster(a)
+        val sb = voice(b, lounge); sb.awaitRoster(a, b)
+        sa.awaitRoster(a, b)
+        // B stops reading; A sends until B's queue is full.
+        val payload = ByteArray(1275) { 0x55 }
+        var n = 0
+        while (deps.voice.dropped(b.deviceId) == 0 && n < 5000) {
+            sa.send(Frame.Binary(true, byteArrayOf((n shr 8).toByte(), n.toByte()) + payload)); n++
+            if (n % 16 == 0) delay(5)
+        }
+        assertTrue(deps.voice.dropped(b.deviceId) > 0, "B never backed up in $n frames")
+        val sc = voice(c, lounge); sc.awaitRoster(a, b, c)
+        // B reads again: whatever came before the new roster, nothing follows it (A has stopped sending).
+        withTimeout(20_000) {
+            while (true) {
+                val f = sb.incoming.receive()
+                if (f is Frame.Text && MjolnirJson.decodeFromString(VoiceRoster.serializer(), f.readText()).participants.size == 3) break
+            }
+        }
+        assertNull(sb.nextFrameOrNull(500), "audio queued under the old roster came after the new one")
+        listOf(sa, sb, sc).forEach { it.close() }
+    }
+
     @Test fun ninthJoinIsRefused() = relayTest(limits = RelayLimits(maxVoicePerRoom = 2)) {
         val a = register("A"); val b = register("B"); val c = register("C")
         val lounge = lounge(spaceOf(a, b, c))

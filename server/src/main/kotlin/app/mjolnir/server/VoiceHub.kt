@@ -22,6 +22,11 @@ class VoiceLink(val deviceId: String, val roomId: String, val session: WebSocket
         if (audio.trySend(frame).isSuccess) queued.incrementAndGet() else dropped.incrementAndGet()
     }
 
+    /** Drops the audio queued and not yet being written (a new roster is about to go out). */
+    internal fun dropQueuedAudio() {
+        while (audio.tryReceive().isSuccess) queued.decrementAndGet()
+    }
+
     companion object {
         const val AUDIO_QUEUE = 16
         const val CONTROL_QUEUE = 32
