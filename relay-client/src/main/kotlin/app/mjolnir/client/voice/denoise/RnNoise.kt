@@ -69,11 +69,11 @@ class RnNoise(weights: RnnWeights = RnnWeights.bundled()) {
      * [gainFloor] is a linear minimum band gain: 0 is RNNoise's normal output, 1 passes the input through (delayed by
      * the look-behind). Each band gain is clamped to at least the floor before interpolation, and the floor's share of
      * whatever RNNoise's high-pass and pitch filter took away from the input is put back, so a floor of 1 reproduces
-     * the input.
+     * the input. A NaN floor counts as 0.
      */
     fun processHalf(input: FloatArray, output: FloatArray, gainFloor: Float = 0f): Float {
         require(input.size >= FRAME_SIZE && output.size >= FRAME_SIZE) { "a half is $FRAME_SIZE samples" }
-        val floor = gainFloor.coerceIn(0f, 1f)
+        val floor = if (gainFloor.isNaN()) 0f else gainFloor.coerceIn(0f, 1f)
         biquad(input)
         if (floor > 0f) {
             System.arraycopy(rawAnalysisMem, 0, win, 0, FRAME_SIZE)
@@ -114,6 +114,15 @@ class RnNoise(weights: RnnWeights = RnnWeights.bundled()) {
         }
         frameSynthesis(output)
         return vadProb
+    }
+
+    /**
+     * Copies into [out] ([RNNOISE_FRAME] samples) the processed output still owed to the next half: the last frame's
+     * second half, already faded out by the synthesis window. Mixed with the next half of some other signal faded in
+     * by the window's rising half, it crossfades out of the model without running it again.
+     */
+    internal fun pendingOutput(out: FloatArray) {
+        System.arraycopy(synthesisMem, 0, out, 0, FRAME_SIZE)
     }
 
     /** Clears all stream state, as if newly created. */
