@@ -87,6 +87,7 @@ class VoiceViewModelTest {
         vm.spacesLoaded(fake.spaces())
         // Voice shows once the first list is in (supported and rooms reach the UI as separate updates).
         eventually("rooms listed") { vm.ui.value.supported && vm.ui.value.rooms["s1"]?.map { it.name } == listOf("Lounge", "Games") }
+        eventually("own id read") { vm.ui.value.selfId == fake.me.deviceId } // read on io: canManage needs it
         val ui = vm.ui.value
         assertTrue(ui.supported)
         assertEquals(listOf("Crew"), ui.spaces.map { it.name })
