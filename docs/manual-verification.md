@@ -86,13 +86,16 @@ Needs a PC (A, admin), a phone (B) and, for the late-joiner check, a third devic
 
 ## Voice rooms
 Needs two PCs (A, B) and a phone (C) in one space, plus a spare device or enough accounts to fill a room; all on the updated relay and apps. Use headphones on the PCs.
+- **Windows microphone access:** on each Windows PC, *Settings → Privacy & security → Microphone → Let desktop apps access your microphone* must be on; otherwise the PC joins but sends only silence.
 - **Lounge:** every device sees the `Lounge` voice room on the Chats tab. Everyone who joins hears everyone else.
 - **Rings:** the speaker's ring lights up on every device while they talk and goes out when they stop.
-- **Push-to-talk on the PC:** on A, hold `` ` `` (the window focused, not typing in a text box): B and C hear A; release and they don't. Repeat holding the on-screen button. Switch to *Open mic* and back; the headphones hint `Use headphones to avoid echo` shows.
+- **Push-to-talk on the PC:** on A, hold `` ` `` (the window focused, not typing in a text box): B and C hear A; release and they don't. Repeat holding the on-screen button. Switch to *Open mic* and back; the headphones hint `Use headphones to avoid echo` shows (on the PC only; the phone never shows it).
 - **Phone with the screen off:** join on C, lock the screen: voice continues and the notification `Mjolnir voice — Lounge` stays.
 - **Notification actions:** *Mute* on the notification mutes C (others stop hearing C); *Leave* leaves the room and dismisses the notification.
-- **Speaker:** C uses the loudspeaker; connect a headset and the sound moves to it.
-- **Full room:** with 8 people in `Lounge` (or the limit set by `MJOLNIR_MAX_VOICE`), a 9th sees `Lounge is full (8/8)`.
+- **Muted icon:** mute A: 🔇 shows next to A on B and C as well as on A; unmute and it goes.
+- **Speaker:** C uses the loudspeaker; plug in a wired headset or connect a Bluetooth headset during the call and the sound moves to it; disconnect it and the sound goes back to the loudspeaker.
+- **Full room:** with 8 people in `Lounge` (or the limit set by `MJOLNIR_MAX_VOICE`), a 9th sees `Lounge is full (8/8)`. Quickest on a test relay started with `MJOLNIR_MAX_VOICE=2`: A and B join, C sees `Lounge is full (2/2)`.
+- **Quitting:** quit A from the tray while in a room: B and C see A leave at once (not 10 s later).
 - **Reconnect:** turn C's Wi-Fi off and on: it shows `Reconnecting…` and rejoins by itself. Off for more than 30 s shows `You left Lounge (connection lost)`.
 - **Removed from the space:** remove C from the space; C drops out of voice.
 - **Manage:** create a room with *New voice room*; its creator and the admin can rename and delete it (`Delete {room}? Anyone in it is disconnected.`), another member cannot.

@@ -57,10 +57,10 @@ Chats are private conversations inside a space. Only the chat's members and the 
 Voice rooms are live group calls inside a space, for talking while you work or play. They sit beside the channels on the *Chats* tab.
 
 - **Rooms:** every space has a voice room called `Lounge`. Anyone in the space can add more with *New voice room*; the room's creator or the space admin can rename or delete one. Only members of the space can join, and everyone in the space sees who is in each room.
-- **Limits:** up to `MJOLNIR_MAX_VOICE` people in a room (default 8, at most 16); a ninth person sees `Lounge is full (8/8)`. You are in one room at a time: joining another leaves the first.
-- **Join and leave:** *Join voice* on a room, *Leave* to go. A ring lights up around whoever is speaking.
+- **Limits:** up to `MJOLNIR_MAX_VOICE` people in a room (default 8, at most 16); a ninth person sees `Lounge is full (8/8)` (with the default limit). You are in one room at a time: joining another leaves the first.
+- **Join and leave:** *Join voice* on a room, *Leave* to go. A ring lights up around whoever is speaking, and 🔇 shows next to anyone who is muted.
 - **On the PC:** push-to-talk by default. Hold `` ` `` (when you are not typing in a text box) or hold the on-screen button to talk. Switch to *Open mic* in the voice panel if you prefer. Use headphones to avoid echo (the app reminds you).
-- **On the phone:** open mic by default; *Mute* switches yourself off. Voice keeps running with the screen off, shown by a notification with *Mute* and *Leave*. The phone uses the loudspeaker unless a headset is connected. The first join asks for the microphone permission.
+- **On the phone:** open mic by default; *Mute* switches yourself off. Voice keeps running with the screen off, shown by a notification with *Mute* and *Leave*. The phone uses the loudspeaker unless a headset (wired, USB or Bluetooth) is connected, and follows a headset connected or disconnected during the call. The first join asks for the microphone permission.
 - **Network:** the audio goes through your relay over the existing HTTPS address, so there are no new ports and no reverse-proxy changes. It is never stored.
 - **Dropped connection:** the app reconnects for up to 30 seconds (`Reconnecting…`). The relay keeps your seat for 10 seconds, so a quick blip puts you straight back; after 30 seconds you see `You left {room} (connection lost)`.
 - **Old apps and relays:** apps from before this feature ignore voice. A new app on an old relay hides Voice.
