@@ -137,7 +137,7 @@ The owner wants something like NVIDIA RTX Voice: machine-learning noise removal,
    - **Learning:** the speaker-to-mic leak is measured only during far-end-only moments (others' playout above −40 dBFS and mic voice probability below 0.3). It is averaged over the call.
    - **Remembered** per output device, keyed by the speaker name ("Windows default" counts as one).
    - **Headphones:** if the measured leak is below −45 dB, Auto applies 0 dB.
-   - Auto amount = clamp(leak + 20 dB, 0, 30).
+   - Auto amount = clamp(leak + 45 dB, 0, 30).
    - **Double talk:** mic energy more than 6 dB above the predicted echo level.
 4. **Wiring:**
    - `VoiceSession` gets a shared `FarEndReference`. The playout loop writes each mixed frame's level and timestamp; capture reads it.
