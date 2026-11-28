@@ -223,12 +223,26 @@ class VoiceController(
 
     /**
      * Reopens the microphone and speaker from [audio] for the call (a device chosen in settings mid-call): only the
-     * audio devices restart; the room link stays. Nothing happens when not in voice.
+     * audio devices restart; the room link stays. Returns true when switched. When [audio] can't open one of them,
+     * whatever was opened is stopped again and the call carries on, on its old devices: false. Nothing happens when
+     * not in voice (false).
      */
-    fun switchDevices(): Unit = synchronized(lock) {
-        val s = session ?: return
-        if (s.state.value is VoiceState.Ended) return
-        s.switchDevices(audio.input(), audio.output(), audio.deviceKey())
+    fun switchDevices(): Boolean = synchronized(lock) {
+        val s = session ?: return false
+        if (s.state.value is VoiceState.Ended) return false
+        val input = try {
+            audio.input()
+        } catch (e: Exception) {
+            return false
+        }
+        val output = try {
+            audio.output()
+        } catch (e: Exception) {
+            runCatching { input.stop() } // never left open: a hot mic
+            return false
+        }
+        s.switchDevices(input, output, audio.deviceKey())
+        true
     }
 
     private fun ClarityChain.status() = ClarityStatus(

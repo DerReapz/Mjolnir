@@ -87,6 +87,7 @@ class VoiceSessionTest {
 
     private val full = VoiceClaritySettings(noiseAuto = false, noiseStrength = 100)
     private val off = VoiceClaritySettings(noiseAuto = false, noiseStrength = 0)
+    private val low = VoiceClaritySettings(noiseAuto = false, noiseStrength = 15)
 
     private suspend fun eventually(what: String, timeoutMs: Long = 15_000, cond: () -> Boolean) {
         withTimeoutOrNull(timeoutMs) { while (!cond()) delay(20) }
@@ -462,5 +463,96 @@ class VoiceSessionTest {
             fun recentFar(): Float { val now = System.nanoTime() / 1_000_000; return (0..200 step 5).maxOf { c.far.levelAt(now - it) } }
             eventually("the echo chain sees B's audio") { recentFar() > -30f }
         } finally { pa.session.leave(); pb.session.leave() }
+    }
+
+    /**
+     * At a low strength (15%: a −6 dB floor) the cleaned fan stays well above the level detector's −45 dBFS, so only
+     * the voice probability keeps it out: this fails if the open-mic probability gate is removed.
+     */
+    @Test fun lowStrengthNoiseIsKeptOutByTheVoiceGate() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val clip = ClipMic(ClarityTestAudio.clip("noise_only"))
+        val c = chain()
+        val pa = party(a, room, scope, openMic = true, input = clip, clarity = c, settings = { low })
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            val from = clip.reads
+            val levels = mutableListOf<Float>()
+            while (clip.reads < from + 150) {
+                assertTrue(a.id !in pa.session.speaking.value, "A's ring stays off")
+                levels += c.outputLevelDb
+                delay(20)
+            }
+            assertTrue(levels.average() > -40, "the cleaned fan is over the level threshold: ${levels.average()} dBFS")
+            assertEquals(0, pa.sent.get(), "noise alone is not sent")
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
+    @Test fun lowStrengthSpeechIsSent() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val pa = party(a, room, scope, openMic = true, input = ClipMic(ClarityTestAudio.clip("speech_fan")), clarity = chain(), settings = { low })
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            eventually("A's speech is sent") { pa.sent.get() > 10 }
+            eventually("A shows speaking") { a.id in pb.session.speaking.value }
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
+    /** A microphone whose read takes [readMs] and ignores stop (a device mid-read); records when reads end. */
+    private class SlowMic(private val readMs: Long) : AudioInput {
+        @Volatile var startedAt = -1L
+        @Volatile var lastReadEnd = -1L
+        @Volatile var stopped = false
+        override fun start() { startedAt = System.nanoTime() }
+        override fun read(into: ShortArray): Int {
+            if (stopped) return -1
+            Thread.sleep(readMs)
+            into.fill(0)
+            lastReadEnd = System.nanoTime()
+            return into.size
+        }
+        override fun stop() { stopped = true }
+    }
+
+    /** A speaker whose write takes [writeMs]; records when it started and stopped. */
+    private class SlowSpeaker(private val writeMs: Long) : AudioOutput {
+        @Volatile var startedAt = -1L
+        @Volatile var stoppedAt = -1L
+        override fun start() { startedAt = System.nanoTime() }
+        override fun write(pcm: ShortArray) { Thread.sleep(writeMs) }
+        override fun stop() { if (stoppedAt < 0) stoppedAt = System.nanoTime() }
+    }
+
+    /** Two switches back to back: each loop waits for the whole chain before it, so devices never overlap. */
+    @Test fun quickSwitchesNeverOverlap() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val links = VoiceLinkFactory { onRoster, _ ->
+            object : VoiceLink {
+                val reason = CompletableDeferred<String?>()
+                override fun send(seq: Int, opus: ByteArray) {}
+                override fun close() { reason.complete(null) }
+                override val closeReason: Deferred<String?> = reason
+            }.also { onRoster(app.mjolnir.protocol.VoiceRoster(participants = listOf("me"))) }
+        }
+        val mic1 = SlowMic(300); val speaker1 = SlowSpeaker(300)
+        try {
+            val session = VoiceSession(links, mic1, speaker1, scope, selfId = "me", clarity = chain(), claritySettings = { full })
+            session.awaitState(VoiceState.Live)
+            eventually("the first devices are busy") { mic1.startedAt > 0 && speaker1.startedAt > 0 }
+            delay(50) // mid-read and mid-write
+            val mic2 = SlowMic(20); val speaker2 = SlowSpeaker(20)
+            val mic3 = SlowMic(20); val speaker3 = SlowSpeaker(20)
+            session.switchDevices(mic2, speaker2)
+            session.switchDevices(mic3, speaker3)
+            eventually("the last devices start") { mic3.startedAt > 0 && speaker3.startedAt > 0 }
+            assertTrue(mic2.startedAt < 0 && speaker2.startedAt < 0, "the skipped devices never start")
+            assertTrue(mic1.lastReadEnd in 1..mic3.startedAt, "the old capture loop ended before the newest started")
+            assertTrue(speaker1.stoppedAt in 1..speaker3.startedAt, "the old playout loop ended before the newest started")
+            delay(200)
+            assertEquals(VoiceState.Live, session.state.value, "nothing threw")
+            session.leave()
+        } finally { scope.cancel() }
     }
 }

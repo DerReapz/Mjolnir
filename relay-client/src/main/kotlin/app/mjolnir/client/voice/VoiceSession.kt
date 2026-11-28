@@ -15,6 +15,8 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -320,8 +322,8 @@ class VoiceSession(
         var sending = false
         var started = false
         try {
-            after?.join()
-            if (ended.get()) return
+            awaitPredecessor(after)
+            if (ended.get() || !currentCoroutineContext().isActive) return
             if (chain != null) {
                 // Here, on the capture thread with no frame in flight: onCallStart isn't thread-safe.
                 if (!callStarted) chain.onCallStart(speakerKey) else chain.echo.onCallStart(speakerKey)
@@ -386,8 +388,8 @@ class VoiceSession(
         val silence = ShortArray(OpusCodec.FRAME_SAMPLES)
         val far = clarity?.far
         try {
-            after?.join()
-            if (ended.get()) return
+            awaitPredecessor(after)
+            if (ended.get() || !currentCoroutineContext().isActive) return
             output.start()
             while (currentCoroutineContext().isActive && !ended.get()) {
                 ticker.awaitTick()
@@ -421,6 +423,15 @@ class VoiceSession(
         } finally {
             runCatching { output.stop() }
         }
+    }
+
+    /**
+     * Waits for the loop this one replaces to end, even if this one is cancelled meanwhile (a second quick switch):
+     * the loop after it then waits here too, so each loop waits for the whole chain before it and two loops never
+     * run at once (the chain, the codec, the ticker and the devices aren't thread-safe).
+     */
+    private suspend fun awaitPredecessor(after: Job?) {
+        if (after != null) withContext(NonCancellable) { after.join() }
     }
 
     /**

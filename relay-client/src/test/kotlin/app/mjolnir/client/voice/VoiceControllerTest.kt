@@ -35,8 +35,9 @@ class VoiceControllerTest {
     private class Audio(private val aec: Boolean = false) : VoiceAudioFactory {
         val mics = mutableListOf<FakeMic>(); val speakers = mutableListOf<FakeSpeaker>()
         @Volatile var key = "Speakers"
+        @Volatile var outputFails = false
         override fun input(): AudioInput = FakeMic().also { mics += it }
-        override fun output(): AudioOutput = FakeSpeaker().also { speakers += it }
+        override fun output(): AudioOutput { if (outputFails) error("no speaker"); return FakeSpeaker().also { speakers += it } }
         override fun hasPlatformEchoCanceller(): Boolean = aec
         override fun deviceKey(): String = key
     }
@@ -355,5 +356,25 @@ class VoiceControllerTest {
             delay(100)
             assertEquals(-18f, stored["Speakers"])
         } finally { scope.cancel() }
+    }
+
+    /** A speaker that can't be opened: the new microphone is closed again and the call stays on its old devices. */
+    @Test fun failedSwitchClosesTheNewMicAndKeepsTheOldDevices() = test { fake, c, audio ->
+        c.join(fake.addVoiceRoom("s1", "Lounge"))
+        fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+        eventually("live") { c.active.value?.state == VoiceState.Live }
+        eventually("capture started") { audio.mics.single().started }
+        audio.outputFails = true
+        assertFalse(c.switchDevices(), "not switched")
+        assertEquals(2, audio.mics.size)
+        assertTrue(audio.mics[1].stopped, "the new microphone was closed")
+        assertFalse(audio.mics[1].started)
+        delay(200)
+        assertFalse(audio.mics[0].stopped, "still on the old microphone")
+        assertFalse(audio.speakers[0].stopped, "and the old speaker")
+        assertEquals(VoiceState.Live, c.active.value?.state)
+        audio.outputFails = false
+        assertTrue(c.switchDevices())
+        c.leave()
     }
 }
