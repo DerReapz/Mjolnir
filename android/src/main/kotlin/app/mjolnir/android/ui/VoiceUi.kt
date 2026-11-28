@@ -140,8 +140,8 @@ internal fun VoicePanel(voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: 
                 )
             }
         }
-        if (active.openMic) Text(Messages.USE_HEADPHONES, color = Forge.Muted, fontSize = 13.sp)
-        else HoldToTalkButton(active.talking, actions.onTalking)
+        // No headphones hint here: the phone's voice-communication audio cancels echo (the hint is the PC's).
+        if (!active.openMic) HoldToTalkButton(active.talking, actions.onTalking)
     }
 }
 

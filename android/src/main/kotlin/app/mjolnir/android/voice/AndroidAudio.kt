@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -14,6 +15,8 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import app.mjolnir.client.RelayApi
 import app.mjolnir.client.voice.AudioInput
@@ -74,6 +77,27 @@ internal class CommunicationMode(private val apply: (on: Boolean) -> Unit) {
     }
 }
 
+/** API 31's `AudioDeviceInfo.TYPE_BLE_HEADSET`, spelled out so it compiles to the same value below it. */
+private const val TYPE_BLE_HEADSET = 26
+
+/** Communication devices by preference: a headset of any kind before the loudspeaker. */
+private val COMMUNICATION_PREFERENCE = listOf(
+    TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+)
+
+/** What counts as a headset below Android 12 (the loudspeaker goes off while one is connected). */
+private val HEADSET_TYPES = setOf(
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_USB_HEADSET, TYPE_BLE_HEADSET,
+)
+
+/** Android 12+: the type of the communication device to use among [available], or null to leave the default route. */
+internal fun chooseCommunicationType(available: Collection<Int>): Int? = COMMUNICATION_PREFERENCE.firstOrNull { it in available }
+
+/** Below Android 12: whether the loudspeaker should be on with these outputs connected. */
+internal fun speakerphoneFor(outputs: Collection<Int>): Boolean = outputs.none { it in HEADSET_TYPES }
+
 /**
  * The microphone and speaker of voice sessions: `AudioRecord` on `VOICE_COMMUNICATION` (the platform's echo canceller and
  * noise suppressor attached when the phone has them) and `AudioTrack` for voice communication, both 48 kHz mono 16-bit.
@@ -85,41 +109,71 @@ class AndroidAudioFactory(context: Context) : VoiceAudioFactory {
     private val mode = CommunicationMode(::setCommunication)
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousSpeaker = false
+    /** Guards the routing, which runs both from [setCommunication] and from device changes on the main thread. */
+    private val routeLock = Any()
+    private var routing = false
+
+    /** Headsets plugged in or out (or Bluetooth connecting) during a call move the call there. */
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = reroute()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = reroute()
+    }
 
     override fun input(): AudioInput = AndroidAudioInput(appContext, mode)
     override fun output(): AudioOutput = AndroidAudioOutput(mode)
 
-    /** Under [CommunicationMode]'s lock. Without a headset the room plays on the loudspeaker, not the earpiece. */
+    /** Under [CommunicationMode]'s lock: on for the first open device, off (everything restored) when the last one closes. */
     @Suppress("DEPRECATION") // isSpeakerphoneOn: the way to route below Android 12
     private fun setCommunication(on: Boolean) {
         val am = audioManager ?: return
-        try {
-            if (on) {
-                previousMode = am.mode
-                am.mode = AudioManager.MODE_IN_COMMUNICATION
-                if (Build.VERSION.SDK_INT >= 31) {
-                    val devices = am.availableCommunicationDevices
-                    if (devices.none { it.type in HEADSET_TYPES }) {
-                        devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let(am::setCommunicationDevice)
-                    }
+        synchronized(routeLock) {
+            try {
+                if (on) {
+                    previousMode = am.mode
+                    if (Build.VERSION.SDK_INT < 31) previousSpeaker = am.isSpeakerphoneOn
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    routing = true
+                    route(am)
+                    am.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
                 } else {
-                    previousSpeaker = am.isSpeakerphoneOn
-                    if (am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in HEADSET_TYPES }) am.isSpeakerphoneOn = true
+                    routing = false
+                    am.unregisterAudioDeviceCallback(deviceCallback)
+                    if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else am.isSpeakerphoneOn = previousSpeaker
+                    am.mode = previousMode
                 }
-            } else {
-                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice() else am.isSpeakerphoneOn = previousSpeaker
-                am.mode = previousMode
+            } catch (_: RuntimeException) {
+                // Routing is best effort; the session still runs on the default route.
             }
-        } catch (_: RuntimeException) {
-            // Routing is best effort; the session still runs on the default route.
         }
     }
 
-    private companion object {
-        val HEADSET_TYPES = setOf(
-            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_USB_HEADSET, 26 /* TYPE_BLE_HEADSET (API 31) */,
-        )
+    private fun reroute() {
+        val am = audioManager ?: return
+        synchronized(routeLock) {
+            if (!routing) return
+            try {
+                route(am)
+            } catch (_: RuntimeException) {
+            }
+        }
+    }
+
+    /**
+     * Under [routeLock]. Android 12+: the best communication device (a headset by preference, else the loudspeaker, never
+     * the earpiece). Below: the loudspeaker unless a headset is connected.
+     */
+    @Suppress("DEPRECATION")
+    private fun route(am: AudioManager) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val devices = am.availableCommunicationDevices
+            val type = chooseCommunicationType(devices.map { it.type })
+            val device = devices.firstOrNull { it.type == type }
+            if (device == null) am.clearCommunicationDevice()
+            else if (am.communicationDevice?.id != device.id) am.setCommunicationDevice(device)
+        } else {
+            val on = speakerphoneFor(am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type })
+            if (am.isSpeakerphoneOn != on) am.isSpeakerphoneOn = on
+        }
     }
 }
 
