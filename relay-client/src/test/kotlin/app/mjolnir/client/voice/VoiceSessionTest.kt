@@ -386,15 +386,28 @@ class VoiceSessionTest {
     }
 
     /**
-     * Measured in frames of audio read: a change is in force within 10 frames (200 ms). The strength itself then ramps
-     * at 1 dB per 10 ms (Task 2's rule), so the audio follows over the ramp.
+     * Measured in frames of audio read, on the capture thread: a change is in force within 10 frames (200 ms) of the
+     * frame that first reads it. The strength itself then ramps at 1 dB per 10 ms (Task 2's rule), so the audio follows
+     * over the ramp. Each count is taken in the settings provider, which the capture loop calls once per frame, so a
+     * slow test thread noticing late doesn't count as delay.
      */
     @Test fun settingsChangeMidCall() = voiceTest { scope ->
         val (a, b, room) = room()
         val clip = ClipMic(ClarityTestAudio.clip("noise_only"))
         val settings = AtomicReference(full)
         val c = chain()
-        val pa = party(a, room, scope, openMic = true, input = clip, clarity = c, settings = { settings.get() })
+        // Each settings value as the capture loop got it, with the read count then; and when the strength first moved.
+        val half = full.copy(noiseStrength = 50)
+        val seen = Collections.synchronizedList(mutableListOf<Pair<VoiceClaritySettings, Int>>())
+        val movedAt = AtomicInteger(-1)
+        val provider = {
+            val s = settings.get()
+            if (seen.lastOrNull()?.first != s) seen += s to clip.reads
+            if (s == half && c.noise.effectiveStrength < 100) movedAt.compareAndSet(-1, clip.reads)
+            s
+        }
+        fun readWhenGot(s: VoiceClaritySettings): Int = synchronized(seen) { seen.last { it.first == s }.second }
+        val pa = party(a, room, scope, openMic = true, input = clip, clarity = c, settings = provider)
         val pb = party(b, room, scope, openMic = true)
         try {
             pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
@@ -403,21 +416,22 @@ class VoiceSessionTest {
             assertEquals(0, pa.sent.get())
             assertEquals(100, c.noise.effectiveStrength)
             // A new strength is in force from the next frame or so: it starts ramping.
-            val changed = clip.reads
-            settings.set(full.copy(noiseStrength = 50))
-            eventually("the strength moves") { c.noise.effectiveStrength < 100 }
-            assertTrue(clip.reads - changed <= 10, "in force after ${clip.reads - changed} frames")
+            settings.set(half)
+            eventually("the strength moves") { movedAt.get() >= 0 }
+            val changed = readWhenGot(half)
+            assertTrue(movedAt.get() - changed <= 10, "in force after ${movedAt.get() - changed} frames")
             eventually("down to 50") { c.noise.effectiveStrength == 50 }
             assertEquals(0, pa.sent.get(), "still no voice in it")
             // Off: the level detector alone decides, so the fan opens the mic once the floor has ramped up.
-            val turnedOff = clip.reads
             settings.set(off)
             eventually("sent once noise removal is off") { pa.sent.get() > 0 }
+            val turnedOff = readWhenGot(off)
             val firstSent = pa.sentAtRead.first()
             assertTrue(firstSent - turnedOff <= 10 + 25, "opened after ${firstSent - turnedOff} frames")
             // Back on: the mic closes again (after the detector's existing 300 ms release).
-            val turnedOn = clip.reads
             settings.set(full)
+            eventually("full in force") { seen.lastOrNull()?.first == full }
+            val turnedOn = readWhenGot(full)
             eventually("quiet again") { clip.reads >= turnedOn + 50 }
             val lastSent = pa.sentAtRead.last()
             assertTrue(lastSent - turnedOn <= 10 + 15, "closed after ${lastSent - turnedOn} frames")
@@ -526,16 +540,19 @@ class VoiceSessionTest {
     }
 
     /** Two switches back to back: each loop waits for the whole chain before it, so devices never overlap. */
+    /** Links that are live at once, with no relay; each sent frame's sequence number goes into [sent]. */
+    private fun localLinks(sent: MutableList<Int>? = null) = VoiceLinkFactory { onRoster, _ ->
+        object : VoiceLink {
+            val reason = CompletableDeferred<String?>()
+            override fun send(seq: Int, opus: ByteArray) { sent?.add(seq) }
+            override fun close() { reason.complete(null) }
+            override val closeReason: Deferred<String?> = reason
+        }.also { onRoster(app.mjolnir.protocol.VoiceRoster(participants = listOf("me"))) }
+    }
+
     @Test fun quickSwitchesNeverOverlap() = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
-        val links = VoiceLinkFactory { onRoster, _ ->
-            object : VoiceLink {
-                val reason = CompletableDeferred<String?>()
-                override fun send(seq: Int, opus: ByteArray) {}
-                override fun close() { reason.complete(null) }
-                override val closeReason: Deferred<String?> = reason
-            }.also { onRoster(app.mjolnir.protocol.VoiceRoster(participants = listOf("me"))) }
-        }
+        val links = localLinks()
         val mic1 = SlowMic(300); val speaker1 = SlowSpeaker(300)
         try {
             val session = VoiceSession(links, mic1, speaker1, scope, selfId = "me", clarity = chain(), claritySettings = { full })
@@ -553,6 +570,61 @@ class VoiceSessionTest {
             delay(200)
             assertEquals(VoiceState.Live, session.state.value, "nothing threw")
             session.leave()
+        } finally { scope.cancel() }
+    }
+
+    /**
+     * Open mic with noise removal (Auto): the voice probability lags a frame or two behind the level, and the detector's
+     * 100 ms hold comes on top, so the pre-roll must reach back further than with the level alone, or word starts are cut.
+     * The clip's first syllable starts at 0.25 s (tools/rnnoise-ref/gen_clips.c), in frame 12; the session's sequence
+     * numbers count the clip's frames from 0.
+     */
+    @Test fun openMicWithNoiseRemovalSendsTheStartOfTheFirstWord() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val sent = Collections.synchronizedList(mutableListOf<Int>())
+        val onset = (0.25 * 48_000).toInt() / OpusCodec.FRAME_SAMPLES
+        try {
+            val session = VoiceSession(localLinks(sent), ClipMic(ClarityTestAudio.clip("speech_fan")), FakeSpeaker(), scope, selfId = "me",
+                clarity = chain(), claritySettings = { VoiceClaritySettings() })
+            session.openMic = true
+            eventually("speech is sent") { sent.size >= 10 }
+            val first = sent.first()
+            println("VoiceSessionTest first sent frame $first, voice onset in frame $onset")
+            assertTrue(first <= onset, "the first frame sent is $first, after the voice onset in frame $onset")
+            session.leave()
+        } finally { scope.cancel() }
+    }
+
+    /** A microphone unplugged mid-call: the session says so (the controller reopens the devices) and stays in the room. */
+    @Test fun aLostMicrophoneIsReported() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val lost = AtomicInteger()
+        val mic = FakeMic()
+        try {
+            val session = VoiceSession(localLinks(), mic, FakeSpeaker(), scope, selfId = "me", onDeviceLost = { lost.incrementAndGet() })
+            session.awaitState(VoiceState.Live)
+            eventually("capture runs") { mic.started }
+            delay(100)
+            mic.lost = true
+            eventually("reported") { lost.get() == 1 }
+            delay(200)
+            assertEquals(1, lost.get(), "once")
+            assertEquals(VoiceState.Live, session.state.value)
+            session.leave()
+        } finally { scope.cancel() }
+    }
+
+    /** With no one to tell, a lost device ends the call as an audio error, never a silently dead mic. */
+    @Test fun aLostDeviceWithNoOneToTellEndsAsAnAudioError() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val mic = FakeMic()
+        try {
+            val session = VoiceSession(localLinks(), mic, FakeSpeaker(), scope, selfId = "me")
+            session.awaitState(VoiceState.Live)
+            eventually("capture runs") { mic.started }
+            mic.lost = true
+            session.awaitState(VoiceState.Ended(VoiceSession.AUDIO_ERROR))
+            Unit
         } finally { scope.cancel() }
     }
 }

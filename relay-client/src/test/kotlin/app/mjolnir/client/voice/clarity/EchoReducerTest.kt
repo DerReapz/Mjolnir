@@ -238,6 +238,32 @@ class EchoReducerTest {
         assertTrue(cut >= 20, "cut $cut dB")
     }
 
+    /** Windows: the far-end time is taken before the device queue and DirectSound latency, so real delays pass 200 ms. */
+    @Test fun findsTheEchoAt260Ms() {
+        val call = Call(speech(10.0, seed = 6), delayMs = 260, leakDb = -15.0)
+        val r = reducer()
+        call.run(r, fixed(20))
+        val cut = call.cutDb(call.echoFrames(from = 300))
+        println("EchoReducerTest 260 ms latency: delay ${r.delayMs} ms, cut ${"%.2f".format(cut)} dB")
+        assertTrue(abs(r.delayMs - 260) <= 20, "found the echo at ${r.delayMs} ms")
+        assertTrue(cut >= 20, "cut $cut dB")
+    }
+
+    /** A steady leak isn't rewritten every 2.5 s: on the PC each write rewrites config.json. */
+    @Test fun anUnchangedLeakIsNotRememberedAgain() {
+        val writes = mutableListOf<Float>()
+        val memory = object : EchoMemory {
+            override fun leakDb(speakerKey: String): Float? = null
+            override fun remember(speakerKey: String, leakDb: Float) { writes += leakDb }
+        }
+        val call = Call(speech(30.0, seed = 7), leakDb = -15.0)
+        call.run(reducer(memory, "Speakers"), auto)
+        println("EchoReducerTest steady leak: remembered $writes")
+        assertTrue(writes.isNotEmpty(), "the leak is remembered")
+        assertTrue(abs(writes.last() + 15) <= 2, "remembered ${writes.last()} dB")
+        for (i in 1 until writes.size) assertTrue(abs(writes[i] - writes[i - 1]) >= 0.5f, "rewritten with a change under 0.5 dB: $writes")
+    }
+
     @Test fun aNewCallStartsFromTheRememberedLeak() {
         val memory = InMemoryEchoMemory()
         val call = Call(speech(10.0, seed = 7), leakDb = -15.0)

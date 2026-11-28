@@ -88,6 +88,11 @@ class RealtimeTicker(private val nowMs: () -> Long = { System.nanoTime() / 1_000
  * pushes each mixed frame's level to the chain's [ClarityChain.far], for the echo reducer.
  *
  * [switchDevices] swaps the microphone and speaker mid-call; the link, roster and jitter buffers stay.
+ *
+ * **A device lost mid-call** (unplugged: a read returns -1 or throws, or a write throws, while its loop is live) stops
+ * that loop and is reported to [onDeviceLost], which reopens the devices ([VoiceController] does, with [switchDevices]);
+ * the call stays in the room meanwhile. With no [onDeviceLost], it ends the call with [AUDIO_ERROR], so a dead
+ * microphone is never left silently in the room. A device that fails to start ends the call with [AUDIO_ERROR].
  */
 class VoiceSession(
     private val links: VoiceLinkFactory,
@@ -106,6 +111,8 @@ class VoiceSession(
     private val claritySettings: () -> VoiceClaritySettings = { DEFAULT_CLARITY },
     /** The speaker's name for the echo reducer's memory (see [VoiceAudioFactory.deviceKey]). */
     speakerKey: String = "default",
+    /** Hears that the microphone or speaker was lost mid-call (on the audio thread): reopen them with [switchDevices]. */
+    private val onDeviceLost: ((VoiceSession) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow<VoiceState>(VoiceState.Connecting)
     val state: StateFlow<VoiceState> = _state.asStateFlow()
@@ -216,6 +223,16 @@ class VoiceSession(
 
     /** Leaves the room for good: the relay drops this device at once. */
     fun leave() = finish(null)
+
+    /** Ends the call as [AUDIO_ERROR]: its devices can't be got back. */
+    internal fun endWithAudioError() = finish(AUDIO_ERROR)
+
+    /** A live loop's device was lost: tell [onDeviceLost], or end the call when no one would reopen it. */
+    private fun deviceLost() {
+        if (ended.get()) return
+        val report = onDeviceLost ?: return finish(AUDIO_ERROR)
+        report(this)
+    }
 
     /** After the session ended: waits up to [timeoutMs] for its link to be gone (a leave's close handshake done); true when it is. */
     suspend fun awaitLinkClosed(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) { linkGone.await() } != null
@@ -339,17 +356,20 @@ class VoiceSession(
             // A blocking read returns once per frame, so a cancelled scope is noticed within 20 ms.
             while (!ended.get() && currentCoroutineContext().isActive) {
                 val n = input.read(frame)
-                if (n < 0 || ended.get() || !currentCoroutineContext().isActive) break
-                if (n < frame.size) frame.fill(0, n.coerceAtLeast(0))
+                if (ended.get() || !currentCoroutineContext().isActive) break
+                if (n < 0) { deviceLost(); break } // unplugged: nothing stopped it
+                if (n < frame.size) frame.fill(0, n)
                 val readAt = nowMs()
                 lastReadMs = readAt
                 val s = seq
                 seq = (seq + 1) and 0xFFFF
                 // Cleaned even while muted, so Auto and the echo reducer stay warm for the unmute.
                 val settings = claritySettings()
-                val prob = chain?.process(frame, frame.size, readAt, settings)
+                // The frame's start (the read returns at its end): the far end's times are when each frame started playing.
+                val prob = chain?.process(frame, frame.size, readAt - OpusCodec.FRAME_MS, settings)
                 // Turned off, the model still runs while its strength ramps down to 0; the level alone decides at once.
-                val voiceOk = voice.update(if (settings.noiseAuto || settings.noiseStrength > 0) prob else null)
+                val modelHeard = if (settings.noiseAuto || settings.noiseStrength > 0) prob else null
+                val voiceOk = voice.update(modelHeard)
                 if (muted) {
                     detector.reset(); preRoll.clear(); sending = false; selfSpeaking = false
                     continue
@@ -360,12 +380,16 @@ class VoiceSession(
                 if (gate) {
                     val packet = codec.encode(frame)
                     val link = current
-                    if (!sending) preRoll.forEach { (ps, p) -> link?.send(ps, p) }
+                    if (!sending) {
+                        // The model's voice test lags the level by a frame or two, on top of the detector's hold.
+                        val reach = if (modelHeard != null) PRE_ROLL_MODEL_FRAMES else PRE_ROLL_FRAMES
+                        preRoll.forEachIndexed { i, (ps, p) -> if (i >= preRoll.size - reach) link?.send(ps, p) }
+                    }
                     preRoll.clear()
                     link?.send(s, packet)
                 } else if (open) {
                     preRoll.addLast(s to codec.encode(frame))
-                    while (preRoll.size > PRE_ROLL_FRAMES) preRoll.removeFirst()
+                    while (preRoll.size > PRE_ROLL_MODEL_FRAMES) preRoll.removeFirst()
                 } else {
                     preRoll.clear()
                 }
@@ -375,8 +399,9 @@ class VoiceSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // A device stopped by a switch may fail its last read: only a live loop's failure ends the session.
-            if (currentCoroutineContext().isActive) finish(AUDIO_ERROR)
+            // A device stopped by a switch may fail its last read: only a live loop's failure counts. One that started
+            // and then failed was lost (unplugged); one that never started can't be used.
+            if (currentCoroutineContext().isActive) { if (started) deviceLost() else finish(AUDIO_ERROR) }
         } finally {
             selfSpeaking = false
             if (started) runCatching { input.stop() }
@@ -387,10 +412,12 @@ class VoiceSession(
     private suspend fun playout(output: AudioOutput, after: Job?) {
         val silence = ShortArray(OpusCodec.FRAME_SAMPLES)
         val far = clarity?.far
+        var started = false
         try {
             awaitPredecessor(after)
             if (ended.get() || !currentCoroutineContext().isActive) return
             output.start()
+            started = true
             while (currentCoroutineContext().isActive && !ended.get()) {
                 ticker.awaitTick()
                 val frames = ArrayList<ShortArray>()
@@ -419,7 +446,7 @@ class VoiceSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (currentCoroutineContext().isActive) finish(AUDIO_ERROR)
+            if (currentCoroutineContext().isActive) { if (started) deviceLost() else finish(AUDIO_ERROR) }
         } finally {
             runCatching { output.stop() }
         }
@@ -459,6 +486,8 @@ class VoiceSession(
         private const val MAX_BACKOFF_MS = 2_000L
         /** 100 ms: what the speaking detector needs before it says speech. */
         private const val PRE_ROLL_FRAMES = 5
+        /** 160 ms while the noise model runs: its voice probability (averaged over 60 ms) lags the level by 1–2 frames. */
+        private const val PRE_ROLL_MODEL_FRAMES = 8
         const val CONNECTION_LOST = "connection_lost"
         const val AUDIO_ERROR = "audio_error"
         private val DEFAULT_CLARITY = VoiceClaritySettings()

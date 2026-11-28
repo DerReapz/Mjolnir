@@ -2,8 +2,11 @@ package app.mjolnir.client.voice
 
 import java.util.concurrent.ConcurrentLinkedDeque
 
-/** A microphone that yields a 1 kHz tone while [loud], else silence, paced at one 20 ms frame per read. */
-class FakeMic(@Volatile var loud: Boolean = false) : AudioInput {
+/**
+ * A microphone that yields a 1 kHz tone while [loud], else silence, paced at one 20 ms frame per read. While [lost]
+ * (unplugged) its reads return -1, as a device gone mid-call does.
+ */
+class FakeMic(@Volatile var loud: Boolean = false, @Volatile var lost: Boolean = false) : AudioInput {
     @Volatile var started = false
     @Volatile var stopped = false
     /** The thread [start] ran on. */
@@ -13,7 +16,7 @@ class FakeMic(@Volatile var loud: Boolean = false) : AudioInput {
     override fun start() { started = true; startThread = Thread.currentThread().name }
 
     override fun read(into: ShortArray): Int {
-        if (stopped) return -1
+        if (stopped || lost) return -1
         Thread.sleep(20)
         val frame = if (loud) Signals.tone(index) else Signals.silence()
         index++
@@ -24,14 +27,14 @@ class FakeMic(@Volatile var loud: Boolean = false) : AudioInput {
     override fun stop() { stopped = true }
 }
 
-/** A speaker that keeps what it is given. */
-class FakeSpeaker : AudioOutput {
+/** A speaker that keeps what it is given; while [lost] (unplugged) its writes throw. */
+class FakeSpeaker(@Volatile var lost: Boolean = false) : AudioOutput {
     @Volatile var started = false
     @Volatile var stopped = false
     val frames = ConcurrentLinkedDeque<ShortArray>()
 
     override fun start() { started = true }
-    override fun write(pcm: ShortArray) { frames.addLast(pcm.copyOf()); while (frames.size > 500) frames.pollFirst() }
+    override fun write(pcm: ShortArray) { if (lost) error("device unplugged"); frames.addLast(pcm.copyOf()); while (frames.size > 500) frames.pollFirst() }
     override fun stop() { stopped = true }
 
     /** RMS of the last [n] frames written (0 when none). */

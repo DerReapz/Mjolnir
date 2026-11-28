@@ -14,6 +14,7 @@ import app.mjolnir.client.voice.clarity.FarEndReference
 import app.mjolnir.client.voice.clarity.InMemoryEchoMemory
 import app.mjolnir.client.voice.clarity.NoiseRemover
 import app.mjolnir.client.voice.clarity.VoiceClaritySettings
+import app.mjolnir.client.voice.denoise.RnnWeights
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +75,8 @@ class VoiceController(
     private val newNoiseRemover: () -> NoiseRemover = { NoiseRemover() },
     /** Where [echoMemory]'s writes run. */
     echoMemoryDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Loads the noise model (87 KB) on [audioDispatcher] when the controller is made, so the first join doesn't on the UI thread. */
+    warmUp: () -> Unit = { RnnWeights.bundled() },
 ) {
     constructor(
         api: RelayApi,
@@ -86,7 +89,8 @@ class VoiceController(
         echoMemory: EchoMemory = InMemoryEchoMemory(),
         newNoiseRemover: () -> NoiseRemover = { NoiseRemover() },
         echoMemoryDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    ) : this({ api }, scope, audio, selfId, openMicByDefault, audioDispatcher, newTicker, echoMemory, newNoiseRemover, echoMemoryDispatcher)
+        warmUp: () -> Unit = { RnnWeights.bundled() },
+    ) : this({ api }, scope, audio, selfId, openMicByDefault, audioDispatcher, newTicker, echoMemory, newNoiseRemover, echoMemoryDispatcher, warmUp)
 
     private val api: RelayApi get() = apiProvider()
 
@@ -126,6 +130,15 @@ class VoiceController(
     private var statusJob: Job? = null
     @Volatile private var openMic = openMicByDefault
     @Volatile private var lastSpaces: List<Space> = emptyList()
+
+    // Devices lost mid-call (see [deviceLost]); under [lock], for the session now open.
+    private var reopenPending = false
+    private var reopens = 0
+    private var lastReopenMs = Long.MIN_VALUE / 2
+
+    init {
+        scope.launch(audioDispatcher) { runCatching { warmUp() } }
+    }
 
     /** Fetches the rooms of [spaces]; a space whose fetch fails keeps the rooms it had. */
     suspend fun refresh(spaces: List<Space>) {
@@ -191,9 +204,13 @@ class VoiceController(
             { onRoster, onFrame -> api.openVoice(room.id, onRoster, onFrame) }, audio.input(), audio.output(), scope, selfId(),
             ticker = newTicker(), audioDispatcher = audioDispatcher,
             clarity = chain, claritySettings = claritySettingsProvider, speakerKey = audio.deviceKey(),
+            onDeviceLost = ::deviceLost,
         )
         s.openMic = openMic
         session = s
+        reopenPending = false
+        reopens = 0
+        lastReopenMs = Long.MIN_VALUE / 2
         _active.value = ActiveVoice(room.id, room.name, s.state.value, emptySet(), muted = false, talking = false, openMic = openMic)
         watcher = scope.launch {
             combine(s.state, s.speaking, s.mutedIds, ::Triple).collect { (state, speaking, mutedIds) ->
@@ -243,6 +260,35 @@ class VoiceController(
         }
         s.switchDevices(input, output, audio.deviceKey())
         true
+    }
+
+    /**
+     * A device of [s] was lost mid-call (unplugged): its devices are opened again, as for a switch, so the apps' open
+     * falls back to the default device and says so (the PC's `{device} isn't available` notice; the phone routes
+     * itself). The first reopen is at once and each next one waits until a second after the last; a device lost again
+     * and again (more than [MAX_REOPENS] reopens [REOPENS_FORGOTTEN_MS] apart or closer) ends the call as an audio
+     * error, as does a reopen that can't open a device at all. Called on the audio thread.
+     */
+    private fun deviceLost(s: VoiceSession) = synchronized(lock) {
+        if (session !== s || reopenPending) return@synchronized
+        val now = System.nanoTime() / 1_000_000
+        if (now - lastReopenMs > REOPENS_FORGOTTEN_MS) reopens = 0
+        if (reopens >= MAX_REOPENS) {
+            s.endWithAudioError()
+            return@synchronized
+        }
+        reopens++
+        reopenPending = true
+        val wait = (lastReopenMs + REOPEN_GAP_MS - now).coerceIn(0, REOPEN_GAP_MS)
+        scope.launch(audioDispatcher) {
+            delay(wait)
+            synchronized(lock) {
+                if (session !== s) return@launch
+                reopenPending = false
+                lastReopenMs = System.nanoTime() / 1_000_000
+                if (!switchDevices()) s.endWithAudioError()
+            }
+        }
     }
 
     private fun ClarityChain.status() = ClarityStatus(
@@ -330,6 +376,12 @@ class VoiceController(
 
     private companion object {
         const val STATUS_MS = 100L
+        /** A lost device is reopened at most once per second... */
+        const val REOPEN_GAP_MS = 1_000L
+        /** ...and at most this many times in a row before the call ends... */
+        const val MAX_REOPENS = 3
+        /** ...where reopens further apart than this are not in a row (the device worked meanwhile). */
+        const val REOPENS_FORGOTTEN_MS = 10_000L
     }
 }
 

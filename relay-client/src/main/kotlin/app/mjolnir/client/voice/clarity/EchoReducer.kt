@@ -41,14 +41,14 @@ class InMemoryEchoMemory : EchoMemory {
  *   call's own measurements of the leak (−8 dB until there are some), never the remembered one: a remembered low
  *   leak (headphones last time, speakers now under the same name) would otherwise shut out every real echo block and
  *   never recover. The remembered leak is only the starting estimate.
- * - **Delay:** for each speaker-to-mic delay from 0 to 200 ms in 10 ms steps, it tracks the correlation of the mic's
+ * - **Delay:** for each speaker-to-mic delay from 0 to 300 ms in 10 ms steps, it tracks the correlation of the mic's
  *   level (dB) with what [far] says played that long ago, over far-end-only moments. The best delay wins, with a
  *   little hysteresis.
  * - **Room noise:** the mic's noise floor is tracked while the far end is silent and taken off the mic's power (twice
  *   over, for margin) before the leak is measured, so a noisy room doesn't read as a leak.
  * - **Leak:** the median of (mic − noise − far) dB at that delay over far-end-only moments where the far level is
  *   steady, for the whole call, starting from what [memory] holds for the speaker. The median ignores the near-end
- *   talk that gets past the gate. Until the delay is clear it uses the loudest far level of the last 200 ms instead
+ *   talk that gets past the gate. Until the delay is clear it uses the loudest far level of the last 300 ms instead
  *   (after 3 s), so headphones with no echo still read as no leak.
  * - **Auto amount** = clamp(leak + 45 dB, 0, 30), so 0 below a −45 dB leak; 12 dB before anything is known. Until
  *   then the double-talk test assumes a loud −8 dB leak, so the near end isn't mistaken for echo-free talk too early.
@@ -77,6 +77,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     private val locatedHist = LeakHistogram()
     private val fallbackHist = LeakHistogram()
     private var sinceRemembered = 0
+    private var lastRemembered: Float? = null // what [memory] holds for the speaker, as far as this reducer knows
     private var noisePower = 0.0 // the mic's power while the far end is silent (short scale squared)
     private var noiseKnown = false
     private var gateLeak = START_LEAK // the leak for the learning gate: this call's own median, never the remembered one
@@ -106,6 +107,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         meanX.fill(0.0); varX.fill(0.0); cov.fill(0.0)
         best = -1
         locatedHist.clear(); fallbackHist.clear(); sinceRemembered = 0
+        lastRemembered = prior
         noisePower = 0.0; noiseKnown = false
         gateLeak = START_LEAK
         leak = prior ?: START_LEAK
@@ -135,7 +137,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         for (i in from until from + n) e += frame[i].toDouble() * frame[i]
         val micPower = e / n
         val micDb = powerDb(micPower)
-        // farAt[i] is the far level at delay (i − AHEAD) × 10 ms: from 40 ms ahead of the delays searched to 230 ms.
+        // farAt[i] is the far level at delay (i − AHEAD) × 10 ms: from 40 ms ahead of the delays searched to 330 ms.
         for (i in 0 until WINDOW) farAt[i] = far.levelAt(atMs - (i - AHEAD) * STEP_MS)
         var farMax = FarEndReference.UNKNOWN_DB
         for (c in 0 until CANDIDATES) farMax = max(farMax, farAt[AHEAD + c])
@@ -234,9 +236,16 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
             leak = learned
             leakKnown = true
             val key = speakerKey
-            // Remembered once there is a second of located learning (or the fallback's 3 s), then every 2.5 s.
+            // Remembered once there is a second of located learning (or the fallback's 3 s), then every 2.5 s, but only
+            // when it moved by 0.5 dB or more (the PC's memory rewrites config.json).
             val settled = locatedHist.count >= REMEMBER_AFTER || fallbackHist.count >= MIN_FALLBACK
-            if (key != null && settled && sinceRemembered++ % REMEMBER_EVERY == 0) memory.remember(key, learned)
+            if (key != null && settled && sinceRemembered++ % REMEMBER_EVERY == 0) {
+                val last = lastRemembered
+                if (last == null || abs(learned - last) >= REMEMBER_CHANGE_DB) {
+                    memory.remember(key, learned)
+                    lastRemembered = learned
+                }
+            }
         }
     }
 
@@ -248,9 +257,9 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         const val SAMPLES_PER_MS = 48
         const val BLOCK = 480 // 10 ms
         const val STEP_MS = 10
-        const val CANDIDATES = 21 // 0..200 ms
+        const val CANDIDATES = 31 // 0..300 ms: the far-end time is taken before the device's queue (DirectSound adds more)
         const val AHEAD = 4 // window positions before 0 ms
-        const val BEHIND = 3 // and past 200 ms
+        const val BEHIND = 3 // and past 300 ms
         const val WINDOW = AHEAD + CANDIDATES + BEHIND
 
         /** Auto's amount before anything is measured. */
@@ -279,6 +288,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         const val MIN_FALLBACK = 300
         const val REMEMBER_AFTER = 100
         const val REMEMBER_EVERY = 250
+        const val REMEMBER_CHANGE_DB = 0.5f
 
         const val ATTACK_SAMPLES = 0.010f * 48_000
         val RELEASE = exp(-1.0 / (0.150 * 48_000)).toFloat()

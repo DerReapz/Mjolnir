@@ -33,10 +33,18 @@ class VoiceControllerTest {
     private val admin = Peer("adm", "Admin", DeviceKind.PC)
 
     private class Audio(private val aec: Boolean = false) : VoiceAudioFactory {
-        val mics = mutableListOf<FakeMic>(); val speakers = mutableListOf<FakeSpeaker>()
+        val mics: MutableList<FakeMic> = Collections.synchronizedList(mutableListOf())
+        val speakers: MutableList<FakeSpeaker> = Collections.synchronizedList(mutableListOf())
+        /** When each microphone was asked for (the apps' fallback and its notice run on this open), in ms. */
+        val inputAt: MutableList<Long> = Collections.synchronizedList(mutableListOf())
         @Volatile var key = "Speakers"
         @Volatile var outputFails = false
-        override fun input(): AudioInput = FakeMic().also { mics += it }
+        /** Every microphone opened from now on is already unplugged. */
+        @Volatile var micsLost = false
+        override fun input(): AudioInput {
+            inputAt += System.nanoTime() / 1_000_000
+            return FakeMic(lost = micsLost).also { mics += it }
+        }
         override fun output(): AudioOutput { if (outputFails) error("no speaker"); return FakeSpeaker().also { speakers += it } }
         override fun hasPlatformEchoCanceller(): Boolean = aec
         override fun deviceKey(): String = key
@@ -376,5 +384,63 @@ class VoiceControllerTest {
         audio.outputFails = false
         assertTrue(c.switchDevices())
         c.leave()
+    }
+
+    /** A microphone unplugged mid-call: its reads fail, the devices are opened again (the apps fall back there) and the call goes on. */
+    @Test fun aLostMicrophoneReopensTheDevices() = test { fake, c, audio ->
+        c.join(fake.addVoiceRoom("s1", "Lounge"))
+        val link = fake.voiceLinks.single()
+        link.roster(listOf(fake.me.deviceId))
+        eventually("live") { c.active.value?.state == VoiceState.Live }
+        eventually("capture started") { audio.mics.single().started }
+        audio.mics[0].lost = true
+        eventually("devices opened again") { audio.mics.size == 2 && audio.mics[1].started && audio.speakers.size == 2 && audio.speakers[1].started }
+        eventually("old devices stopped") { audio.mics[0].stopped && audio.speakers[0].stopped }
+        delay(300)
+        assertEquals(2, audio.mics.size, "one reopen")
+        assertEquals(VoiceState.Live, c.active.value?.state)
+        assertEquals(1, fake.voiceLinks.size, "same link")
+        assertFalse(link.closed)
+        c.leave()
+    }
+
+    @Test fun aLostSpeakerReopensTheDevices() = test { fake, c, audio ->
+        c.join(fake.addVoiceRoom("s1", "Lounge"))
+        fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+        eventually("live") { c.active.value?.state == VoiceState.Live }
+        eventually("playout started") { audio.speakers.single().started }
+        audio.speakers[0].lost = true
+        eventually("devices opened again") { audio.mics.size == 2 && audio.speakers.size == 2 && audio.speakers[1].started }
+        assertEquals(VoiceState.Live, c.active.value?.state)
+        c.leave()
+    }
+
+    /** A device that keeps failing is retried at most once a second, and after a few tries the call ends as an audio error. */
+    @Test fun aDeviceThatKeepsFailingEndsTheCallAsAnAudioError() = test { fake, c, audio ->
+        val lounge = fake.addVoiceRoom("s1", "Lounge")
+        c.refresh(fake.spaces())
+        val notice = async(start = CoroutineStart.UNDISPATCHED) { c.notices.first() }
+        audio.micsLost = true
+        c.join(lounge)
+        fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+        eventually("ended") { c.active.value == null }
+        assertEquals(Messages.voiceEnded(VoiceSession.AUDIO_ERROR, "Lounge"), notice.await())
+        val opens = audio.inputAt.toList()
+        assertTrue(opens.size in 2..5, "opened ${opens.size} times")
+        // The first reopen is at once; each one after waits a second.
+        for (i in 2 until opens.size) assertTrue(opens[i] - opens[i - 1] >= 900, "retried after ${opens[i] - opens[i - 1]} ms")
+    }
+
+    /** The noise model's weights load on the audio threads when the controller is made, not on the caller's (UI) thread at the first join. */
+    @Test fun theNoiseModelLoadsOffTheCallersThread() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val pool = Executors.newFixedThreadPool(1) { r -> Thread(r, "voice-audio-warm").apply { isDaemon = true } }
+        val loadedOn = java.util.concurrent.CompletableFuture<String>()
+        try {
+            val fake = FakeRelayApi(); fake.asMemberOf("s1", admin)
+            VoiceController(fake, scope, Audio(), audioDispatcher = pool.asCoroutineDispatcher(), warmUp = { loadedOn.complete(Thread.currentThread().name) })
+            val thread = loadedOn.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            assertTrue(thread.startsWith("voice-audio-warm"), "loaded on $thread") // coroutine debug mode appends the coroutine
+        } finally { scope.cancel(); pool.shutdown() }
     }
 }
