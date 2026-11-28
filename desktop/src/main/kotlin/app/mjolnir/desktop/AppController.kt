@@ -85,6 +85,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.async
@@ -160,6 +162,13 @@ class AppController(
     private val _config = MutableStateFlow(store.read())
     val config: StateFlow<DesktopConfig> = _config.asStateFlow()
 
+    /**
+     * Takes [disk] (what the store just read or wrote) as the config, but keeps the voice settings in memory: they may
+     * be ahead of the disk (see [setVoiceSettings]), and are only ever changed there. Atomic, so a voice change made
+     * meanwhile is never put back to an older one. Every assignment of [_config] from the store goes through here.
+     */
+    private fun adoptFromDisk(disk: DesktopConfig): DesktopConfig = _config.updateAndGet { disk.copy(voice = it.voice) }
+
     private val connected = MutableStateFlow(false)
     private fun statusOf(config: DesktopConfig, up: Boolean) = when {
         RelayUrls.normalize(config.relayUrl) == null -> RelayStatus.NOT_SET
@@ -211,7 +220,7 @@ class AppController(
     internal val echoMemory: EchoMemory = object : EchoMemory {
         override fun leakDb(speakerKey: String): Float? = _config.value.echoLeaks[speakerKey]
         override fun remember(speakerKey: String, leakDb: Float) {
-            _config.value = store.update { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb), voice = _config.value.voice) }
+            adoptFromDisk(store.update { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb)) })
         }
     }
 
@@ -244,9 +253,8 @@ class AppController(
      */
     fun setVoiceSettings(next: VoiceClaritySettings) {
         val settings = next.clamped()
-        val old = _config.value.voice
+        val old = _config.getAndUpdate { it.copy(voice = settings) }.voice
         if (settings == old) return
-        _config.value = _config.value.copy(voice = settings)
         voice.setClarity(settings)
         voicePersist?.cancel()
         voicePersist = scope.launch { delay(VOICE_PERSIST_MS); flushVoiceSettings() }
@@ -525,7 +533,7 @@ class AppController(
     }
 
     private fun updateConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig =
-        store.update { change(it.copy(voice = _config.value.voice)) }.also { _config.value = it; syncTargets() } // the voice settings in memory may be ahead of the disk (see [setVoiceSettings])
+        adoptFromDisk(store.update(change)).also { syncTargets() } // the voice settings in memory may be ahead of the disk (see [setVoiceSettings])
 
     // ---- service ------------------------------------------------------------------------------------------------
 
@@ -590,7 +598,7 @@ class AppController(
             val api = api() ?: continue
             var token: String? = null
             try {
-                _config.value = ensureRegistered(store, api)
+                adoptFromDisk(ensureRegistered(store, api))
                 token = _config.value.token
                 refreshPeers()
                 spaces.refresh()
@@ -657,7 +665,7 @@ class AppController(
         val api = api() ?: return@withLock false
         if (store.read().token != rejectedToken) return@withLock true
         try {
-            _config.value = reRegister(store, api)
+            adoptFromDisk(reRegister(store, api))
             nicknames.clear() // the new registration has no pairings
             spaces.clear()
             clearChats()

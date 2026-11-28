@@ -1033,16 +1033,21 @@ class AppControllerTest {
         /** Every microphone opened, in order. */
         val opened = java.util.Collections.synchronizedList(mutableListOf<FakeMic>())
         @Volatile var failNext = false
-        class FakeMic : app.mjolnir.client.voice.AudioInput {
+        /** Devices unplugged: opening one falls back to the default and tells [onFallback], as [DesktopAudioFactory] does. */
+        val unplugged: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** A microphone; while [lost] (unplugged mid-call) its reads fail. */
+        class FakeMic(private val open: () -> Unit = {}) : app.mjolnir.client.voice.AudioInput {
             @Volatile var stopped = false
-            override fun start() {}
-            override fun read(into: ShortArray): Int { if (stopped) return -1; Thread.sleep(20); into.fill(0); return into.size }
+            @Volatile var started = false
+            @Volatile var lost = false
+            override fun start() { open(); started = true }
+            override fun read(into: ShortArray): Int { if (stopped || lost) return -1; Thread.sleep(20); into.fill(0); return into.size }
             override fun stop() { stopped = true }
         }
         override fun input(): app.mjolnir.client.voice.AudioInput {
             if (failNext) error("no such microphone")
             inputs.incrementAndGet(); mics += settings().microphone
-            return FakeMic().also { opened += it }
+            return FakeMic { settings().microphone?.let { if (it in unplugged) onFallback(it) } }.also { opened += it }
         }
         override fun output(): app.mjolnir.client.voice.AudioOutput = object : app.mjolnir.client.voice.AudioOutput {
             override fun start() {}
@@ -1225,6 +1230,64 @@ class AppControllerTest {
         } finally {
             c.voice.leave(); scope.cancel()
         }
+    }
+
+    /** Pumps the test scheduler while real audio threads work, until [cond] holds (or about 10 s pass). */
+    private fun TestScope.pumpUntil(cond: () -> Boolean) {
+        repeat(500) { runCurrent(); if (cond()) return; Thread.sleep(20) }
+    }
+
+    /** The chosen microphone unplugged mid-call: the call goes on, on the Windows default, and the notice says so. */
+    @Test fun aMicrophoneUnpluggedMidCallFallsBackWithTheNotice() = runTest {
+        val fake = FakeRelayApi().apply { asMemberOf("s1", Peer("admin", "Admin", DeviceKind.PC), name = "Friends") }
+        val room = fake.addVoiceRoom("s1", "Lounge")
+        val (c, scope) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        try {
+            c.setVoiceSettings(c.config.value.voice.copy(microphone = "USB Mic"))
+            c.joinVoice(room)
+            val a = audioOf(c)
+            pumpUntil { a.opened.singleOrNull()?.started == true }
+            assertNull(c.voiceNotice.value)
+            a.unplugged += "USB Mic"
+            a.opened.single().lost = true
+            pumpUntil { a.opened.size == 2 && a.opened[1].started }
+            assertEquals(2, a.inputs.get(), "the devices were opened again")
+            assertEquals("USB Mic isn't available — using the Windows default.", c.voiceNotice.value)
+            assertNotNull(c.voice.active.value, "still in the call")
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    /** A re-registration while a voice change waits to be saved keeps the change, and the debounced save still writes it. */
+    @Test fun reRegisteringDuringTheVoiceSaveDelayKeepsThePendingSettings() = runTest {
+        val fake = FakeRelayApi()
+        val (c, scope) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        val next = app.mjolnir.client.voice.clarity.VoiceClaritySettings(noiseAuto = false, noiseStrength = 35)
+        c.setVoiceSettings(next)
+        fake.failAllWith = RelayException(RelayErrorKind.UNAUTHORIZED, "unauthorized")
+        c.refreshPeers()
+        fake.failAllWith = null
+        runCurrent() // re-registers from the disk, within the 300 ms
+        assertEquals("tok-1", c.config.value.token, "re-registered")
+        assertEquals(next, c.config.value.voice, "the pending voice settings stay")
+        advanceTimeBy(350); runCurrent()
+        assertEquals(next, DesktopConfigStoreReader.read(dir).voice, "and are saved")
+        scope.cancel()
+    }
+
+    /** An echo leak saved while a voice change waits to be saved keeps the change, and the debounced save still writes it. */
+    @Test fun anEchoLeakSavedDuringTheVoiceSaveDelayKeepsThePendingSettings() = runTest {
+        val (c, scope, _) = voiceController()
+        val base = app.mjolnir.client.voice.clarity.VoiceClaritySettings(noiseAuto = false)
+        // From another thread, as the voice engine saves leaks, while the slider moves.
+        val writer = Thread { repeat(200) { c.echoMemory.remember("Speakers", -20f - it % 7) } }
+        writer.start()
+        for (i in 1..200) c.setVoiceSettings(base.copy(noiseStrength = i % 100 + 1))
+        writer.join()
+        val last = base.copy(noiseStrength = 200 % 100 + 1)
+        assertEquals(last, c.config.value.voice, "the latest voice settings stay")
+        advanceTimeBy(350); runCurrent()
+        assertEquals(last, DesktopConfigStoreReader.read(dir).voice, "and are saved")
+        scope.cancel()
     }
 
     private fun audioOf(c: AppController): FakeVoiceAudio = lastAudio ?: error("no audio")
