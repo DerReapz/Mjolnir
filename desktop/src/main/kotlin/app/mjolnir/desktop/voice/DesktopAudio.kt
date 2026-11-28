@@ -3,6 +3,7 @@ package app.mjolnir.desktop.voice
 import app.mjolnir.client.voice.AudioInput
 import app.mjolnir.client.voice.AudioOutput
 import app.mjolnir.client.voice.VoiceAudioFactory
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import javax.sound.sampled.AudioFormat
@@ -16,10 +17,42 @@ internal val VOICE_FORMAT = AudioFormat(48_000f, 16, 1, true, false)
 private const val FRAME_SAMPLES = 960
 private const val FRAME_BYTES = FRAME_SAMPLES * 2
 
-/** The default microphone and speaker, opened afresh for each voice session. Opening fails in `start()`, which ends the session as an audio error. */
-class DesktopAudioFactory : VoiceAudioFactory {
-    override fun input(): AudioInput = DesktopAudioInput()
-    override fun output(): AudioOutput = DesktopAudioOutput()
+/**
+ * The microphone and speaker chosen in the voice settings (the system defaults when none is named, or the named one is
+ * gone), opened afresh for each voice session and device switch. Opening fails in `start()`, which ends the session as an
+ * audio error. [onFallback] hears the name of a chosen device that wasn't there, once per open.
+ */
+class DesktopAudioFactory(
+    private val settings: () -> VoiceClaritySettings = { VoiceClaritySettings() },
+    private val onFallback: (String) -> Unit = {},
+) : VoiceAudioFactory {
+    override fun input(): AudioInput = DesktopAudioInput { openLine(settings().microphone, { namedLine<TargetDataLine>(it) }, { defaultLine<TargetDataLine>() }, onFallback) }
+    override fun output(): AudioOutput = DesktopAudioOutput { openLine(settings().speaker, { namedLine<SourceDataLine>(it) }, { defaultLine<SourceDataLine>() }, onFallback) }
+
+    /** The speaker's name, or "default" for the system default: where the echo reducer keeps what this speaker leaks. */
+    override fun deviceKey(): String = settings().speaker ?: "default"
+}
+
+/** The line to open: from the device called [name], or from [default] when [name] is null or [named] finds no such device (then [onFallback] hears the name). */
+internal fun <L> openLine(name: String?, named: (String) -> L?, default: () -> L, onFallback: (String) -> Unit): L {
+    if (name == null) return default()
+    named(name)?.let { return it }
+    onFallback(name)
+    return default()
+}
+
+private inline fun <reified L : javax.sound.sampled.Line> defaultLine(): L =
+    AudioSystem.getLine(DataLine.Info(L::class.java, VOICE_FORMAT)) as L
+
+/** A line of the mixer called [name] that does 48 kHz mono 16-bit, or null when there is none (or it can't give one). */
+private inline fun <reified L : javax.sound.sampled.Line> namedLine(name: String): L? {
+    val info = DataLine.Info(L::class.java, VOICE_FORMAT)
+    return try {
+        val mixer = AudioSystem.getMixerInfo().filter { it.name == name }.map { AudioSystem.getMixer(it) }.firstOrNull { it.isLineSupported(info) } ?: return null
+        mixer.getLine(info) as L
+    } catch (e: Exception) {
+        null
+    }
 }
 
 /** The threads capture and playout block on: two per session (one capturing, one playing), room for a session handover. */
@@ -55,13 +88,13 @@ internal fun bytesToPcm(bytes: ByteArray, count: Int, into: ShortArray) {
     for (i in 0 until count / 2) into[i] = ((bytes[2 * i].toInt() and 0xFF) or (bytes[2 * i + 1].toInt() shl 8)).toShort()
 }
 
-private class DesktopAudioInput : AudioInput {
+private class DesktopAudioInput(private val open: () -> TargetDataLine) : AudioInput {
     private val bytes = ByteArray(FRAME_BYTES)
     @Volatile private var line: TargetDataLine? = null
     @Volatile private var stopped = false
 
     override fun start() {
-        val l = AudioSystem.getLine(DataLine.Info(TargetDataLine::class.java, VOICE_FORMAT)) as TargetDataLine
+        val l = open()
         l.open(VOICE_FORMAT, FRAME_BYTES * 8)
         l.start()
         line = l
@@ -87,7 +120,7 @@ private class DesktopAudioInput : AudioInput {
     }
 }
 
-private class DesktopAudioOutput : AudioOutput {
+private class DesktopAudioOutput(private val open: () -> SourceDataLine) : AudioOutput {
     private val bytes = ByteArray(FRAME_BYTES)
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var stopped = false
@@ -95,7 +128,7 @@ private class DesktopAudioOutput : AudioOutput {
     private val silence = ByteArray(PLAYOUT_PRIME_BYTES)
 
     override fun start() {
-        val l = AudioSystem.getLine(DataLine.Info(SourceDataLine::class.java, VOICE_FORMAT)) as SourceDataLine
+        val l = open()
         l.open(VOICE_FORMAT, FRAME_BYTES * 6) // about 120 ms: room for jitter, little added delay
         l.write(silence, 0, PLAYOUT_PRIME_BYTES) // primed, so the first late tick does not underrun it
         l.start()

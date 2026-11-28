@@ -69,6 +69,8 @@ class VoiceActions(
     val onRename: (VoiceRoom, String) -> Unit = { _, _ -> },
     val onDelete: (VoiceRoom) -> Unit = {},
     val onDismissNotice: () -> Unit = {},
+    /** Opens the Settings tab, where the voice settings are. */
+    val onVoiceSettings: () -> Unit = {},
 )
 
 /**
@@ -175,6 +177,10 @@ internal fun VoicePanel(ui: VoiceUi, selfId: String?, nicknameOf: (Peer) -> Stri
                 )
             }
         }
+        Text(
+            Messages.VOICE_SETTINGS, style = voiceBody(12, ForgeFonts.inter600, Forge.accent),
+            modifier = Modifier.clickable(role = Role.Button, onClick = actions.onVoiceSettings).heightIn(min = 28.dp).padding(vertical = 4.dp),
+        )
         if (active.openMic) {
             Text(Messages.USE_HEADPHONES, style = voiceBody(12, color = Forge.muted))
         } else {

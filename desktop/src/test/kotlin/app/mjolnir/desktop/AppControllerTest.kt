@@ -27,10 +27,11 @@ class AppControllerTest {
         api: RelayApi, urls: MutableList<String> = mutableListOf(),
         launchAtLogin: (Boolean) -> Boolean = { false }, sendTo: (Boolean) -> Boolean = { false },
         config: String = """{"relayUrl":"https://a.example","deviceId":"old-id","token":"old-token","deviceName":"PC","saveDir":"${File(dir, "save").path.replace("\\", "\\\\")}"}""",
+        voiceAudio: (() -> app.mjolnir.client.voice.clarity.VoiceClaritySettings, (String) -> Unit) -> app.mjolnir.client.voice.VoiceAudioFactory = { s, f -> app.mjolnir.desktop.voice.DesktopAudioFactory(s, f) },
     ): Pair<AppController, CoroutineScope> {
         File(dir, "config.json").writeText(config)
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
-        return AppController(dir, scope, launchAtLoginSetter = launchAtLogin, sendToSetter = sendTo, newUpdater = { offlineUpdater(dir, it) }) { url, _ -> urls += url; api } to scope
+        return AppController(dir, scope, launchAtLoginSetter = launchAtLogin, sendToSetter = sendTo, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = voiceAudio) { url, _ -> urls += url; api } to scope
     }
 
     private fun TestScope.notes(c: AppController): MutableList<String> {
@@ -1020,4 +1021,121 @@ class AppControllerTest {
         assertEquals(listOf(listOf("notes.txt")), fake.chatState.sync(chat, 0).messages.filter { it.author.deviceId == "dev-1" }.map { m -> m.attachments.map { it.name } })
         scope.cancel()
     }
+
+    // ---- voice settings ----
+
+    private class FakeVoiceAudio(
+        val settings: () -> app.mjolnir.client.voice.clarity.VoiceClaritySettings, val onFallback: (String) -> Unit,
+    ) : app.mjolnir.client.voice.VoiceAudioFactory {
+        val inputs = java.util.concurrent.atomic.AtomicInteger()
+        val mics = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        @Volatile var failNext = false
+        override fun input(): app.mjolnir.client.voice.AudioInput {
+            if (failNext) error("no such microphone")
+            inputs.incrementAndGet(); mics += settings().microphone
+            return object : app.mjolnir.client.voice.AudioInput {
+                @Volatile var stopped = false
+                override fun start() {}
+                override fun read(into: ShortArray): Int { if (stopped) return -1; Thread.sleep(20); into.fill(0); return into.size }
+                override fun stop() { stopped = true }
+            }
+        }
+        override fun output(): app.mjolnir.client.voice.AudioOutput = object : app.mjolnir.client.voice.AudioOutput {
+            override fun start() {}
+            override fun write(pcm: ShortArray) {}
+            override fun stop() {}
+        }
+    }
+
+    private fun TestScope.voiceController(): Triple<AppController, CoroutineScope, () -> FakeVoiceAudio> {
+        var audio: FakeVoiceAudio? = null
+        val (c, scope) = controller(FakeRelayApi(), voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { audio = it } })
+        return Triple(c, scope) { audio!! }
+    }
+
+    @Test fun voiceSettingsAreSavedAndAppliedAtOnce() = runTest {
+        val (c, scope, _) = voiceController()
+        val next = app.mjolnir.client.voice.clarity.VoiceClaritySettings(noiseAuto = false, noiseStrength = 35, echoAuto = false, echoAmountDb = 20)
+        c.setVoiceSettings(next)
+        assertEquals(next, c.config.value.voice)
+        assertEquals(next, DesktopConfigStoreReader.read(dir).voice) // on disk
+        // setClarity reached the controller: a settings value out of range is clamped before it is stored
+        c.setVoiceSettings(next.copy(noiseStrength = 500))
+        assertEquals(100, c.config.value.voice.noiseStrength)
+        scope.cancel()
+    }
+
+    @Test fun changingTheMicrophoneInACallReopensTheDevices() = runTest {
+        val fake = FakeRelayApi().apply { asMemberOf("s1", Peer("admin", "Admin", DeviceKind.PC), name = "Friends") }
+        val room = fake.addVoiceRoom("s1", "Lounge")
+        val (c2, scope2) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        try {
+            c2.joinVoice(room)
+            val a = audioOf(c2)
+            assertEquals(1, a.inputs.get())
+            c2.setVoiceSettings(c2.config.value.voice.copy(microphone = "USB Mic"))
+            assertEquals(2, a.inputs.get())
+            assertEquals(listOf<String?>(null, "USB Mic"), a.mics.toList())
+            // a change that is not a device does not reopen them
+            c2.setVoiceSettings(c2.config.value.voice.copy(noiseStrength = 10, noiseAuto = false))
+            assertEquals(2, a.inputs.get())
+            // the speaker too
+            c2.setVoiceSettings(c2.config.value.voice.copy(speaker = "Speakers"))
+            assertEquals(3, a.inputs.get())
+        } finally {
+            c2.voice.leave(); scope2.cancel()
+        }
+    }
+
+    @Test fun aDeviceChangeOutsideACallJustSaves() = runTest {
+        val (c, scope, audio) = voiceController()
+        c.setVoiceSettings(c.config.value.voice.copy(microphone = "USB Mic"))
+        assertEquals(0, audio().inputs.get())
+        assertEquals("USB Mic", c.config.value.voice.microphone)
+        scope.cancel()
+    }
+
+    @Test fun theEchoLeakIsSavedPerSpeakerName() = runTest {
+        val (c, scope, _) = voiceController()
+        c.echoMemory.remember("Speakers (Realtek)", -22.5f)
+        c.echoMemory.remember("default", -30f)
+        assertEquals(-22.5f, c.echoMemory.leakDb("Speakers (Realtek)"))
+        assertNull(c.echoMemory.leakDb("Headset"))
+        assertEquals(mapOf("Speakers (Realtek)" to -22.5f, "default" to -30f), DesktopConfigStoreReader.read(dir).echoLeaks)
+        scope.cancel()
+    }
+
+    @Test fun theMissingDeviceNoticeAppearsOncePerDevice() = runTest {
+        val (c, scope, audio) = voiceController()
+        audio().onFallback("USB Mic")
+        assertEquals("USB Mic isn't available — using the Windows default.", c.voiceNotice.value)
+        c.dismissVoiceNotice()
+        audio().onFallback("USB Mic")
+        assertNull(c.voiceNotice.value)
+        audio().onFallback("Headset")
+        assertEquals("Headset isn't available — using the Windows default.", c.voiceNotice.value)
+        scope.cancel()
+    }
+
+    @Test fun aSwitchThatCannotBeDoneKeepsTheCallAndSaysWhy() = runTest {
+        val fake = FakeRelayApi().apply { asMemberOf("s1", Peer("admin", "Admin", DeviceKind.PC), name = "Friends") }
+        val room = fake.addVoiceRoom("s1", "Lounge")
+        val (c, scope) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        try {
+            c.joinVoice(room)
+            audioOf(c).failNext = true
+            c.setVoiceSettings(c.config.value.voice.copy(microphone = "USB Mic"))
+            assertEquals("USB Mic isn't available — using the Windows default.", c.voiceNotice.value)
+            assertNotNull(c.voice.active.value) // still in the call
+        } finally {
+            c.voice.leave(); scope.cancel()
+        }
+    }
+
+    private fun audioOf(c: AppController): FakeVoiceAudio = lastAudio ?: error("no audio")
+    private var lastAudio: FakeVoiceAudio? = null
+}
+
+private object DesktopConfigStoreReader {
+    fun read(dir: File) = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(DesktopConfig.serializer(), File(dir, "config.json").readText())
 }

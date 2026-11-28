@@ -15,13 +15,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +47,10 @@ import app.mjolnir.client.Messages
 import app.mjolnir.desktop.appVersion
 import app.mjolnir.client.RelayCheck
 import app.mjolnir.client.RelayUrls
+import app.mjolnir.client.voice.ClarityStatus
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
+import app.mjolnir.desktop.voice.listMicrophones
+import app.mjolnir.desktop.voice.listSpeakers
 import app.mjolnir.client.checkRelay
 import app.mjolnir.desktop.AppController
 import app.mjolnir.desktop.RELAY_CHANGE_WARNING
@@ -92,6 +104,16 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
     var confirmRelay by remember { mutableStateOf(false) }
     var testJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
+    val voiceStatus by c.voice.clarityStatus.collectAsState()
+    val micLevels by c.micCheck.levels.collectAsState()
+    val inCall by c.voice.active.collectAsState()
+    // The devices are listed when the tab opens, off the UI thread (the sound system can be slow to answer).
+    var mics by remember { mutableStateOf<List<String>>(emptyList()) }
+    var speakers by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { listMicrophones() to listSpeakers() }.let { (m, sp) -> mics = m; speakers = sp }
+    }
+    DisposableEffect(Unit) { onDispose { c.micCheck.stop() } }
 
     fun commit() {
         saving = true
@@ -144,6 +166,12 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             message = message, isError = messageIsError, saving = saving,
             onLicences = c::openLicences, onSave = ::save, liveStatus = liveStatus,
             version = remember { appVersion() }, updateCheck = updateCheck, onCheckUpdates = { c.checkForUpdates() },
+            voiceCard = {
+                VoiceSettingsCard(
+                    settings = config.voice, status = voiceStatus, mics = mics, speakers = speakers, micCheck = micLevels,
+                    onChange = c::setVoiceSettings, onTestMic = c::startMicCheck, canTestMic = inCall == null,
+                )
+            },
         )
         if (confirmRelay) ConfirmRelayChange(onCancel = { confirmRelay = false }, onConfirm = { confirmRelay = false; commit() })
     }
@@ -180,6 +208,8 @@ fun SettingsTabContent(
     liveStatus: RelayStatus? = null,
     updateCheck: String? = null,
     onCheckUpdates: () -> Unit = {},
+    /** The Voice card, under the others; it applies at once, not with Save. */
+    voiceCard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -228,6 +258,7 @@ fun SettingsTabContent(
                     CheckRow("Keep running in the tray when I close this window", draft.keepInTray) { onDraft(draft.copy(keepInTray = it)) }
                 }
             }
+            voiceCard?.invoke()
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val small = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted)
@@ -270,12 +301,134 @@ private fun FieldLabel(text: String) = Text(text, style = TextStyle(fontFamily =
 private fun Hint(text: String, color: Color) = Text(text, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = color))
 
 @Composable
-private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun CheckRow(label: String, checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { onChange(!checked) },
+        modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { onChange(!checked) },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Checkbox(checked = checked, onCheckedChange = onChange, colors = forgeCheckboxColors())
         Text(label, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 14.sp, color = Forge.text))
+    }
+}
+
+/** dBFS shown on the meters: −60 is empty, 0 is full. */
+internal fun meterFraction(db: Float): Float = ((db + 60f) / 60f).coerceIn(0f, 1f)
+
+/**
+ * The Voice card: noise removal and echo reduction (each Auto or a slider), the microphone and speaker pickers, and the
+ * microphone check. Stateless: every change goes out through [onChange] and applies at once. [status] is what the call's
+ * clarity chain is doing (null outside a call); [micCheck] is the check's (your microphone, what others hear) levels in dBFS, null when it isn't running.
+ */
+@Composable
+fun VoiceSettingsCard(
+    settings: VoiceClaritySettings,
+    status: ClarityStatus?,
+    mics: List<String>,
+    speakers: List<String>,
+    micCheck: Pair<Float, Float>?,
+    onChange: (VoiceClaritySettings) -> Unit,
+    onTestMic: () -> Unit,
+    modifier: Modifier = Modifier,
+    canTestMic: Boolean = true,
+) {
+    SettingsCard(Messages.VOICE, modifier.fillMaxWidth()) {
+        // Noise removal
+        val paused = status?.noisePaused == true
+        AmountRow(
+            title = Messages.NOISE_REMOVAL, tag = "noise", auto = settings.noiseAuto,
+            autoLabel = status?.let { Messages.autoPercent(it.noiseStrength) } ?: Messages.AUTO,
+            value = settings.noiseStrength, valueLabel = "${settings.noiseStrength}%", range = 0..VoiceClaritySettings.MAX_STRENGTH,
+            pausedText = if (paused) Messages.PAUSED_FOR_THIS_CALL else null,
+            onAuto = { onChange(settings.copy(noiseAuto = it)) },
+            onValue = { onChange(settings.copy(noiseAuto = false, noiseStrength = it)) },
+        )
+        // Echo reduction
+        AmountRow(
+            title = Messages.ECHO_REDUCTION, tag = "echo", auto = settings.echoAuto,
+            autoLabel = status?.echoAmountDb?.let { Messages.autoDb(it) } ?: Messages.AUTO,
+            value = settings.echoAmountDb, valueLabel = "${settings.echoAmountDb} dB", range = 0..VoiceClaritySettings.MAX_ECHO_DB,
+            pausedText = null,
+            onAuto = { onChange(settings.copy(echoAuto = it)) },
+            onValue = { onChange(settings.copy(echoAuto = false, echoAmountDb = it)) },
+        )
+        FieldLabel(Messages.MICROPHONE)
+        DevicePicker("microphone", settings.microphone, mics) { onChange(settings.copy(microphone = it)) }
+        Hint(Messages.USING_NVIDIA_BROADCAST, Forge.muted)
+        FieldLabel(Messages.SPEAKER)
+        DevicePicker("speaker", settings.speaker, speakers) { onChange(settings.copy(speaker = it)) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ForgeSecondaryButton(Messages.TEST_MICROPHONE, onClick = onTestMic, enabled = canTestMic, modifier = Modifier.testTag("test-mic"))
+        }
+        if (micCheck != null) {
+            Meter(Messages.YOUR_MICROPHONE, micCheck.first, "meter-mic")
+            Meter(Messages.WHAT_OTHERS_HEAR, micCheck.second, "meter-out")
+        }
+    }
+}
+
+/** One Auto-or-slider row: the title, the Auto switch, and the slider (disabled while Auto is on) or [pausedText]. */
+@Composable
+private fun AmountRow(
+    title: String, tag: String, auto: Boolean, autoLabel: String, value: Int, valueLabel: String, range: IntRange,
+    pausedText: String?, onAuto: (Boolean) -> Unit, onValue: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, Modifier.weight(1f), style = TextStyle(fontFamily = ForgeFonts.inter600, fontSize = 14.sp, color = Forge.text))
+            Text(if (auto) autoLabel else valueLabel, Modifier.testTag("$tag-value"), style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.muted))
+            CheckRow(Messages.AUTO, auto, Modifier.testTag("$tag-auto").width(IntrinsicSize.Max), onAuto)
+        }
+        if (pausedText != null) {
+            Hint(pausedText, Forge.accent)
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FieldLabel(Messages.STRENGTH)
+                Slider(
+                    value = value.toFloat(), onValueChange = { onValue(it.toInt()) }, enabled = !auto,
+                    valueRange = range.first.toFloat()..range.last.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Forge.accent, activeTrackColor = Forge.accent, inactiveTrackColor = Forge.border,
+                        disabledThumbColor = Forge.dashed, disabledActiveTrackColor = Forge.dashed, disabledInactiveTrackColor = Forge.border,
+                    ),
+                    modifier = Modifier.weight(1f).testTag("$tag-strength"),
+                )
+            }
+        }
+    }
+}
+
+/** A dropdown of *Windows default* then [names]; the pick goes to [onPick] (null for the default). A chosen device that isn't listed any more still shows. */
+@Composable
+private fun DevicePicker(tag: String, selected: String?, names: List<String>, onPick: (String?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 40.dp).background(Forge.panel, Forge.inputShape).border(1.dp, Forge.border, Forge.inputShape)
+                .clickable { open = true }.padding(horizontal = 10.dp).testTag(tag),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(selected ?: Messages.WINDOWS_DEFAULT, Modifier.weight(1f), style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 14.sp, color = Forge.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("▾", style = TextStyle(fontSize = 12.sp, color = Forge.muted))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Forge.surface) {
+            for (name in listOf<String?>(null) + names) {
+                DropdownMenuItem(
+                    text = { Text(name ?: Messages.WINDOWS_DEFAULT, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 14.sp, color = Forge.text)) },
+                    onClick = { open = false; onPick(name) },
+                    modifier = Modifier.testTag("$tag-option-${name ?: "default"}"),
+                )
+            }
+        }
+    }
+}
+
+/** A thin level bar under its label. */
+@Composable
+private fun Meter(label: String, db: Float, tag: String) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FieldLabel(label)
+        Box(Modifier.fillMaxWidth().height(6.dp).background(Forge.border, CircleShape).testTag(tag)) {
+            Box(Modifier.fillMaxWidth(meterFraction(db)).fillMaxHeight().background(Forge.accent, CircleShape))
+        }
     }
 }

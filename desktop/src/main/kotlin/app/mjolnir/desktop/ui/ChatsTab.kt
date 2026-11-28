@@ -791,7 +791,7 @@ private sealed interface ChatDialog {
 /** The Chats tab wired to the [AppController]: its chat list, the chat on screen (read while visible), and the dialogs. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatsTab(c: AppController, parent: java.awt.Component? = null) {
+fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettings: () -> Unit = {}) {
     val chats by c.chats.chats.collectAsState()
     val invites by c.chats.invites.collectAsState()
     val unread by c.chats.unread.collectAsState()
@@ -861,7 +861,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null) {
         onOverlayChange = { conversationOverlay = it },
         voice = VoiceActions(
             onJoin = c::joinVoice, onLeave = c.voice::leave, onMute = c.voice::setMuted, onTalking = c.voice::setTalking,
-            onOpenMic = c.voice::setOpenMic, onCreateRoom = c::createVoiceRoom, onRename = { r, n -> c.renameVoiceRoom(r.id, n) }, onDelete = { c.deleteVoiceRoom(it.id) }, onDismissNotice = c::dismissVoiceNotice,
+            onOpenMic = c.voice::setOpenMic, onCreateRoom = c::createVoiceRoom, onRename = { r, n -> c.renameVoiceRoom(r.id, n) }, onDelete = { c.deleteVoiceRoom(it.id) }, onDismissNotice = c::dismissVoiceNotice, onVoiceSettings = onVoiceSettings,
         ),
     )
 

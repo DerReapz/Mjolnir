@@ -211,7 +211,7 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
                                 onShowInFolder = ::showPreviewInFolder,
                                 guestLeft = guestLeft,
                             )
-                            MainTab.CHATS -> ChatsTab(c, parent = awtWindow)
+                            MainTab.CHATS -> ChatsTab(c, parent = awtWindow, onVoiceSettings = { onTab(MainTab.SETTINGS) })
                             MainTab.RECEIVED -> ReceivedTab(c)
                             MainTab.DEVICES -> DevicesTab(c, openPairing = pairOnOpen, onPairingOpened = { pairOnOpen = false })
                             MainTab.SETTINGS -> SettingsTab(c, parent = awtWindow)

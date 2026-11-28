@@ -1,5 +1,6 @@
 package app.mjolnir.desktop
 
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import java.io.File
 import java.util.Properties
 import kotlinx.serialization.Serializable
@@ -19,6 +20,10 @@ data class DesktopConfig(
     val sendToMenu: Boolean = true,
     val openLinksOnArrival: Boolean = true,
     val keepInTray: Boolean = true,
+    /** Noise removal, echo reduction and the chosen microphone and speaker. */
+    val voice: VoiceClaritySettings = VoiceClaritySettings(),
+    /** How much each speaker (by device name, or "default") leaks into the microphone, in dB, as the echo reducer learned it. */
+    val echoLeaks: Map<String, Float> = emptyMap(),
 )
 
 /** The save folder: the configured one, else `%USERPROFILE%\Downloads\Mjolnir`; created on demand. */

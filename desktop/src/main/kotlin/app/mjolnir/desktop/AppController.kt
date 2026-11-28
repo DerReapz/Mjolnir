@@ -16,7 +16,11 @@ import app.mjolnir.protocol.safeFileName
 import app.mjolnir.protocol.safeRelativePath
 import app.mjolnir.client.ChatStore
 import app.mjolnir.client.voice.ActiveVoice
+import app.mjolnir.client.voice.VoiceAudioFactory
 import app.mjolnir.client.voice.VoiceController
+import app.mjolnir.client.voice.clarity.EchoMemory
+import app.mjolnir.client.voice.clarity.MicCheck
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import app.mjolnir.desktop.voice.DesktopAudioFactory
 import app.mjolnir.desktop.voice.newAudioDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -133,6 +137,9 @@ class AppController(
     private val installer: InstallerLauncher = MsiInstaller(),
     /** Ends the app once the installer runs; null means [shutdown] and exit the process (the shutdown hook frees the instance lock). */
     exitApp: (() -> Unit)? = null,
+    /** Builds the voice audio devices from the live voice settings; tests inject fakes. The callback hears a chosen device that is gone. */
+    private val newVoiceAudio: (settings: () -> VoiceClaritySettings, onFallback: (String) -> Unit) -> VoiceAudioFactory =
+        { settings, onFallback -> DesktopAudioFactory(settings, onFallback) },
     private val apiFactory: (url: String, token: () -> String?) -> RelayApi = { url, token -> RelayClient.create(url, appVersion(), token) },
 ) {
     private val exitApp: () -> Unit = exitApp ?: { shutdown(); exitProcess(0) }
@@ -190,12 +197,53 @@ class AppController(
     /** Capture and playout block on the audio devices: their own small pool, closed in [shutdown]. */
     private val audioPool = newAudioDispatcher()
 
+    /** Devices already reported missing: the notice shows once per device. */
+    private val missingDevices: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** A chosen device that isn't there: the call (or check) uses the Windows default, and the notice says so, once. */
+    private fun deviceMissing(name: String) {
+        if (missingDevices.add(name)) _voiceNotice.value = Messages.deviceUnavailable(name)
+    }
+
+    private val voiceAudio = newVoiceAudio({ _config.value.voice }, ::deviceMissing)
+
+    /** The learned echo leaks live in the config; reads come from memory (the capture thread asks), writes happen off the audio thread. */
+    internal val echoMemory: EchoMemory = object : EchoMemory {
+        override fun leakDb(speakerKey: String): Float? = _config.value.echoLeaks[speakerKey]
+        override fun remember(speakerKey: String, leakDb: Float) {
+            _config.value = store.update { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb)) }
+        }
+    }
+
     /** Voice rooms: the PC is push to talk by default (hold ` or the on-screen button); one room at a time. */
     val voice = VoiceController(
         apiProvider = { api() ?: throw RelayException(RelayErrorKind.NETWORK, "no relay configured") },
-        scope = scope, audio = DesktopAudioFactory(), selfId = { _config.value.deviceId },
-        openMicByDefault = false, audioDispatcher = audioPool.asCoroutineDispatcher(),
-    )
+        scope = scope, audio = voiceAudio, selfId = { _config.value.deviceId },
+        openMicByDefault = false, audioDispatcher = audioPool.asCoroutineDispatcher(), echoMemory = echoMemory,
+    ).also { it.setClarity(_config.value.voice) }
+
+    /** The settings' microphone check: ten seconds of the microphone through noise removal, shown as two levels. Not offered in a call. */
+    val micCheck = MicCheck(voiceAudio, { _config.value.voice }, scope, audioDispatcher = audioPool.asCoroutineDispatcher())
+
+    fun startMicCheck() { if (voice.active.value == null) micCheck.start() }
+
+    /**
+     * Saves the voice settings and applies them now, in a call too. A new microphone or speaker reopens the call's devices
+     * (and a running mic check); when that can't be done the call stays on the old ones and the notice says so.
+     */
+    fun setVoiceSettings(next: VoiceClaritySettings) {
+        val settings = next.clamped()
+        val old = _config.value.voice
+        if (settings == old) return
+        _config.value = store.update { it.copy(voice = settings) }
+        voice.setClarity(settings)
+        if (settings.microphone == old.microphone && settings.speaker == old.speaker) return
+        if (micCheck.levels.value != null) micCheck.start()
+        if (voice.active.value != null && !voice.switchDevices()) {
+            val chosen = if (settings.microphone != old.microphone) settings.microphone else settings.speaker
+            if (chosen != null) deviceMissing(chosen)
+        }
+    }
 
     private val _voiceNotice = MutableStateFlow<String?>(null)
     /** Why the last voice session ended (or a room action failed), as a sentence; null once dismissed or on joining. */
@@ -212,7 +260,7 @@ class AppController(
         }
     }
 
-    fun joinVoice(room: VoiceRoom) { _voiceNotice.value = null; voice.join(room) }
+    fun joinVoice(room: VoiceRoom) { micCheck.stop(); _voiceNotice.value = null; voice.join(room) }
 
     fun createVoiceRoom(spaceId: String, name: String) = voiceCall { voice.createRoom(spaceId, name) }
     fun renameVoiceRoom(id: String, name: String) = voiceCall { voice.renameRoom(id, name) }
@@ -1078,6 +1126,7 @@ class AppController(
     fun shutdown() {
         // Closing the client cuts the voice link: first let the leave reach the relay (else it keeps this PC listed for
         // its grace), but never hold up quitting for long.
+        micCheck.stop()
         runBlocking { voice.leaveAndWait(SHUTDOWN_WAIT_MS) }
         audioPool.shutdown()
         if (!audioPool.awaitTermination(SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) audioPool.shutdownNow()
