@@ -67,10 +67,14 @@ import app.mjolnir.android.ui.PairingViewModel
 import app.mjolnir.android.ui.Screen
 import app.mjolnir.android.ui.SettingsScreen
 import app.mjolnir.android.ui.SettingsViewModel
+import app.mjolnir.android.ui.VoiceSettingsViewModel
+import app.mjolnir.client.voice.clarity.MicCheck
+import kotlinx.coroutines.flow.map
 import app.mjolnir.android.ui.SpacesViewModel
 import app.mjolnir.android.ui.ThrowScreen
 import app.mjolnir.android.ui.ThrowViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -138,6 +142,14 @@ class MainActivity : ComponentActivity() {
                         startService = { room -> startVoiceService(appContext, room.name) }, serviceNotices = c.voiceServiceNotices,
                     )
                 }
+                VoiceSettingsViewModel::class.java -> {
+                    val appContext = applicationContext
+                    VoiceSettingsViewModel(
+                        c.voiceSettings, c.voice.clarityStatus, c.voice.active.map { it != null }, c.voiceAudio,
+                        MicCheck(c.voiceAudio, { c.voiceSettings.settings.value }, kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.IO)),
+                        hasMicPermission = { appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
+                    )
+                }
                 SettingsViewModel::class.java -> SettingsViewModel(c.api, c.config, session, onRelayUrlChanged = c::invalidateRelayClient)
                 else -> error("Unknown ViewModel $modelClass")
             } as T
@@ -165,6 +177,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             MjolnirTheme {
                 var screen by rememberSaveable { mutableStateOf(Screen.THROW) }
+                // Set by the voice panel's link; any other way into Settings starts at the top.
+                var focusVoiceSettings by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(screen) { if (screen != Screen.SETTINGS) focusVoiceSettings = false }
                 LaunchedEffect(requestedScreen) {
                     requestedScreen?.let { screen = it; requestedScreen = null }
                 }
@@ -205,10 +220,10 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize().padding(padding)) {
                         when (screen) {
                             Screen.THROW -> ThrowScreen(throwVm, importer, onPairDevice = { screen = Screen.DEVICES })
-                            Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings)
+                            Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings, onVoiceSettings = { focusVoiceSettings = true; screen = Screen.SETTINGS })
                             Screen.CAUGHT -> CaughtScreen(viewModel(factory = factory))
                             Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory))
-                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory))
+                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings)
                         }
                     }
                 }
@@ -255,6 +270,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         container.appForeground.value = false
+        container.voiceSettings.flush() // a change made a moment ago is saved before the app can be killed
         super.onStop()
     }
 

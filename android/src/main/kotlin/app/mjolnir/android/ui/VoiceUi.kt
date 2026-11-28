@@ -57,6 +57,8 @@ class PhoneVoiceActions(
     val onDismissNotice: () -> Unit = {},
     val onDismissMicPrompt: () -> Unit = {},
     val onOpenSettings: () -> Unit = {},
+    /** The panel's *Voice settings* link: Settings, at its Voice section. */
+    val onVoiceSettings: () -> Unit = {},
 )
 
 /** A space's voice rooms under the `Voice` label (`🔊 {room}` and who is in it), with *New voice room* below. */
@@ -139,6 +141,9 @@ internal fun VoicePanel(voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: 
                         .clickable(role = Role.RadioButton) { if (!on) actions.onOpenMic(open) }.padding(vertical = 12.dp),
                 )
             }
+        }
+        TextButton(onClick = actions.onVoiceSettings, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(Messages.VOICE_SETTINGS, color = Forge.Accent, fontWeight = FontWeight.SemiBold)
         }
         // No headphones hint here: the phone's voice-communication audio cancels echo (the hint is the PC's).
         if (!active.openMic) HoldToTalkButton(active.talking, actions.onTalking)

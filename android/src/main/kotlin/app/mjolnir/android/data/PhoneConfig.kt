@@ -1,6 +1,7 @@
 package app.mjolnir.android.data
 
 import app.mjolnir.android.throwing.Sensitivity
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -18,4 +19,8 @@ data class PhoneConfig(
     val sensitivity: Sensitivity = Sensitivity.MEDIUM,
     val largeFilePolicy: LargeFilePolicy = LargeFilePolicy.WAIT_FOR_WIFI,
     val largeFileThresholdMb: Int = 25,
+    /** Noise removal and echo reduction for voice rooms (the device names are the PC's; the phone leaves them null). */
+    val voice: VoiceClaritySettings = VoiceClaritySettings(),
+    /** The echo leak learned per output route (see [app.mjolnir.android.voice.routeKey]), in dB. */
+    val echoLeaks: Map<String, Float> = emptyMap(),
 )

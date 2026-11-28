@@ -17,6 +17,8 @@ import app.mjolnir.android.send.scheduleOutgoing
 import app.mjolnir.android.session.PhoneSession
 import app.mjolnir.android.session.SwitchingRelayApi
 import app.mjolnir.android.voice.AndroidAudioFactory
+import app.mjolnir.android.voice.VoiceSettingsStore
+import app.mjolnir.client.voice.VoiceController
 import app.mjolnir.android.voice.newVoiceAudioDispatcher
 import app.mjolnir.android.voice.phoneVoiceController
 import android.net.ConnectivityManager
@@ -204,10 +206,17 @@ class AppContainer(context: Context) {
      * has open, on open mic by default. A session has its own socket and runs in the VoiceService's lifetime, so it goes
      * on with the screen off; capture and playout run on their own urgent-audio threads.
      */
-    val voice = phoneVoiceController(
-        api, CoroutineScope(SupervisorJob() + Dispatchers.IO), AndroidAudioFactory(appContext),
+    val voiceAudio = AndroidAudioFactory(appContext)
+    private val voiceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** The voice settings in memory (the truth while running) and the echo leaks learned per output route; both kept in [config]. */
+    val voiceSettings: VoiceSettingsStore = VoiceSettingsStore(config, voiceScope, onApply = { voice.setClarity(it) })
+
+    val voice: VoiceController = phoneVoiceController(
+        api, voiceScope, voiceAudio,
         selfId = { try { config.read().deviceId } catch (e: IOException) { null } }, audioDispatcher = newVoiceAudioDispatcher(),
-    )
+        echoMemory = voiceSettings.echoMemory,
+    ).also { voiceSettings.start() }
 
     /** Why the VoiceService ended a session (Android would not let it run in the foreground); shown by the voice UI. */
     val voiceServiceNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)

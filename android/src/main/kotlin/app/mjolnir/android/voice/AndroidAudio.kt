@@ -23,6 +23,8 @@ import app.mjolnir.client.voice.AudioInput
 import app.mjolnir.client.voice.AudioOutput
 import app.mjolnir.client.voice.VoiceAudioFactory
 import app.mjolnir.client.voice.VoiceController
+import app.mjolnir.client.voice.clarity.EchoMemory
+import app.mjolnir.client.voice.clarity.InMemoryEchoMemory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -38,7 +40,8 @@ private const val FRAME_BYTES = FRAME_SAMPLES * 2
 /** The phone's voice rooms: open mic by default (ruling: phone open mic, PC push to talk). */
 fun phoneVoiceController(
     api: RelayApi, scope: CoroutineScope, audio: VoiceAudioFactory, selfId: () -> String?, audioDispatcher: CoroutineDispatcher,
-): VoiceController = VoiceController(api, scope, audio, selfId, openMicByDefault = true, audioDispatcher = audioDispatcher)
+    echoMemory: EchoMemory = InMemoryEchoMemory(),
+): VoiceController = VoiceController(api, scope, audio, selfId, openMicByDefault = true, audioDispatcher = audioDispatcher, echoMemory = echoMemory)
 
 /**
  * The threads capture and playout block on, at the system's urgent-audio priority so a busy phone doesn't starve them:
@@ -95,6 +98,9 @@ private val HEADSET_TYPES = setOf(
 /** Android 12+: the type of the communication device to use among [available], or null to leave the default route. */
 internal fun chooseCommunicationType(available: Collection<Int>): Int? = COMMUNICATION_PREFERENCE.firstOrNull { it in available }
 
+/** The name under which the echo reducer remembers an output route's leak: its type and product name. */
+internal fun routeKey(type: Int, name: CharSequence?): String = "$type:${name?.toString()?.trim().orEmpty()}"
+
 /** Below Android 12: whether the loudspeaker should be on with these outputs connected. */
 internal fun speakerphoneFor(outputs: Collection<Int>): Boolean = outputs.none { it in HEADSET_TYPES }
 
@@ -117,6 +123,27 @@ class AndroidAudioFactory(context: Context) : VoiceAudioFactory {
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = reroute()
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = reroute()
+    }
+
+    /** The platform's own echo canceller: Mjolnir's echo reduction stays off when the phone has one. */
+    override fun hasPlatformEchoCanceller(): Boolean = AcousticEchoCanceler.isAvailable()
+
+    /** The output route a call will use ([route]'s choice), by type and name: a headset and the loudspeaker leak differently. */
+    override fun deviceKey(): String {
+        val am = audioManager ?: return "default"
+        return try {
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            val type = if (Build.VERSION.SDK_INT >= 31) {
+                chooseCommunicationType(am.availableCommunicationDevices.map { it.type })
+            } else {
+                if (speakerphoneFor(outputs.map { it.type })) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                else outputs.firstOrNull { it.type in HEADSET_TYPES }?.type
+            }
+            val device = (if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices else outputs).firstOrNull { it.type == type }
+            if (device == null) "default" else routeKey(device.type, device.productName)
+        } catch (_: RuntimeException) {
+            "default"
+        }
     }
 
     override fun input(): AudioInput = AndroidAudioInput(appContext, mode)

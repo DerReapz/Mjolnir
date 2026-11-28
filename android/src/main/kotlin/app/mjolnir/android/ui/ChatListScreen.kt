@@ -69,7 +69,7 @@ private val AvatarIdle = androidx.compose.ui.graphics.Color(0xFF262626)
 
 /** The Chats tab: the list, and over it the open chat or its settings. Back steps out one level. */
 @Composable
-fun ChatsScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voice: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}) {
+fun ChatsScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voice: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {}) {
     val selected by vm.selectedId.collectAsState()
     var settings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.refresh() }
@@ -78,12 +78,12 @@ fun ChatsScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voice: VoiceVi
     when {
         selected != null && settings -> ChatSettingsScreen(vm, onBack = { settings = false }, modifier)
         selected != null -> ChatScreen(vm, onBack = vm::close, onSettings = { settings = true }, modifier)
-        else -> ChatListScreen(vm, modifier, voice, onOpenSettings)
+        else -> ChatListScreen(vm, modifier, voice, onOpenSettings, onVoiceSettings)
     }
 }
 
 @Composable
-fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}) {
+fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {}) {
     val ui by vm.list.collectAsState()
     val spaces by vm.spaces.collectAsState()
     val notice by vm.notice.collectAsState()
@@ -96,7 +96,7 @@ fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: Vo
         PhoneVoiceActions(
             onJoin = v::join, onLeave = v::leave, onMute = v::setMuted, onTalking = v::setTalking, onOpenMic = v::setOpenMic,
             onNewRoom = { newRoomIn = it }, onManage = { managing = it.id }, onDismissNotice = v::dismissNotice,
-            onDismissMicPrompt = v::dismissMicPrompt, onOpenSettings = { v.dismissMicPrompt(); onOpenSettings() },
+            onDismissMicPrompt = v::dismissMicPrompt, onOpenSettings = { v.dismissMicPrompt(); onOpenSettings() }, onVoiceSettings = onVoiceSettings,
         )
     } ?: PhoneVoiceActions()
     ChatListContent(

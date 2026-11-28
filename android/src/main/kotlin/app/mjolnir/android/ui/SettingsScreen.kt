@@ -12,11 +12,18 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
@@ -134,7 +141,12 @@ class SettingsViewModel(
 private val THRESHOLDS = listOf(10, 25, 50, 100)
 
 @Composable
-fun SettingsScreen(vm: SettingsViewModel, modifier: Modifier = Modifier) {
+fun SettingsScreen(vm: SettingsViewModel, voiceVm: VoiceSettingsViewModel, modifier: Modifier = Modifier, focusVoice: Boolean = false) {
+    var licences by rememberSaveable { mutableStateOf(false) }
+    if (licences) {
+        LicencesScreen(onBack = { licences = false }, modifier)
+        return
+    }
     val state by vm.state.collectAsState()
     val config = state.config ?: return
     var url by remember { mutableStateOf(config.relayUrl) }
@@ -143,7 +155,12 @@ fun SettingsScreen(vm: SettingsViewModel, modifier: Modifier = Modifier) {
     val urlChanged = normalized != null && normalized != config.relayUrl
     val nameValid = name.trim().length in 1..64
 
-    Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val scroll = rememberScrollState()
+    var voiceTop by remember { mutableIntStateOf(-1) }
+    // The voice panel's *Voice settings* link brings this section to the top.
+    LaunchedEffect(focusVoice, voiceTop) { if (focusVoice && voiceTop >= 0) scroll.scrollTo(voiceTop) }
+
+    Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
         OutlinedTextField(
@@ -184,6 +201,11 @@ fun SettingsScreen(vm: SettingsViewModel, modifier: Modifier = Modifier) {
             onSelect = vm::setPolicy,
         )
         Choices(options = THRESHOLDS.map { it to "$it" }, selected = config.largeFileThresholdMb, onSelect = vm::setThreshold)
+
+        VoiceSettingsSection(voiceVm, Modifier.onGloballyPositioned { voiceTop = it.positionInParent().y.roundToInt() })
+
+        SectionLabel("About")
+        OutlinedButton(onClick = { licences = true }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(OPEN_SOURCE_LICENCES) }
     }
 }
 
