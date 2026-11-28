@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
 
@@ -1029,16 +1030,19 @@ class AppControllerTest {
     ) : app.mjolnir.client.voice.VoiceAudioFactory {
         val inputs = java.util.concurrent.atomic.AtomicInteger()
         val mics = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        /** Every microphone opened, in order. */
+        val opened = java.util.Collections.synchronizedList(mutableListOf<FakeMic>())
         @Volatile var failNext = false
+        class FakeMic : app.mjolnir.client.voice.AudioInput {
+            @Volatile var stopped = false
+            override fun start() {}
+            override fun read(into: ShortArray): Int { if (stopped) return -1; Thread.sleep(20); into.fill(0); return into.size }
+            override fun stop() { stopped = true }
+        }
         override fun input(): app.mjolnir.client.voice.AudioInput {
             if (failNext) error("no such microphone")
             inputs.incrementAndGet(); mics += settings().microphone
-            return object : app.mjolnir.client.voice.AudioInput {
-                @Volatile var stopped = false
-                override fun start() {}
-                override fun read(into: ShortArray): Int { if (stopped) return -1; Thread.sleep(20); into.fill(0); return into.size }
-                override fun stop() { stopped = true }
-            }
+            return FakeMic().also { opened += it }
         }
         override fun output(): app.mjolnir.client.voice.AudioOutput = object : app.mjolnir.client.voice.AudioOutput {
             override fun start() {}
@@ -1053,15 +1057,96 @@ class AppControllerTest {
         return Triple(c, scope) { audio!! }
     }
 
-    @Test fun voiceSettingsAreSavedAndAppliedAtOnce() = runTest {
+    /** What the controller's live session reads: the settings last given to `setClarity`. */
+    private fun appliedClarity(c: AppController): app.mjolnir.client.voice.clarity.VoiceClaritySettings =
+        app.mjolnir.client.voice.VoiceController::class.java.getDeclaredField("claritySettings").apply { isAccessible = true }
+            .get(c.voice) as app.mjolnir.client.voice.clarity.VoiceClaritySettings
+
+    @Test fun voiceSettingsReachTheCallAtOnceAndAreSavedOnceTheyStopChanging() = runTest {
         val (c, scope, _) = voiceController()
         val next = app.mjolnir.client.voice.clarity.VoiceClaritySettings(noiseAuto = false, noiseStrength = 35, echoAuto = false, echoAmountDb = 20)
+        assertEquals(app.mjolnir.client.voice.clarity.VoiceClaritySettings(), appliedClarity(c))
         c.setVoiceSettings(next)
         assertEquals(next, c.config.value.voice)
-        assertEquals(next, DesktopConfigStoreReader.read(dir).voice) // on disk
-        // setClarity reached the controller: a settings value out of range is clamped before it is stored
+        assertEquals(next, appliedClarity(c)) // live, per change
+        // out of range is clamped on the way in
         c.setVoiceSettings(next.copy(noiseStrength = 500))
+        assertEquals(100, appliedClarity(c).noiseStrength)
         assertEquals(100, c.config.value.voice.noiseStrength)
+        scope.cancel()
+    }
+
+    @Test fun rapidVoiceChangesAreWrittenOnceAfterTheLastOne() = runTest {
+        val (c, scope, _) = voiceController()
+        val base = app.mjolnir.client.voice.clarity.VoiceClaritySettings()
+        c.setVoiceSettings(base.copy(noiseAuto = false, noiseStrength = 10)); runCurrent()
+        advanceTimeBy(200)
+        c.setVoiceSettings(base.copy(noiseAuto = false, noiseStrength = 20)); runCurrent()
+        advanceTimeBy(200) // 400 ms after the first change, 200 after the second: nothing written yet
+        assertEquals(base, DesktopConfigStoreReader.read(dir).voice)
+        advanceTimeBy(150); runCurrent()
+        assertEquals(base.copy(noiseAuto = false, noiseStrength = 20), DesktopConfigStoreReader.read(dir).voice)
+        scope.cancel()
+    }
+
+    @Test fun otherConfigChangesDoNotRevertUnsavedVoiceSettings() = runTest {
+        val (c, scope, _) = voiceController()
+        val next = app.mjolnir.client.voice.clarity.VoiceClaritySettings(noiseAuto = false, noiseStrength = 35)
+        c.setVoiceSettings(next)
+        c.saveSettings(c.config.value.toDraft().copy(keepInTray = false)); runCurrent()
+        assertEquals(next, c.config.value.voice)
+        scope.cancel()
+    }
+
+    @Test fun shuttingDownSavesPendingVoiceSettings() = runTest {
+        val (c, scope, _) = voiceController()
+        val next = app.mjolnir.client.voice.clarity.VoiceClaritySettings(noiseAuto = false, noiseStrength = 35)
+        c.setVoiceSettings(next)
+        c.shutdown()
+        assertEquals(next, DesktopConfigStoreReader.read(dir).voice)
+        scope.cancel()
+    }
+
+    @Test fun startMicCheckIsRefusedInACall() = runTest {
+        val fake = FakeRelayApi().apply { asMemberOf("s1", Peer("admin", "Admin", DeviceKind.PC), name = "Friends") }
+        val room = fake.addVoiceRoom("s1", "Lounge")
+        val (c, scope) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        try {
+            c.joinVoice(room)
+            val a = audioOf(c)
+            assertEquals(1, a.inputs.get())
+            c.startMicCheck()
+            assertEquals(1, a.inputs.get()) // no second microphone opened
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    @Test fun startMicCheckOpensTheMicrophoneOutsideACall() = runTest {
+        val (c, scope) = controller(FakeRelayApi(), voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        c.startMicCheck()
+        assertEquals(1, audioOf(c).inputs.get())
+        c.micCheck.stop(); scope.cancel()
+    }
+
+    @Test fun joiningStopsARunningMicCheck() = runTest {
+        val fake = FakeRelayApi().apply { asMemberOf("s1", Peer("admin", "Admin", DeviceKind.PC), name = "Friends") }
+        val room = fake.addVoiceRoom("s1", "Lounge")
+        val (c, scope) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        try {
+            c.startMicCheck()
+            val check = audioOf(c).opened.single()
+            assertFalse(check.stopped)
+            c.joinVoice(room)
+            assertTrue(check.stopped)
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    @Test fun shutdownStopsARunningMicCheck() = runTest {
+        val (c, scope) = controller(FakeRelayApi(), voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
+        c.startMicCheck()
+        val check = audioOf(c).opened.single()
+        assertFalse(check.stopped)
+        c.shutdown()
+        assertTrue(check.stopped)
         scope.cancel()
     }
 
@@ -1117,7 +1202,7 @@ class AppControllerTest {
         scope.cancel()
     }
 
-    @Test fun aSwitchThatCannotBeDoneKeepsTheCallAndSaysWhy() = runTest {
+    @Test fun aSwitchThatCannotBeDoneKeepsTheCallAndNamesTheDevice() = runTest {
         val fake = FakeRelayApi().apply { asMemberOf("s1", Peer("admin", "Admin", DeviceKind.PC), name = "Friends") }
         val room = fake.addVoiceRoom("s1", "Lounge")
         val (c, scope) = controller(fake, voiceAudio = { s, f -> FakeVoiceAudio(s, f).also { lastAudio = it } })
@@ -1125,8 +1210,18 @@ class AppControllerTest {
             c.joinVoice(room)
             audioOf(c).failNext = true
             c.setVoiceSettings(c.config.value.voice.copy(microphone = "USB Mic"))
-            assertEquals("USB Mic isn't available — using the Windows default.", c.voiceNotice.value)
+            assertEquals("Couldn't switch to USB Mic — still using your previous one.", c.voiceNotice.value)
             assertNotNull(c.voice.active.value) // still in the call
+            // the default chosen, or both devices changed at once: no single device to name
+            c.dismissVoiceNotice()
+            c.setVoiceSettings(c.config.value.voice.copy(microphone = null))
+            assertEquals("Couldn't switch devices — still using your previous ones.", c.voiceNotice.value)
+            c.dismissVoiceNotice()
+            c.setVoiceSettings(c.config.value.voice.copy(microphone = "Headset", speaker = "Speakers"))
+            assertEquals("Couldn't switch devices — still using your previous ones.", c.voiceNotice.value)
+            c.dismissVoiceNotice()
+            c.setVoiceSettings(c.config.value.voice.copy(speaker = "Other"))
+            assertEquals("Couldn't switch to Other — still using your previous one.", c.voiceNotice.value)
         } finally {
             c.voice.leave(); scope.cancel()
         }

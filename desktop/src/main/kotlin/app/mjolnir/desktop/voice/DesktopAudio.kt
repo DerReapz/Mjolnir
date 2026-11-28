@@ -26,20 +26,32 @@ class DesktopAudioFactory(
     private val settings: () -> VoiceClaritySettings = { VoiceClaritySettings() },
     private val onFallback: (String) -> Unit = {},
 ) : VoiceAudioFactory {
-    override fun input(): AudioInput = DesktopAudioInput { openLine(settings().microphone, { namedLine<TargetDataLine>(it) }, { defaultLine<TargetDataLine>() }, onFallback) }
-    override fun output(): AudioOutput = DesktopAudioOutput { openLine(settings().speaker, { namedLine<SourceDataLine>(it) }, { defaultLine<SourceDataLine>() }, onFallback) }
+    override fun input(): AudioInput = DesktopAudioInput {
+        openLine(settings().microphone, { openTarget(namedLine<TargetDataLine>(it)) }, { openTarget(defaultLine<TargetDataLine>())!! }, onFallback)
+    }
+    override fun output(): AudioOutput = DesktopAudioOutput {
+        openLine(settings().speaker, { openSource(namedLine<SourceDataLine>(it)) }, { openSource(defaultLine<SourceDataLine>())!! }, onFallback)
+    }
 
     /** The speaker's name, or "default" for the system default: where the echo reducer keeps what this speaker leaks. */
     override fun deviceKey(): String = settings().speaker ?: "default"
 }
 
-/** The line to open: from the device called [name], or from [default] when [name] is null or [named] finds no such device (then [onFallback] hears the name). */
+/**
+ * The line from the device called [name], already opened by [named]: or from [default] when [name] is null, or [named]
+ * finds no such device or fails (listed but busy, unplugged since it was listed), in which case [onFallback] hears the name.
+ * [default] is not guarded: with no usable default the session ends as an audio error.
+ */
 internal fun <L> openLine(name: String?, named: (String) -> L?, default: () -> L, onFallback: (String) -> Unit): L {
     if (name == null) return default()
-    named(name)?.let { return it }
+    val line = try { named(name) } catch (e: Exception) { null }
+    if (line != null) return line
     onFallback(name)
     return default()
 }
+
+private fun openTarget(l: TargetDataLine?): TargetDataLine? = l?.also { try { it.open(VOICE_FORMAT, FRAME_BYTES * 8) } catch (e: Exception) { runCatching { it.close() }; throw e } }
+private fun openSource(l: SourceDataLine?): SourceDataLine? = l?.also { try { it.open(VOICE_FORMAT, FRAME_BYTES * 6) } catch (e: Exception) { runCatching { it.close() }; throw e } } // about 120 ms: room for jitter, little added delay
 
 private inline fun <reified L : javax.sound.sampled.Line> defaultLine(): L =
     AudioSystem.getLine(DataLine.Info(L::class.java, VOICE_FORMAT)) as L
@@ -95,7 +107,6 @@ private class DesktopAudioInput(private val open: () -> TargetDataLine) : AudioI
 
     override fun start() {
         val l = open()
-        l.open(VOICE_FORMAT, FRAME_BYTES * 8)
         l.start()
         line = l
         if (stopped) stop()
@@ -129,7 +140,6 @@ private class DesktopAudioOutput(private val open: () -> SourceDataLine) : Audio
 
     override fun start() {
         val l = open()
-        l.open(VOICE_FORMAT, FRAME_BYTES * 6) // about 120 ms: room for jitter, little added delay
         l.write(silence, 0, PLAYOUT_PRIME_BYTES) // primed, so the first late tick does not underrun it
         l.start()
         line = l

@@ -350,4 +350,7 @@ object Messages {
     fun autoDb(n: Int) = "Auto · $n dB"
     /** Said once when the saved microphone or speaker [name] has gone (a headset unplugged, say). */
     fun deviceUnavailable(name: String) = "$name isn't available — using the Windows default."
+    /** Said when a call couldn't move to the chosen device [name] (null: the Windows default, or more than one device) and stays on its previous devices. */
+    fun deviceSwitchFailed(name: String?) =
+        if (name == null) "Couldn't switch devices — still using your previous ones." else "Couldn't switch to $name — still using your previous one."
 }

@@ -211,7 +211,7 @@ class AppController(
     internal val echoMemory: EchoMemory = object : EchoMemory {
         override fun leakDb(speakerKey: String): Float? = _config.value.echoLeaks[speakerKey]
         override fun remember(speakerKey: String, leakDb: Float) {
-            _config.value = store.update { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb)) }
+            _config.value = store.update { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb), voice = _config.value.voice) }
         }
     }
 
@@ -227,21 +227,37 @@ class AppController(
 
     fun startMicCheck() { if (voice.active.value == null) micCheck.start() }
 
+    private var voicePersist: Job? = null
+
+    /** Writes the voice settings to disk now (a pending debounced write included). */
+    fun flushVoiceSettings() {
+        voicePersist?.cancel()
+        voicePersist = null
+        val live = _config.value
+        if (store.read().voice != live.voice) store.update { it.copy(voice = live.voice) }
+    }
+
     /**
-     * Saves the voice settings and applies them now, in a call too. A new microphone or speaker reopens the call's devices
-     * (and a running mic check); when that can't be done the call stays on the old ones and the notice says so.
+     * Applies the voice settings now, in a call too, and saves them once they stop changing (a slider drag is many
+     * changes). A new microphone or speaker reopens the call's devices (and a running mic check); when that can't be done the call
+     * stays on the old ones and the notice says so.
      */
     fun setVoiceSettings(next: VoiceClaritySettings) {
         val settings = next.clamped()
         val old = _config.value.voice
         if (settings == old) return
-        _config.value = store.update { it.copy(voice = settings) }
+        _config.value = _config.value.copy(voice = settings)
         voice.setClarity(settings)
-        if (settings.microphone == old.microphone && settings.speaker == old.speaker) return
+        voicePersist?.cancel()
+        voicePersist = scope.launch { delay(VOICE_PERSIST_MS); flushVoiceSettings() }
+        val micChanged = settings.microphone != old.microphone
+        val speakerChanged = settings.speaker != old.speaker
+        if (!micChanged && !speakerChanged) return
         if (micCheck.levels.value != null) micCheck.start()
         if (voice.active.value != null && !voice.switchDevices()) {
-            val chosen = if (settings.microphone != old.microphone) settings.microphone else settings.speaker
-            if (chosen != null) deviceMissing(chosen)
+            // Which of the two failed isn't known: name the device only when just one was changed.
+            val chosen = if (micChanged && !speakerChanged) settings.microphone else if (speakerChanged && !micChanged) settings.speaker else null
+            _voiceNotice.value = Messages.deviceSwitchFailed(chosen)
         }
     }
 
@@ -509,7 +525,7 @@ class AppController(
     }
 
     private fun updateConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig =
-        store.update(change).also { _config.value = it; syncTargets() }
+        store.update { change(it.copy(voice = _config.value.voice)) }.also { _config.value = it; syncTargets() } // the voice settings in memory may be ahead of the disk (see [setVoiceSettings])
 
     // ---- service ------------------------------------------------------------------------------------------------
 
@@ -1127,6 +1143,7 @@ class AppController(
         // Closing the client cuts the voice link: first let the leave reach the relay (else it keeps this PC listed for
         // its grace), but never hold up quitting for long.
         micCheck.stop()
+        flushVoiceSettings()
         runBlocking { voice.leaveAndWait(SHUTDOWN_WAIT_MS) }
         audioPool.shutdown()
         if (!audioPool.awaitTermination(SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) audioPool.shutdownNow()
@@ -1137,6 +1154,8 @@ class AppController(
 
 /** How long quitting waits for the voice leave to be sent, then for the audio threads to stop. */
 private const val SHUTDOWN_WAIT_MS = 500L
+/** The voice settings are saved this long after the last change. */
+private const val VOICE_PERSIST_MS = 300L
 
 fun couldntGetCode(reason: String) = "Couldn't get a code: $reason."
 fun couldntAnswer(reason: String) = "Couldn't answer the request: $reason."
