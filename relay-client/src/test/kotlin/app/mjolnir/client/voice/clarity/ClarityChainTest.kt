@@ -30,9 +30,9 @@ class ClarityChainTest {
     private val frames = mic.size / FRAME
     private fun farLevel(k: Int) = rmsDbfs(far, k * FRAME, (k + 1) * FRAME).toFloat()
 
-    private fun newChain(echoEnabled: Boolean = true): ClarityChain {
+    private fun newChain(echoEnabled: Boolean = true, memory: EchoMemory = InMemoryEchoMemory()): ClarityChain {
         val ref = FarEndReference()
-        return ClarityChain(ref, EchoReducer(InMemoryEchoMemory(), ref).also { it.onCallStart("Speakers") }, NoiseRemover(), echoEnabled)
+        return ClarityChain(ref, EchoReducer(memory, ref).also { it.onCallStart("Speakers") }, NoiseRemover(), echoEnabled)
     }
 
     private fun runChain(chain: ClarityChain, onFrame: (Int, ShortArray, Float?) -> Unit = { _, _, _ -> }): ShortArray {
@@ -121,12 +121,11 @@ class ClarityChainTest {
         assertEquals(-100f, chain.outputLevelDb)
     }
 
-    @Test fun autoEchoLearnsThroughTheChainWithTheRealVoiceProbability() {
-        // Far-end speech (a speech clip) played with a -15 dB leak, 80 ms later at the mic; noise and echo on Auto.
+    /** Plays a speech clip as the far end with a -15 dB leak through a chain on Auto; returns when Auto reached 25 dB. */
+    private fun runAutoEcho(chain: ClarityChain): Int {
         val farClip = loop(clip("speech_keyboard"), 4)
         val farF = FloatArray(farClip.size) { farClip[it].toFloat() }
         val micF = toShorts(FloatArray(farF.size) { i -> if (i >= 80 * 48) 0.178f * farF[i - 80 * 48] else 0f })
-        val chain = newChain()
         val s = VoiceClaritySettings()
         val frame = ShortArray(FRAME)
         var reachedAt = -1
@@ -136,8 +135,23 @@ class ClarityChainTest {
             chain.process(frame, FRAME, k * 20L, s)
             if (reachedAt < 0 && chain.echo.effectiveAmountDb >= 25) reachedAt = k
         }
+        return reachedAt
+    }
+
+    @Test fun autoEchoLearnsThroughTheChainWithTheRealVoiceProbability() {
+        val chain = newChain()
+        val reachedAt = runAutoEcho(chain)
         println("ClarityChainTest Auto echo through the chain: ${chain.echo.effectiveAmountDb} dB (reached 25 dB at ${reachedAt * 20} ms)")
         // Auto amount = clamp(leak + 45, 0, 30) = 30 dB for a -15 dB leak; it must get well off the 12 dB start.
+        assertTrue(reachedAt in 0 until 400, "Auto reached ${chain.echo.effectiveAmountDb} dB, not 25 dB within 8 s")
+        assertTrue(chain.echo.effectiveAmountDb >= 28, "Auto settled at ${chain.echo.effectiveAmountDb} dB")
+    }
+
+    @Test fun autoEchoRecoversFromALowRememberedLeakThroughTheChain() {
+        // The same speaker key last held headphones (-61.5 dB); now it is speakers with a -15 dB leak.
+        val chain = newChain(memory = InMemoryEchoMemory().also { it.remember("Speakers", -61.5f) })
+        val reachedAt = runAutoEcho(chain)
+        println("ClarityChainTest Auto echo from a low remembered leak: ${chain.echo.effectiveAmountDb} dB (reached 25 dB at ${reachedAt * 20} ms)")
         assertTrue(reachedAt in 0 until 400, "Auto reached ${chain.echo.effectiveAmountDb} dB, not 25 dB within 8 s")
         assertTrue(chain.echo.effectiveAmountDb >= 28, "Auto settled at ${chain.echo.effectiveAmountDb} dB")
     }

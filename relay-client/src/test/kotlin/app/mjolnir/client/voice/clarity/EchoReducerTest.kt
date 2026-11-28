@@ -174,6 +174,26 @@ class EchoReducerTest {
         assertTrue(cut <= r.effectiveAmountDb / 3.0, "near end cut $cut dB, more than a third of ${r.effectiveAmountDb} dB")
     }
 
+    /** A call on speakers (leak -15 dB) under a key that remembers a headphones leak of -61.5 dB. */
+    private fun assertRecoversFromALowRememberedLeak(probOf: (Int) -> Float?, label: String) {
+        val memory = InMemoryEchoMemory().also { it.remember("Windows default", -61.5f) }
+        val call = Call(speech(20.0, seed = 16), leakDb = -15.0)
+        val r = reducer(memory, "Windows default")
+        var reachedAt = -1
+        call.run(r, auto, probOf = probOf, onFrame = { k -> if (reachedAt < 0 && r.effectiveAmountDb >= 28) reachedAt = k })
+        println("EchoReducerTest low remembered leak, $label: leak ${"%.1f".format(r.leakDb)} dB, amount ${r.effectiveAmountDb} dB, delay ${r.delayMs} ms, reached 28 dB at ${reachedAt * 20} ms")
+        assertTrue(abs(r.leakDb + 15) <= 1.5, "$label: leak ${r.leakDb} dB, true -15 dB")
+        assertEquals(30, r.effectiveAmountDb, label)
+        assertTrue(reachedAt in 0 until 250, "$label: Auto reached 28 dB at frame $reachedAt, not within 5 s")
+        assertTrue(abs(r.delayMs - 80) <= 20, "$label: delay ${r.delayMs} ms")
+        assertTrue(abs(assertNotNull(memory.leakDb("Windows default")) + 15) <= 1.5, "$label: the new leak is remembered")
+    }
+
+    @Test fun aLowRememberedLeakRecovers() {
+        assertRecoversFromALowRememberedLeak({ null }, "no voice probability")
+        assertRecoversFromALowRememberedLeak({ 0.9f }, "voice probability stuck high")
+    }
+
     @Test fun headphonesInANoisyRoomGetNoAttenuation() {
         // Room noise at -50 dBFS on the mic (noise_only is about -27.5 dBFS), and no audible echo (leak -60 dB).
         val room = loop(clip("noise_only"), 3).let { n -> ShortArray(n.size) { (n[it] * 0.075).toInt().toShort() } }

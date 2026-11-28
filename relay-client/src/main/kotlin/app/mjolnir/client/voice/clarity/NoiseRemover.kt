@@ -30,7 +30,8 @@ import kotlin.math.roundToInt
  *
  * **Falling behind.** Each [process] call is timed with [clock] (nanoseconds, read exactly twice per call), and only
  * frames that ran the model count: skipped frames are nearly free and would hide a device that can't keep up. If the
- * average of the last 50 model frames is above 12 ms, or the last one took over 20 ms, the device is behind and the
+ * average of the last 50 model frames (each counted as at most 40 ms, so one long stall isn't "too slow") is above
+ * 12 ms, or the last one took over 20 ms, the device is behind and the
  * next frame skips the model: it passes the input through still delayed by 10 ms, so the output timing stays put.
  * The frame after that tries the model again, and only a model frame within budget ends "behind". After more than
  * 1 s of audio behind (skipped frames included), noise removal is [paused] for the rest of the call, until
@@ -254,8 +255,11 @@ class NoiseRemover(
     private fun record(nanos: Long, count: Int, ranModel: Boolean) {
         skipNext = false
         if (ranModel) {
-            timingSum += nanos - frameNanos[timingIndex]
-            frameNanos[timingIndex] = nanos
+            // In the average each frame counts as at most 40 ms, so one long stall (a GC pause, the machine
+            // suspending) can't hold it over budget for the next second; a consistently slow device still is.
+            val counted = min(nanos, AVERAGE_CAP_NANOS)
+            timingSum += counted - frameNanos[timingIndex]
+            frameNanos[timingIndex] = counted
             timingIndex = (timingIndex + 1) % TIMING_FRAMES
             if (timedFrames < TIMING_FRAMES) timedFrames++
             behind = timingSum / timedFrames > BEHIND_AVERAGE_NANOS || nanos > BEHIND_FRAME_NANOS
@@ -301,6 +305,7 @@ class NoiseRemover(
         const val TIMING_FRAMES = 50 // 1 s of 20 ms frames
         const val BEHIND_AVERAGE_NANOS = 12_000_000L
         const val BEHIND_FRAME_NANOS = 20_000_000L
+        const val AVERAGE_CAP_NANOS = 40_000_000L
         const val PAUSE_AFTER_MS = 1000.0
 
         /** The linear gain floor for a strength: 10^(−0.4·strength/20), so 0% = 1 (no cut) and 100% = 0.01 (−40 dB). */

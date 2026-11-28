@@ -37,7 +37,10 @@ class InMemoryEchoMemory : EchoMemory {
  * - **Far-end-only moments** (when it learns): playout above −40 dBFS, and either the voice probability below 0.3
  *   or, when the voice probability is high or missing, the mic level not more than 6 dB above the predicted echo
  *   (the level double-talk test). The voice probability alone isn't enough: the noise remover runs after this stage,
- *   so it hears the echo itself as speech; and with noise removal off there is none.
+ *   so it hears the echo itself as speech; and with noise removal off there is none. The level test uses only this
+ *   call's own measurements of the leak (−8 dB until there are some), never the remembered one: a remembered low
+ *   leak (headphones last time, speakers now under the same name) would otherwise shut out every real echo block and
+ *   never recover. The remembered leak is only the starting estimate.
  * - **Delay:** for each speaker-to-mic delay from 0 to 200 ms in 10 ms steps, it tracks the correlation of the mic's
  *   level (dB) with what [far] says played that long ago, over far-end-only moments. The best delay wins, with a
  *   little hysteresis.
@@ -76,6 +79,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     private var sinceRemembered = 0
     private var noisePower = 0.0 // the mic's power while the far end is silent (short scale squared)
     private var noiseKnown = false
+    private var gateLeak = START_LEAK // the leak for the learning gate: this call's own median, never the remembered one
 
     @Volatile private var leak = START_LEAK
     @Volatile private var leakKnown = false
@@ -103,6 +107,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         best = -1
         locatedHist.clear(); fallbackHist.clear(); sinceRemembered = 0
         noisePower = 0.0; noiseKnown = false
+        gateLeak = START_LEAK
         leak = prior ?: START_LEAK
         leakKnown = prior != null
         gainDb = 0f
@@ -144,7 +149,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         if (farMax > ACTIVE_DB) {
             val vadQuiet = voiceProb != null && voiceProb < LEARN_VAD
             val reference = if (confident()) farAt[AHEAD + best] else farMax
-            if (vadQuiet || micDb <= reference + leak + DOUBLE_TALK_DB) learn(micDb, micPower, farMax)
+            if (vadQuiet || micDb <= reference + gateLeak + DOUBLE_TALK_DB) learn(micDb, micPower, farMax)
         }
 
         val amount = effectiveAmountDb
@@ -221,8 +226,8 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
             fallbackHist.add(echoDb - farMax)
         }
         val learned = when {
-            locatedHist.count >= MIN_LOCATED -> locatedHist.median(prior)
-            fallbackHist.count >= MIN_FALLBACK -> fallbackHist.median(prior)
+            locatedHist.count >= MIN_LOCATED -> { gateLeak = locatedHist.median(null); locatedHist.median(prior) }
+            fallbackHist.count >= MIN_FALLBACK -> { gateLeak = fallbackHist.median(null); fallbackHist.median(prior) }
             else -> null
         }
         if (learned != null) {

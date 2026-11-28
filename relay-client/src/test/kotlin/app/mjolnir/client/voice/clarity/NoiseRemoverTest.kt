@@ -203,6 +203,21 @@ class NoiseRemoverTest {
         assertPausesOnASlowDevice(100.0)
     }
 
+    @Test fun oneLongStallDoesNotPause() {
+        // A fast device (1 ms per frame) with one 800 ms stall (a GC pause or the machine suspending).
+        val device = SlowDevice(halfMs = 0.5, extraMs = 800.0, spikeFrame = 40)
+        val input = loop(clip("speech_fan"), 3)
+        val frame = ShortArray(FRAME)
+        val probs = ArrayList<Float?>()
+        for (k in 0 until 150) {
+            device.frameIndex = k
+            System.arraycopy(input, k * FRAME, frame, 0, FRAME)
+            probs += device.nr.process(frame, FRAME, fixed(60))
+            assertFalse(device.nr.paused, "frame $k: one stall doesn't pause the call")
+        }
+        assertEquals(listOf(41), probs.indices.filter { probs[it] == null }, "only the frame after the stall is skipped")
+    }
+
     @Test fun aSingleSlowFrameSkipsOneFrameAndDoesNotPause() {
         val device = SlowDevice(halfMs = 0.5, extraMs = 25.0, spikeFrame = 40)
         val input = loop(clip("speech_fan"), 3)
