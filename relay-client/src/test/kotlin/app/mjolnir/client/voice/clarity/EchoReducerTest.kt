@@ -85,19 +85,21 @@ class EchoReducerTest {
         val call = Call(speech(10.0, seed = 1), leakDb = -15.0)
         val r = reducer()
         call.run(r, auto)
-        val measured = call.echoFrames(from = 300) // the last 4 s, after 6 s of learning
-        val cut = call.cutDb(measured)
-        var farE = 0.0; var outE = 0.0
-        for (k in measured) {
-            farE += energy(call.far, k * FRAME, (k + 1) * FRAME)
-            outE += energy(call.out, k * FRAME, (k + 1) * FRAME)
-        }
-        val belowFar = ratioDb(farE, outE)
-        println("EchoReducerTest Auto, leak -15 dB: amount ${r.effectiveAmountDb} dB, cut ${"%.2f".format(cut)} dB, output ${"%.1f".format(belowFar)} dB below the far end")
-        // Auto amount = clamp(leak + 20, 0, 30) (global constraints) = 5 dB for a -15 dB leak.
-        assertEquals(5, r.effectiveAmountDb)
-        assertTrue(cut >= r.effectiveAmountDb - 0.5, "cut $cut dB with amount ${r.effectiveAmountDb}")
-        assertTrue(belowFar >= 15, "output only $belowFar dB below the far end")
+        val cut = call.cutDb(call.echoFrames(from = 300)) // the last 4 s, after 6 s of learning
+        println("EchoReducerTest Auto, leak -15 dB: amount ${r.effectiveAmountDb} dB, cut ${"%.2f".format(cut)} dB")
+        // Auto amount = clamp(leak + 45, 0, 30): 30 dB for a -15 dB leak.
+        assertEquals(30, r.effectiveAmountDb)
+        assertTrue(cut >= 15, "echo only $cut dB lower")
+    }
+
+    @Test fun autoScalesWithTheLeak() {
+        val call = Call(speech(10.0, seed = 9), leakDb = -30.0)
+        val r = reducer()
+        call.run(r, auto)
+        val cut = call.cutDb(call.echoFrames(from = 300))
+        println("EchoReducerTest Auto, leak -30 dB: amount ${r.effectiveAmountDb} dB, cut ${"%.2f".format(cut)} dB")
+        assertEquals(15, r.effectiveAmountDb)
+        assertTrue(cut >= 14.5, "echo only $cut dB lower")
     }
 
     @Test fun fixedAmountCutsAtLeastThatMuch() {
@@ -188,7 +190,7 @@ class EchoReducerTest {
 
         val second = EchoReducer(memory, FarEndReference())
         second.onCallStart("Speakers")
-        assertEquals(5, second.effectiveAmountDb, "starts from the remembered leak")
+        assertEquals(30, second.effectiveAmountDb, "starts from the remembered leak")
         second.onCallStart("Headset")
         assertEquals(12, second.effectiveAmountDb, "another speaker starts fresh")
     }

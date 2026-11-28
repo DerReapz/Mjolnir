@@ -39,7 +39,8 @@ class InMemoryEchoMemory : EchoMemory {
  * - **Leak:** the average of (mic − far) dB at that delay over far-end-only moments where the far level is steady,
  *   for the whole call, starting from what [memory] holds for the speaker. Until the delay is clear it uses the
  *   loudest far level of the last 200 ms instead (after 3 s), so headphones with no echo still read as no leak.
- * - **Auto amount** = clamp(leak + 20 dB, 0, 30); 0 below a −45 dB leak; 12 dB before anything is known.
+ * - **Auto amount** = clamp(leak + 45 dB, 0, 30), so 0 below a −45 dB leak; 12 dB before anything is known. Until
+ *   then the double-talk test assumes a loud −8 dB leak, so the near end isn't mistaken for echo-free talk too early.
  * - **Gain:** the predicted echo (the far level around the best delay plus the leak) sets the cut. Far-end only: the
  *   full amount. Double talk (the mic more than 6 dB above the predicted echo): a third. The gain moves sample by
  *   sample in dB, attack 10 ms (a straight ramp in dB) and release about 150 ms (exponential; relaxing for double
@@ -69,6 +70,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     private var sinceRemembered = 0
 
     @Volatile private var leak = START_LEAK
+    @Volatile private var leakKnown = false
     @Volatile private var auto = true
     @Volatile private var fixedDb = 0
 
@@ -76,7 +78,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     private val farAt = FloatArray(WINDOW)
 
     /** The cut in force while far-end voices play: what Auto chose, or the fixed amount. */
-    val effectiveAmountDb: Int get() = if (auto) autoAmount(leak) else fixedDb
+    val effectiveAmountDb: Int get() = if (!auto) fixedDb else if (leakKnown) autoAmount(leak) else START_AMOUNT_DB
 
     /** The speaker-to-mic delay found, in ms, or −1 while unknown. */
     internal val delayMs: Int get() = if (best < 0) -1 else best * STEP_MS
@@ -90,6 +92,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         best = -1
         located = 0; locatedSum = 0.0; fallback = 0; fallbackSum = 0.0; sinceRemembered = 0
         leak = prior ?: START_LEAK
+        leakKnown = prior != null
         gainDb = 0f
     }
 
@@ -198,6 +201,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         }
         if (learned != null) {
             leak = learned
+            leakKnown = true
             val key = speakerKey
             // Remembered once there is a second of located learning (or the fallback's 3 s), then every 2.5 s.
             val settled = located >= REMEMBER_AFTER || fallback >= MIN_FALLBACK
@@ -224,9 +228,12 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         const val BEHIND = 3 // and past 200 ms
         const val WINDOW = AHEAD + CANDIDATES + BEHIND
 
-        /** Auto's amount before anything is measured is 12 dB, i.e. a leak of 12 − 20 = −8 dB. */
+        /** Auto's amount before anything is measured. */
+        const val START_AMOUNT_DB = 12
+
+        /** The leak the double-talk test assumes before anything is measured: loud, so it errs towards cutting. */
         const val START_LEAK = -8f
-        const val AUTO_OFFSET_DB = 20f
+        const val AUTO_OFFSET_DB = 45f
         const val NO_LEAK_BELOW_DB = -45f
 
         const val ACTIVE_DB = -40f // far-end playout counts as active above this
