@@ -51,6 +51,14 @@ sealed interface UpdateState {
     data class Failed(val version: String, val reason: String) : UpdateState
 }
 
+/** What a check the user asked for found: [Available] (also shown as [UpdateState.Available]), [UpToDate], or [Failed]. */
+sealed interface CheckResult {
+    data class Available(val version: String) : CheckResult
+    data object UpToDate : CheckResult
+    /** Offline, rate-limited or an unreadable answer; nothing changed. */
+    data object Failed : CheckResult
+}
+
 /**
  * Finds, downloads and verifies app updates from the project's latest GitHub release. Never installs: the app hands a
  * [UpdateState.Ready] file to its installer when the user taps Install.
@@ -225,15 +233,18 @@ class Updater(
             ?.get(0)
     }
 
-    private suspend fun check() = checkLock.withLock {
+    /** Checks GitHub now (the user asked) and says what it found; the result also updates [state] like a scheduled check. */
+    suspend fun checkNow(): CheckResult = check()
+
+    private suspend fun check(): CheckResult = checkLock.withLock {
         val found = try {
             latestRelease()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return@withLock // offline, rate-limited or unreadable: stay as we are and retry at the next interval
-        } ?: return@withLock
-        if (!Versions.isNewer(found.version, currentVersion)) return@withLock
+            return@withLock CheckResult.Failed // offline, rate-limited or unreadable: stay as we are and retry at the next interval
+        } ?: return@withLock CheckResult.UpToDate
+        if (!Versions.isNewer(found.version, currentVersion)) return@withLock CheckResult.UpToDate
         _state.update { s ->
             val busyWith = when (s) {
                 is UpdateState.Downloading -> s.version
@@ -250,15 +261,16 @@ class Updater(
                 UpdateState.Available(found.version)
             }
         }
+        CheckResult.Available(found.version)
     }
 
-    /** The latest release if it carries this platform's asset and SHA256SUMS; null when it doesn't or can't be read. */
+    /** The latest release if it carries this platform's asset and SHA256SUMS; null when it doesn't. Throws when GitHub can't be read. */
     private suspend fun latestRelease(): FoundRelease? {
         val response = http.get(LATEST_RELEASE_URL) {
             header(HttpHeaders.Accept, "application/vnd.github+json")
             header(HttpHeaders.UserAgent, "Mjolnir/$currentVersion")
         }
-        if (response.status.value !in 200..299) return null
+        if (response.status.value !in 200..299) throw UpdateFailure("GitHub answered ${response.status.value}")
         val release = json.decodeFromString(GitHubRelease.serializer(), response.bodyAsText())
         if (!release.tagName.startsWith("v")) return null
         val version = release.tagName.removePrefix("v")

@@ -481,6 +481,29 @@ class UpdatesTest {
         assertEquals(Messages.APP_OUTDATED, assertIs<GuestRoomUi.Failed>(room.state.value).message)
     }
 
+    @Test fun checkNowReportsWhatItFound() = runTest {
+        val newer = updater(gitHub(), virtual = true)
+        assertEquals(CheckResult.Available("1.0.7"), newer.checkNow())
+        assertEquals(UpdateState.Available("1.0.7"), newer.state.value)
+        val same = updater(gitHub(), current = "1.0.7", virtual = true)
+        assertEquals(CheckResult.UpToDate, same.checkNow())
+        assertEquals(UpdateState.Idle, same.state.value)
+        val limited = updater(gitHub().apply { latest = { respond("{}", HttpStatusCode.Forbidden) } }, virtual = true)
+        assertEquals(CheckResult.Failed, limited.checkNow())
+        val offline = updater(gitHub().apply { latest = { throw java.io.IOException("offline") } }, virtual = true)
+        assertEquals(CheckResult.Failed, offline.checkNow())
+        // A release without this platform's installer is nothing to install: up to date, not an error.
+        val noMsi = updater(gitHub(release = releaseJson(assets = listOf("mjolnir-1.0.7.apk", "SHA256SUMS"))), virtual = true)
+        assertEquals(CheckResult.UpToDate, noMsi.checkNow())
+    }
+
+    @Test fun checkCopy() {
+        assertEquals("Check for updates", Messages.CHECK_FOR_UPDATES)
+        assertEquals("Checking for updates…", Messages.CHECKING_FOR_UPDATES)
+        assertEquals("Mjolnir is up to date (1.0.7).", Messages.upToDate("1.0.7"))
+        assertEquals("Couldn't check for updates. Try again later.", Messages.CHECK_FAILED)
+    }
+
     @Test fun updateCopy() {
         assertEquals("Update available: 1.0.7", Messages.updateAvailable("1.0.7"))
         assertEquals("Install", Messages.INSTALL)

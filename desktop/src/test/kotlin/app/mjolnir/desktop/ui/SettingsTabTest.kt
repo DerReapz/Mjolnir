@@ -60,4 +60,19 @@ class SettingsTabTest {
         onNodeWithText("Connected · 12 ms").assertExists()
         onAllNodesWithText("Connecting…").assertCountEquals(0)
     }
+
+    @Test fun checkForUpdatesLinkAndResult() = runComposeUiTest {
+        var checks = 0
+        var result by mutableStateOf<String?>(null)
+        setContent { MjolnirTheme { SettingsTabContent(draft, {}, null, RelayTest.Idle, {}, {}, null, {}, {}, version = "1.0.177", updateCheck = result, onCheckUpdates = { checks++ }) } }
+        onNodeWithText("Mjolnir 1.0.177", substring = true).assertExists()
+        onNodeWithText("Check for updates").performClick()
+        assertEquals(1, checks)
+        result = "Checking for updates…"
+        onNodeWithText("Checking for updates…").assertExists()
+        onNodeWithText("Check for updates").performClick() // ignored while a check runs
+        assertEquals(1, checks)
+        result = "Mjolnir is up to date (1.0.177)."
+        onNodeWithText("Mjolnir is up to date (1.0.177).").assertExists()
+    }
 }

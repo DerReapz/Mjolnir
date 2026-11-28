@@ -35,6 +35,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mjolnir.client.Messages
+import app.mjolnir.desktop.appVersion
 import app.mjolnir.client.RelayCheck
 import app.mjolnir.client.RelayUrls
 import app.mjolnir.client.checkRelay
@@ -80,6 +82,7 @@ sealed interface RelayTest {
 fun SettingsTab(c: AppController, parent: Component? = null) {
     val config by c.config.collectAsState()
     val liveStatus by c.relayStatus.collectAsState()
+    val updateCheck by c.updateCheck.collectAsState()
     var draft by remember { mutableStateOf(config.toDraft()) }
     var test by remember { mutableStateOf<RelayTest>(RelayTest.Idle) }
     var attempted by remember { mutableStateOf(false) }
@@ -140,6 +143,7 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             },
             message = message, isError = messageIsError, saving = saving,
             onLicences = c::openLicences, onSave = ::save, liveStatus = liveStatus,
+            version = remember { appVersion() }, updateCheck = updateCheck, onCheckUpdates = { c.checkForUpdates() },
         )
         if (confirmRelay) ConfirmRelayChange(onCancel = { confirmRelay = false }, onConfirm = { confirmRelay = false; commit() })
     }
@@ -174,6 +178,8 @@ fun SettingsTabContent(
     saving: Boolean = false,
     version: String = APP_VERSION,
     liveStatus: RelayStatus? = null,
+    updateCheck: String? = null,
+    onCheckUpdates: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -226,9 +232,19 @@ fun SettingsTabContent(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val small = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted)
             Text("Mjolnir $version ·", style = small)
+            val checking = updateCheck == Messages.CHECKING_FOR_UPDATES
+            Text(
+                Messages.CHECK_FOR_UPDATES,
+                Modifier.clickable(enabled = !checking, onClick = onCheckUpdates).heightIn(min = 40.dp).padding(top = 12.dp),
+                style = small.copy(color = if (checking) Forge.muted else Forge.accent),
+            )
+            Text("·", style = small)
             Text("Open-source licences", Modifier.clickable(onClick = onLicences).heightIn(min = 40.dp).padding(top = 12.dp), style = small.copy(color = Forge.accent))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                message?.let { Text(it, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = if (isError) Forge.error else Forge.muted), maxLines = 2) }
+                when {
+                    message != null -> Text(message, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = if (isError) Forge.error else Forge.muted), maxLines = 2)
+                    updateCheck != null -> Text(updateCheck, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.muted), maxLines = 2)
+                }
             }
             ForgePrimaryButton("Save", onClick = onSave, enabled = !saving, big = true)
         }

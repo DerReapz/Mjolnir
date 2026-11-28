@@ -42,6 +42,7 @@ import app.mjolnir.client.RelayUrls
 import app.mjolnir.client.Platform
 import app.mjolnir.client.UpdateState
 import app.mjolnir.client.Updater
+import app.mjolnir.client.CheckResult
 import app.mjolnir.client.newMjolnirHttpClient
 import app.mjolnir.client.cleanStaging
 import app.mjolnir.client.guestRoomSecretStore
@@ -141,6 +142,9 @@ class AppController(
     val updateState: StateFlow<UpdateState> = updater.state
     /** The relay is older than this app: the banner says it needs a newer relay. */
     val relayTooOld: StateFlow<Boolean> = updater.relayTooOld
+    private val _updateCheck = MutableStateFlow<String?>(null)
+    /** The outcome of the last "Check for updates" as a sentence (Checking…, up to date, found, couldn't check); null before one. */
+    val updateCheck: StateFlow<String?> = _updateCheck.asStateFlow()
     private var relayVersionJob: Job? = null
 
     private val store = JsonFileStore(File(dataDir, "config.json"), DesktopConfig.serializer(), ::defaultDesktopConfig)
@@ -476,6 +480,21 @@ class AppController(
      * starts the installer and exits the app. An installer that won't start leaves `Failed` with the reason. A second
      * tap while this runs does nothing.
      */
+    /**
+     * The user asked to check for updates now (Settings or the tray). [updateCheck] says what was found; a found update
+     * also shows the usual banner and tray item. With [notifyResult] (the tray) the answer is also a notification.
+     */
+    fun checkForUpdates(notifyResult: Boolean = false): Job = scope.launch {
+        _updateCheck.value = Messages.CHECKING_FOR_UPDATES
+        val message = when (val r = updater.checkNow()) {
+            is CheckResult.Available -> Messages.updateAvailable(r.version)
+            CheckResult.UpToDate -> Messages.upToDate(appVersion())
+            CheckResult.Failed -> Messages.CHECK_FAILED
+        }
+        _updateCheck.value = message
+        if (notifyResult) notify(message)
+    }
+
     fun installUpdate(): Job = scope.launch {
         if (!installing.compareAndSet(false, true)) return@launch
         try {

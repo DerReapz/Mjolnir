@@ -61,6 +61,10 @@ object Messages {
     const val RELAY_TOO_OLD = "This version needs a newer relay."
 
     fun updateAvailable(version: String) = "Update available: $version"
+    const val CHECK_FOR_UPDATES = "Check for updates"
+    const val CHECKING_FOR_UPDATES = "Checking for updates…"
+    fun upToDate(version: String) = "Mjolnir is up to date ($version)."
+    const val CHECK_FAILED = "Couldn't check for updates. Try again later."
     fun downloadingUpdate(percent: Int) = "Downloading update… $percent%"
     fun updateFailed(reason: String) = "Update failed: $reason. Try again."
     /** Phone only: Android refused an APK signed with another key; trying again can't help. */

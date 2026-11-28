@@ -113,6 +113,23 @@ class UpdateFlowTest {
 
     private fun <T> await(block: suspend () -> T): T = runBlocking { withTimeout(10_000) { block() } }
 
+    @Test fun checkForUpdatesFindsTheReleaseAndSaysSo() {
+        val c = controller()
+        await { c.checkForUpdates().join() }
+        assertEquals("Update available: 1.0.9", c.updateCheck.value)
+        assertEquals(UpdateState.Available("1.0.9"), c.updateState.value)
+    }
+
+    @Test fun checkForUpdatesFromTheTrayNotifies() {
+        val c = AppController(dir, scope, newUpdater = { offlineUpdater(dir, it) }) { _, _ -> FakeRelayApi() }
+        val notes = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val collector = scope.launch { c.notifications.collect { notes += it } }
+        await { delay(50); c.checkForUpdates(notifyResult = true).join(); while (notes.isEmpty()) delay(10) }
+        collector.cancel()
+        assertEquals("Couldn't check for updates. Try again later.", c.updateCheck.value) // the offline updater answers 404
+        assertEquals(listOf("Couldn't check for updates. Try again later."), notes.toList())
+    }
+
     @Test fun bannerShowsAvailable() = runComposeUiTest {
         var installs = 0
         val holder = androidx.compose.runtime.mutableStateOf<UpdateState>(UpdateState.Available("1.0.9"))

@@ -88,6 +88,7 @@ fun ApplicationScope.TrayApp(c: AppController, incoming: Flow<List<String>> = em
             Item("Send clipboard to $name", onClick = { c.sendClipboard() })
         }
         Item("Open received files", onClick = { c.openReceivedFiles() })
+        Item(Messages.CHECK_FOR_UPDATES, onClick = { c.checkForUpdates(notifyResult = true) })
         voiceActive?.let {
             Separator()
             Item(Messages.inVoice(it.roomName), enabled = false, onClick = {})
