@@ -151,9 +151,14 @@ class OpenChannelModelsTest {
     }
 
     @Test fun voiceRosterWireFormat() {
-        val r = VoiceRoster(participants = listOf("a", "b"))
-        assertEquals("""{"type":"roster","participants":["a","b"]}""", MjolnirJson.encodeToString(VoiceRoster.serializer(), r))
-        assertEquals(r, MjolnirJson.decodeFromString(VoiceRoster.serializer(), """{"type":"roster","participants":["a","b"]}"""))
+        val r = VoiceRoster(participants = listOf("a", "b"), muted = listOf("b"))
+        assertEquals("""{"type":"roster","participants":["a","b"],"muted":["b"]}""", MjolnirJson.encodeToString(VoiceRoster.serializer(), r))
+        assertEquals(r, MjolnirJson.decodeFromString(VoiceRoster.serializer(), """{"type":"roster","participants":["a","b"],"muted":["b"]}"""))
+        // An older relay's roster has no muted list: nobody shows muted.
+        assertEquals(VoiceRoster(participants = listOf("a", "b")), MjolnirJson.decodeFromString(VoiceRoster.serializer(), """{"type":"roster","participants":["a","b"]}"""))
+        assertEquals("""{"type":"mute","muted":true}""", MjolnirJson.encodeToString(VoiceMute.serializer(), VoiceMute(muted = true)))
+        // An older relay's room has no mutedIds.
+        assertEquals(emptyList(), MjolnirJson.decodeFromString(VoiceRoom.serializer(), """{"id":"r","spaceId":"s","name":"Lounge","creatorId":"c"}""").mutedIds)
         val inVoice = Peer("d", "n", DeviceKind.PC, voiceRoomId = "v")
         assertEquals(inVoice, MjolnirJson.decodeFromString<Peer>(MjolnirJson.encodeToString(Peer.serializer(), inVoice)))
     }
