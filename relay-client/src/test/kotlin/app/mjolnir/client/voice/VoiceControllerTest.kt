@@ -220,6 +220,18 @@ class VoiceControllerTest {
         c.leave()
     }
 
+    @Test fun leaveAndWaitClosesTheLink() = test { fake, c, _ ->
+        val lounge = fake.addVoiceRoom("s1", "Lounge")
+        c.refresh(fake.spaces())
+        assertTrue(c.leaveAndWait(500), "nothing to leave")
+        c.join(lounge)
+        fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+        eventually("live") { c.active.value?.state == VoiceState.Live }
+        assertTrue(c.leaveAndWait(5_000))
+        assertTrue(fake.voiceLinks.single().closed)
+        assertNull(c.active.value)
+    }
+
     @Test fun whoShowsMuted() {
         val a = ActiveVoice("r", "Lounge", VoiceState.Live, emptySet(), muted = false, talking = false, openMic = true, mutedIds = setOf("p1", "me"))
         assertTrue(a.showsMuted("p1", "me"), "another person, as the relay says")

@@ -165,6 +165,15 @@ class VoiceController(
 
     fun leave() = synchronized(lock) { stop() }
 
+    /**
+     * Leaves like [leave], then waits up to [timeoutMs] for the leave to reach the relay; true when it did (or there was
+     * nothing to leave). An app that quits calls this before closing its relay client, which would cut the link first.
+     */
+    suspend fun leaveAndWait(timeoutMs: Long): Boolean {
+        val s = synchronized(lock) { session.also { stop() } } ?: return true
+        return s.awaitLinkClosed(timeoutMs)
+    }
+
     fun setMuted(muted: Boolean) = synchronized(lock) {
         val s = session
         s?.setMuted(muted)

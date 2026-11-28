@@ -1,5 +1,7 @@
 package app.mjolnir.desktop
 
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import app.mjolnir.client.ChatController
 import app.mjolnir.client.ChatMediaCache
 import app.mjolnir.client.ChatOutbox
@@ -1055,12 +1057,18 @@ class AppController(
     }
 
     fun shutdown() {
-        voice.leave()
-        audioPool.shutdownNow()
+        // Closing the client cuts the voice link: first let the leave reach the relay (else it keeps this PC listed for
+        // its grace), but never hold up quitting for long.
+        runBlocking { voice.leaveAndWait(SHUTDOWN_WAIT_MS) }
+        audioPool.shutdown()
+        if (!audioPool.awaitTermination(SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) audioPool.shutdownNow()
         synchronized(clientLock) { (client as? AutoCloseable)?.close(); client = null }
         scope.coroutineContext[Job]?.cancel()
     }
 }
+
+/** How long quitting waits for the voice leave to be sent, then for the audio threads to stop. */
+private const val SHUTDOWN_WAIT_MS = 500L
 
 fun couldntGetCode(reason: String) = "Couldn't get a code: $reason."
 fun couldntAnswer(reason: String) = "Couldn't answer the request: $reason."

@@ -128,6 +128,8 @@ class VoiceSession(
     @Volatile private var selfSpeaking = false
     @Volatile private var current: VoiceLink? = null
     private val ended = AtomicBoolean(false)
+    /** Completes once the session ended and the link it had then is gone. */
+    private val linkGone = CompletableDeferred<Unit>()
     /** Orders what [setMuted] and a new link say about the mute, so the relay is never left with an older state. */
     private val muteLock = Any()
     private val jobs = mutableListOf<Job>()
@@ -151,12 +153,17 @@ class VoiceSession(
     /** Leaves the room for good: the relay drops this device at once. */
     fun leave() = finish(null)
 
+    /** After the session ended: waits up to [timeoutMs] for its link to be gone (a leave's close handshake done); true when it is. */
+    suspend fun awaitLinkClosed(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) { linkGone.await() } != null
+
     private fun finish(reason: String?) {
         if (!ended.compareAndSet(false, true)) return
         _state.value = VoiceState.Ended(reason)
         scopeWatch?.dispose()
-        current?.close()
+        val link = current
         current = null
+        link?.close()
+        if (link == null) linkGone.complete(Unit) else link.closeReason.invokeOnCompletion { linkGone.complete(Unit) }
         synchronized(jobs) { jobs.forEach { it.cancel() } }
         runCatching { input.stop() } // unblocks a pending read
         synchronized(lock) { speakers.clear() }

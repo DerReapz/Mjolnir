@@ -35,7 +35,9 @@ import androidx.compose.ui.test.runComposeUiTest
 import app.mjolnir.client.Messages
 import app.mjolnir.client.voice.ActiveVoice
 import app.mjolnir.client.voice.VoiceState
+import app.mjolnir.desktop.voice.PLAYOUT_PRIME_BYTES
 import app.mjolnir.desktop.voice.bytesToPcm
+import app.mjolnir.desktop.voice.playoutPadBytes
 import app.mjolnir.desktop.voice.pcmToBytes
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Peer
@@ -226,6 +228,21 @@ class VoiceUiTest {
         val back = ShortArray(pcm.size)
         bytesToPcm(bytes, bytes.size, back)
         assertContentEquals(pcm, back)
+    }
+
+    /** The speaker line starts with 60 ms of silence queued and is topped back up whenever it would drop under 40 ms. */
+    @Test fun playoutKeepsTheLineAboveTwoFrames() {
+        val frame = 1_920 // 20 ms of 48 kHz 16-bit mono
+        assertEquals(3 * frame, PLAYOUT_PRIME_BYTES)
+        // Empty (just underran): silence up to 60 ms with this frame.
+        assertEquals(2 * frame, playoutPadBytes(queuedBytes = 0))
+        // 10 ms left: with this frame 30 ms, under 40 ms: padded to 60 ms.
+        assertEquals(frame + frame / 2, playoutPadBytes(queuedBytes = frame / 2))
+        // 30 ms left: this frame makes 50 ms, enough.
+        assertEquals(0, playoutPadBytes(queuedBytes = frame + frame / 2))
+        assertEquals(0, playoutPadBytes(queuedBytes = 5 * frame))
+        // Whole samples only.
+        assertEquals(0, playoutPadBytes(queuedBytes = 3) % 2)
     }
 
     @Test fun trayTooltipNamesTheRoom() {

@@ -249,6 +249,37 @@ class VoiceSessionTest {
         } finally { scope.cancel(); pool.shutdownNow() }
     }
 
+    /** An app quitting waits for the leave to reach the relay, but never longer than it allows. */
+    @Test fun awaitLinkClosedWaitsForTheLeaveButNotForever() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val closes = Collections.synchronizedList(mutableListOf<CompletableDeferred<String?>>())
+        var hang = false
+        val links = VoiceLinkFactory { onRoster, _ ->
+            object : VoiceLink {
+                val reason = CompletableDeferred<String?>().also { closes += it }
+                val h = hang
+                override fun send(seq: Int, opus: ByteArray) {}
+                override fun close() { if (!h) scope.launch { delay(100); reason.complete(null) } } // the close handshake takes a while
+                override val closeReason: Deferred<String?> = reason
+            }.also { onRoster(app.mjolnir.protocol.VoiceRoster(participants = listOf("me"))) }
+        }
+        try {
+            val s1 = VoiceSession(links, FakeMic(), FakeSpeaker(), scope)
+            s1.awaitState(VoiceState.Live)
+            s1.leave()
+            assertTrue(!closes.single().isCompleted, "the handshake is still running")
+            assertTrue(s1.awaitLinkClosed(5_000), "waited for the handshake")
+            assertTrue(closes.single().isCompleted)
+            hang = true
+            val s2 = VoiceSession(links, FakeMic(), FakeSpeaker(), scope)
+            s2.awaitState(VoiceState.Live)
+            s2.leave()
+            val start = System.nanoTime()
+            assertTrue(!s2.awaitLinkClosed(300), "a close that hangs is not waited for")
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 3_000)
+        } finally { scope.cancel() }
+    }
+
     @Test fun othersSeeTheMute() = voiceTest { scope ->
         val (a, b, room) = room()
         val pa = party(a, room, scope, openMic = true)

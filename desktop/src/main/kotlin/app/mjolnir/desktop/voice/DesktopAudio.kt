@@ -27,6 +27,22 @@ fun newAudioDispatcher(): java.util.concurrent.ExecutorService = Executors.newFi
     Thread(r, "mjolnir-voice-audio").apply { isDaemon = true }
 })
 
+/** Silence queued on the speaker line when it starts: 60 ms, so a late tick (Windows timers run at ~15.6 ms) never empties it. */
+internal const val PLAYOUT_PRIME_BYTES = FRAME_BYTES * 3
+/** The level the line is kept above: under 40 ms queued, the next tick could come too late. */
+private const val PLAYOUT_LOW_BYTES = FRAME_BYTES * 2
+
+/**
+ * Silence to write ahead of the next frame when [queuedBytes] are still queued on the speaker line: none while the line
+ * holds enough, else back up to [PLAYOUT_PRIME_BYTES] with the frame. Writing one frame per 20 ms tick into a line that
+ * holds less than a tick's worth underruns it (DirectSound then plays gaps of silence: crackle).
+ */
+internal fun playoutPadBytes(queuedBytes: Int): Int {
+    val after = queuedBytes.coerceAtLeast(0) + FRAME_BYTES
+    if (after >= PLAYOUT_LOW_BYTES) return 0
+    return (PLAYOUT_PRIME_BYTES - after) and 1.inv()
+}
+
 internal fun pcmToBytes(pcm: ShortArray, into: ByteArray = ByteArray(pcm.size * 2)): ByteArray {
     for (i in pcm.indices) {
         into[2 * i] = pcm[i].toInt().toByte()
@@ -76,9 +92,12 @@ private class DesktopAudioOutput : AudioOutput {
     @Volatile private var line: SourceDataLine? = null
     @Volatile private var stopped = false
 
+    private val silence = ByteArray(PLAYOUT_PRIME_BYTES)
+
     override fun start() {
         val l = AudioSystem.getLine(DataLine.Info(SourceDataLine::class.java, VOICE_FORMAT)) as SourceDataLine
         l.open(VOICE_FORMAT, FRAME_BYTES * 6) // about 120 ms: room for jitter, little added delay
+        l.write(silence, 0, PLAYOUT_PRIME_BYTES) // primed, so the first late tick does not underrun it
         l.start()
         line = l
         if (stopped) stop()
@@ -87,6 +106,10 @@ private class DesktopAudioOutput : AudioOutput {
     override fun write(pcm: ShortArray) {
         val l = line ?: return
         if (stopped) return
+        // The ticker paces one frame per 20 ms; the line drifts with the timer and the sound card's clock. Topped up with
+        // silence when low (a gap is inaudible next to an underrun's crackle); when full, the blocking write paces instead.
+        val pad = playoutPadBytes(l.bufferSize - l.available())
+        if (pad > 0) l.write(silence, 0, pad)
         pcmToBytes(pcm, bytes)
         l.write(bytes, 0, minOf(bytes.size, pcm.size * 2))
     }
