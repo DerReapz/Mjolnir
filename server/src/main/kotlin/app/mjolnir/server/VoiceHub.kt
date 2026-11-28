@@ -114,6 +114,7 @@ class VoiceHub {
         roomByDevice[deviceId] = roomId
         if (current != null) {
             removeLocked(current, deviceId)
+            muted.remove(deviceId) // a new room starts unmuted (the app says so again if it is muted)
             JoinResult.MOVED(current)
         } else JoinResult.JOINED
     }

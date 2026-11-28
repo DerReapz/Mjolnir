@@ -186,6 +186,20 @@ class VoiceSocketTest {
         sb.close()
     }
 
+    @Test fun movingToAnotherRoomStartsUnmuted() = relayTest(voiceGraceMs = 60_000) {
+        val a = register("A")
+        val sid = spaceOf(a)
+        val lounge = lounge(sid)
+        val games = store.createVoiceRoom(sid, a.deviceId, "Games", clock.now)!!.id
+        val first = voice(a, lounge); first.awaitRoster(a)
+        first.sendMute(true)
+        first.awaitMuted(a, muted = listOf(a))
+        val second = voice(a, games)
+        second.awaitRoster(a)
+        assertTrue(deps.voice.mutedIn(games).isEmpty(), "the mute stayed behind")
+        second.close()
+    }
+
     @Test fun junkTextFramesAreIgnored() = relayTest {
         val a = register("A"); val b = register("B")
         val lounge = lounge(spaceOf(a, b))
