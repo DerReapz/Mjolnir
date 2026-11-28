@@ -85,7 +85,8 @@ class VoiceViewModelTest {
         val lounge = fake.addVoiceRoom("s1", "Lounge", creator = admin)
         val mine = fake.addVoiceRoom("s1", "Games")
         vm.spacesLoaded(fake.spaces())
-        eventually("rooms listed") { vm.ui.value.rooms["s1"]?.map { it.name } == listOf("Lounge", "Games") }
+        // Voice shows once the first list is in (supported and rooms reach the UI as separate updates).
+        eventually("rooms listed") { vm.ui.value.supported && vm.ui.value.rooms["s1"]?.map { it.name } == listOf("Lounge", "Games") }
         val ui = vm.ui.value
         assertTrue(ui.supported)
         assertEquals(listOf("Crew"), ui.spaces.map { it.name })
