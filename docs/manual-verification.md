@@ -107,12 +107,13 @@ Needs a Windows PC (A) with speakers, a second device (B) to listen, and a phone
 - **Noise:** type loudly and run a fan behind A's speaker while A talks: B hears the voice without the typing and fan.
 - **Slider:** with noise removal *Auto* off, moving *Strength* audibly changes what B hears (0% leaves the noise, 100% removes most of it). Turn *Auto* on: the label shows `Auto · {n}%` and moves with the room's noise.
 - **NVIDIA Broadcast:** with NVIDIA Broadcast installed, it is selectable under *Microphone* (the hint `Using NVIDIA Broadcast or Krisp? Pick it here, and you can turn Mjolnir's noise removal off.` shows under the list); with it chosen, B hears A normally.
-- **Unplugged headset:** pick a USB or Bluetooth headset as A's microphone, join, then unplug it mid-call: `{device} isn't available — using the Windows default.` appears and the call continues on the default microphone.
-- **Test microphone:** in A's *Settings → Voice*, *Test microphone*: `Your microphone` and `What others hear` both move when A talks. Repeat on C.
+- **Unplugged headset:** pick a USB or Bluetooth headset as A's microphone, join, then unplug it mid-call: `{device} isn't available — using the Windows default.` appears and the call continues on the default microphone. (On some Windows drivers an unplugged device goes silent instead of reporting that it is gone: then pick it again in *Settings → Voice*.) Unplug the speaker the same way: the call goes on through the default speaker.
+- **Test microphone:** in A's *Settings → Voice*, *Test microphone*: `Your microphone` and `What others hear` both move when A talks. Repeat on C. During a call *Test microphone* is not available (the call has the microphone).
+- **Phone, quiet speaker on open mic:** on C (open mic), speak quietly from arm's length with noise removal on: B still hears C, and the first word of each sentence isn't clipped.
 - **Phone, noise removal:** on C, typing or a fan nearby is removed from what B hears; the strength slider and Auto behave as on the PC.
 - **Phone, echo section hidden:** on a phone with built-in echo cancelling, *Settings → Voice* shows *Noise removal* but no *Echo reduction*.
 - **Old phone, echo section shown:** on an old phone with no echo canceller, *Echo reduction* is shown and works.
-- **Licences:** on C, *Settings → About → Open-source licences* lists RNNoise (BSD-3-Clause); on A, *Settings → Open-source licences* opens a folder that includes `LICENSE-rnnoise.txt`.
+- **Licences:** on C, *Settings → About → Open-source licences* lists RNNoise (BSD-3-Clause); on A, *Settings → Open-source licences* opens a folder that includes `LICENSE-rnnoise.txt` and `LICENSE-concentus.txt`.
 - **CPU:** a 10-minute call on a mid-range phone with noise removal on: no stutter. If it did stutter, `Noise removal paused to keep your audio smooth.` shows, the slider area reads `Paused for this call`, and the setting is unchanged afterwards.
 
 ## Chat media

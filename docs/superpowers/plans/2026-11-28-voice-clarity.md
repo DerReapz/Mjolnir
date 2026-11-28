@@ -28,7 +28,7 @@
   - **Learning:** the leak is learned only while others' playout is above −40 dBFS and the voice probability is below 0.3. It is remembered per output device name.
   - **Auto amount** = clamp(leak + 45 dB, 0, 30). A leak below −45 dB gives 0 dB.
   - **Double talk** (mic more than 6 dB above the predicted echo) relaxes the cut to a third.
-  - **Timing:** attack about 10 ms, release about 150 ms. The delay search covers 0–200 ms in 10 ms steps.
+  - **Timing:** attack about 10 ms, release about 150 ms. The delay search covers 0–300 ms in 10 ms steps.
   - **Where it runs:** on the PC always. On the phone only when `AcousticEchoCanceler.isAvailable()` is false.
 - **Open-mic talking:** when the model runs, it is level detector AND (voice probability smoothed over 60 ms ≥ 0.5). Otherwise, level detector only.
 - **Falling behind:**
@@ -159,7 +159,7 @@ Steps:
     - Keep a non-speech noise estimate (EMA, τ ≈ 2 s, over halves with VAD < 0.3) to drive Auto. Auto's strength = lerp(30, 100) over a noise level of −60..−35 dBFS, slew-limited.
   - **EchoReducer:**
     - Envelope follower on the mic.
-    - For each delay candidate (0–200 ms in 10 ms steps), track the correlation of the mic envelope with `far.levelAt(now − d)` over far-end-only periods, and pick the best with hysteresis.
+    - For each delay candidate (0–300 ms in 10 ms steps), track the correlation of the mic envelope with `far.levelAt(now − d)` over far-end-only periods, and pick the best with hysteresis.
     - Leak = the average (mic − far) dB at the best delay.
     - The predicted echo level drives the gain: attack 10 ms, release 150 ms.
 - [ ] **Step 4:** Run the tests and confirm they pass. Commit `feat(voice): noise remover and echo reducer with Auto`.

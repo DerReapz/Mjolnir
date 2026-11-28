@@ -71,7 +71,7 @@ The owner wants something like NVIDIA RTX Voice: machine-learning noise removal,
 - **The idea:** while other people's voices are playing from the PC's speakers, turn the PC's microphone down, so their voices aren't sent back to them.
 - **How it decides:**
   - The playout loop reports the level of the mixed audio it just played.
-  - The capture side compares that with the microphone level, accounting for the delay between speaker and microphone (searched over 0–200 ms and adjusted as it goes).
+  - The capture side compares that with the microphone level, accounting for the delay between speaker and microphone (searched over 0–300 ms and adjusted as it goes).
   - **Far-end only** (others talking, the PC user silent): the microphone is cut by the **echo reduction amount**.
   - **Double talk** (the PC user clearly louder than the expected echo): the cut is relaxed to a third, so the PC user can still interrupt. This is the accepted limitation.
   - **Timing:** attack about 10 ms, release about 150 ms, so word endings aren't clipped.
@@ -141,7 +141,7 @@ The owner wants something like NVIDIA RTX Voice: machine-learning noise removal,
    - **Double talk:** mic energy more than 6 dB above the predicted echo level.
 4. **Wiring:**
    - `VoiceSession` gets a shared `FarEndReference`. The playout loop writes each mixed frame's level and timestamp; capture reads it.
-   - The delay search (0–200 ms, in 10 ms steps, adapting slowly) absorbs device latency, including a microphone on a different device from the speakers.
+   - The delay search (0–300 ms, in 10 ms steps, adapting slowly) absorbs device latency, including a microphone on a different device from the speakers.
    - On the phone it is only used when Android reports no `AcousticEchoCanceler`.
 5. **Open-mic talking decision:**
    - When the model runs, a frame counts as voiced only if the level detector says yes AND the model's voice probability, smoothed over 60 ms, is ≥ 0.5.
