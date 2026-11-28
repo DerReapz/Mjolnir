@@ -32,7 +32,12 @@ data class ActiveVoice(
     val muted: Boolean,
     val talking: Boolean,
     val openMic: Boolean,
-)
+    /** Device ids in the room that are muted, this device included while it is. */
+    val mutedIds: Set<String> = emptySet(),
+) {
+    /** Whether [deviceId] shows 🔇: this device ([selfId]) as set here, anyone else as the relay last said. */
+    fun showsMuted(deviceId: String, selfId: String?): Boolean = if (deviceId == selfId) muted else deviceId in mutedIds
+}
 
 /**
  * Voice rooms for the apps: the room list of every space, kept current from relay events, and the one [VoiceSession]
@@ -72,7 +77,6 @@ class VoiceController(
      * True once a room list came back from the relay; false before that (it may be an old relay) and on a relay without
      * voice rooms: the apps show nothing for voice then.
      */
-
     val supported: StateFlow<Boolean> = _supported.asStateFlow()
 
     private val _active = MutableStateFlow<ActiveVoice?>(null)
@@ -152,9 +156,9 @@ class VoiceController(
         session = s
         _active.value = ActiveVoice(room.id, room.name, s.state.value, emptySet(), muted = false, talking = false, openMic = openMic)
         watcher = scope.launch {
-            combine(s.state, s.speaking) { state, speaking -> state to speaking }.collect { (state, speaking) ->
+            combine(s.state, s.speaking, s.mutedIds, ::Triple).collect { (state, speaking, mutedIds) ->
                 if (state is VoiceState.Ended) ended(s, state.reason)
-                else synchronized(lock) { if (session === s) _active.update { it?.copy(state = state, speaking = speaking) } }
+                else synchronized(lock) { if (session === s) _active.update { it?.copy(state = state, speaking = speaking, mutedIds = mutedIds) } }
             }
         }
     }
@@ -162,8 +166,9 @@ class VoiceController(
     fun leave() = synchronized(lock) { stop() }
 
     fun setMuted(muted: Boolean) = synchronized(lock) {
-        session?.setMuted(muted)
-        _active.update { it?.copy(muted = muted) }
+        val s = session
+        s?.setMuted(muted)
+        _active.update { it?.copy(muted = muted, mutedIds = s?.mutedIds?.value ?: it.mutedIds) }
     }
 
     fun setTalking(talking: Boolean) = synchronized(lock) {

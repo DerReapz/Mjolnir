@@ -192,6 +192,42 @@ class VoiceControllerTest {
         assertTrue(c.supported.value)
     }
 
+    @Test fun mutesAreSentAndShown() = test { fake, c, _ ->
+        val lounge = fake.addVoiceRoom("s1", "Lounge")
+        c.refresh(fake.spaces())
+        c.join(lounge)
+        val link = fake.voiceLinks.single()
+        link.roster(listOf(fake.me.deviceId, "p1"), muted = listOf("p1"))
+        eventually("p1 shows muted") { c.active.value?.mutedIds == setOf("p1") }
+        assertTrue(link.mutes.isEmpty(), "nothing sent while unmuted")
+        c.setMuted(true)
+        assertEquals(listOf(true), link.mutes)
+        eventually("self shows muted") { c.active.value?.mutedIds == setOf("p1", fake.me.deviceId) }
+        // The relay's roster still lists this device unmuted (an older roster): the state is said again.
+        link.roster(listOf(fake.me.deviceId, "p1"), muted = listOf("p1"))
+        eventually("said again") { link.mutes == listOf(true, true) }
+        assertTrue(fake.me.deviceId in c.active.value!!.mutedIds, "local state wins for self")
+        // A reconnect while muted says so on the new link.
+        link.drop()
+        eventually("reconnected") { fake.voiceLinks.size == 2 }
+        val again = fake.voiceLinks[1]
+        eventually("mute said on the new link") { again.mutes == listOf(true) }
+        again.roster(listOf(fake.me.deviceId, "p1"), muted = listOf(fake.me.deviceId))
+        eventually("p1 no longer muted") { c.active.value?.mutedIds == setOf(fake.me.deviceId) }
+        c.setMuted(false)
+        assertEquals(listOf(true, false), again.mutes)
+        eventually("self unmuted") { c.active.value?.mutedIds?.isEmpty() == true }
+        c.leave()
+    }
+
+    @Test fun whoShowsMuted() {
+        val a = ActiveVoice("r", "Lounge", VoiceState.Live, emptySet(), muted = false, talking = false, openMic = true, mutedIds = setOf("p1", "me"))
+        assertTrue(a.showsMuted("p1", "me"), "another person, as the relay says")
+        assertFalse(a.showsMuted("p2", "me"))
+        assertFalse(a.showsMuted("me", "me"), "this device as set here (the relay's view may lag)")
+        assertTrue(a.copy(muted = true, mutedIds = emptySet()).showsMuted("me", "me"))
+    }
+
     @Test fun phoneDefaultsToOpenMic() = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
         try {

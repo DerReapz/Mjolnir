@@ -51,7 +51,7 @@ class SwitchingRelayApi(private val current: () -> RelayApi) : RelayApi {
     override suspend fun createVoiceRoom(spaceId: String, name: String) = current().createVoiceRoom(spaceId, name)
     override suspend fun renameVoiceRoom(id: String, name: String) = current().renameVoiceRoom(id, name)
     override suspend fun deleteVoiceRoom(id: String) = current().deleteVoiceRoom(id)
-    override fun openVoice(roomId: String, onRoster: (List<String>) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit) =
+    override fun openVoice(roomId: String, onRoster: (app.mjolnir.protocol.VoiceRoster) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit) =
         current().openVoice(roomId, onRoster, onFrame)
     override suspend fun openRoom() = current().openRoom()
     override suspend fun currentRoom() = current().currentRoom()

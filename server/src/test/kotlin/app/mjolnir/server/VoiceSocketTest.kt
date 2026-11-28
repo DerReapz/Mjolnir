@@ -136,6 +136,74 @@ class VoiceSocketTest {
         listOf(sa, sb, sc).forEach { it.close() }
     }
 
+    /** Reads text frames until a roster arrives with [participants] and exactly [muted] muted. */
+    private suspend fun DefaultClientWebSocketSession.awaitMuted(vararg participants: RegisterResponse, muted: List<RegisterResponse>) {
+        val want = participants.map { it.deviceId }; val wantMuted = muted.map { it.deviceId }
+        withTimeout(5_000) {
+            while (true) {
+                val f = incoming.receive() as? Frame.Text ?: continue
+                val roster = MjolnirJson.decodeFromString(VoiceRoster.serializer(), f.readText())
+                if (roster.participants == want && roster.muted == wantMuted) return@withTimeout
+            }
+        }
+    }
+
+    private suspend fun DefaultClientWebSocketSession.sendMute(muted: Boolean) = send(Frame.Text("""{"type":"mute","muted":$muted}"""))
+
+    private suspend fun EventReader.nextRoom(): VoiceRoom {
+        while (true) (next() as? RelayEvent.VoiceRoomChanged)?.let { return it.room }
+    }
+
+    @Test fun muteIsShownToTheOthers() = relayTest(voiceGraceMs = 60_000) {
+        val a = register("A"); val b = register("B")
+        val lounge = lounge(spaceOf(a, b))
+        val sb = voice(b, lounge); sb.awaitRoster(b)
+        withEvents(b) {
+            val sa = voice(a, lounge); sa.awaitRoster(b, a)
+            sb.awaitRoster(b, a)
+            assertEquals(emptyList(), nextRoom().mutedIds)
+            sa.sendMute(true)
+            sb.awaitMuted(b, a, muted = listOf(a))
+            sa.awaitMuted(b, a, muted = listOf(a))
+            assertEquals(listOf(a.deviceId), nextRoom().mutedIds)
+            assertEquals(listOf(a.deviceId), client.get("/v1/spaces/${store.voiceRoom(lounge)!!.spaceId}/voice-rooms") { bearerAuth(b.token) }
+                .body<List<VoiceRoom>>().single().mutedIds)
+            // The same state again changes nothing: no roster, no event.
+            sa.sendMute(true)
+            assertNull(sb.nextFrameOrNull(300)); assertNull(nextOrNull(200))
+            sa.sendMute(false)
+            sb.awaitMuted(b, a, muted = emptyList())
+            assertEquals(emptyList(), nextRoom().mutedIds)
+            // Muted when it leaves: a later join starts unmuted.
+            sa.sendMute(true)
+            sb.awaitMuted(b, a, muted = listOf(a))
+            sa.close(CloseReason(CloseReason.Codes.NORMAL, "leave"))
+            sb.awaitMuted(b, muted = emptyList())
+            val again = voice(a, lounge)
+            again.awaitMuted(b, a, muted = emptyList())
+            again.close()
+        }
+        sb.close()
+    }
+
+    @Test fun junkTextFramesAreIgnored() = relayTest {
+        val a = register("A"); val b = register("B")
+        val lounge = lounge(spaceOf(a, b))
+        val sb = voice(b, lounge); sb.awaitRoster(b)
+        val sa = voice(a, lounge); sa.awaitRoster(b, a)
+        sb.awaitRoster(b, a)
+        for (junk in listOf("hello", "{}", """{"type":"roster","participants":[]}""", """{"type":"mute"}""",
+            """{"type":"mute","muted":"yes"}""", """{"type":"other","muted":true}""", """{"type":"mute","muted":true,"pad":"${"x".repeat(1_000)}"}""")) {
+            sa.send(Frame.Text(junk))
+        }
+        assertNull(sb.nextFrameOrNull(500))
+        assertTrue(deps.voice.mutedIn(lounge).isEmpty())
+        // The socket still works.
+        sa.sendAudio(0, 1, 0x01)
+        assertContentEquals(bytes(1, 0, 1, 0x01), sb.nextBinary())
+        sa.close(); sb.close()
+    }
+
     /** Audio queued for a receiver under the old roster is dropped when a new roster goes out, so no index points at the wrong person. */
     @Test fun noAudioIndexedByAnOldRosterFollowsANewOne() = relayTest {
         val a = register("A"); val b = register("B"); val c = register("C")

@@ -44,6 +44,8 @@ class VoiceHub {
     private val lock = Any()
     private val rooms = HashMap<String, LinkedHashSet<String>>()
     private val roomByDevice = HashMap<String, String>()
+    /** Participants that said they are muted; a device is unmuted again when it leaves its room. */
+    private val muted = HashSet<String>()
 
     /** Task 2 sets this to close the voice sockets of [deviceIds] that were removed from [roomId] by the relay. */
     @Volatile var onRemoved: (roomId: String, deviceIds: List<String>) -> Unit = { _, _ -> }
@@ -85,6 +87,15 @@ class VoiceHub {
 
     fun participants(roomId: String): List<String> = synchronized(lock) { rooms[roomId]?.toList() ?: emptyList() }
 
+    /** The muted participants of [roomId], in roster order. */
+    fun mutedIn(roomId: String): List<String> = synchronized(lock) { rooms[roomId]?.filter { it in muted } ?: emptyList() }
+
+    /** Records whether [deviceId], a participant of [roomId], is muted; true when that changed (false too when it is not in the room). */
+    fun setMuted(roomId: String, deviceId: String, isMuted: Boolean): Boolean = synchronized(lock) {
+        if (roomByDevice[deviceId] != roomId) return false
+        if (isMuted) muted.add(deviceId) else muted.remove(deviceId)
+    }
+
     fun roomOf(deviceId: String): String? = synchronized(lock) { roomByDevice[deviceId] }
 
     /**
@@ -114,7 +125,7 @@ class VoiceHub {
     fun closeRoom(roomId: String): List<String> {
         val gone = synchronized(lock) {
             val members = rooms.remove(roomId)?.toList() ?: emptyList()
-            members.forEach { roomByDevice.remove(it) }
+            members.forEach { roomByDevice.remove(it); muted.remove(it) }
             members
         }
         if (gone.isNotEmpty()) onRemoved(roomId, gone)
@@ -125,7 +136,10 @@ class VoiceHub {
         val members = rooms[roomId] ?: return false
         if (!members.remove(deviceId)) return false
         if (members.isEmpty()) rooms.remove(roomId)
-        if (roomByDevice[deviceId] == roomId) roomByDevice.remove(deviceId)
+        if (roomByDevice[deviceId] == roomId) {
+            roomByDevice.remove(deviceId)
+            muted.remove(deviceId)
+        }
         return true
     }
 }

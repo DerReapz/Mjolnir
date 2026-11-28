@@ -6,6 +6,7 @@ import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.MjolnirJson
+import app.mjolnir.protocol.VoiceMute
 import app.mjolnir.protocol.VoiceRoom
 import app.mjolnir.protocol.VoiceRoster
 import io.ktor.http.HttpStatusCode
@@ -23,6 +24,7 @@ import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
+import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -38,6 +40,7 @@ fun RelayDeps.voiceRoomView(row: VoiceRoomRow): VoiceRoom =
         row.id, row.spaceId, row.name, row.creatorId,
         voice.participants(row.id).map { id -> store.device(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC) },
         maxParticipants = limits.maxVoicePerRoom,
+        mutedIds = voice.mutedIn(row.id),
     )
 
 /** Tells every member of the room's space that [row] changed. */
@@ -58,6 +61,9 @@ fun kickFromVoice(deps: RelayDeps, spaceId: String, deviceId: String) {
 
 /** The close code of every voice socket close the relay makes; the reason text says why. */
 const val VOICE_CLOSE_CODE: Short = 4000
+
+/** Longest mute text frame a client may send (`{"type":"mute","muted":false}` is 31 characters); longer ones are ignored. */
+private const val MAX_MUTE_TEXT = 256
 
 /** Largest Opus packet (RFC 6716); an audio frame from a client is `[seq: u16 BE][1..1275 bytes of Opus]`. */
 private const val MAX_OPUS_BYTES = 1275
@@ -95,11 +101,12 @@ private fun RelayDeps.sendRoster(roomId: String, only: VoiceLink? = null) {
         } else {
             voice.sentRosters[roomId] = roster
         }
-        val text = MjolnirJson.encodeToString(VoiceRoster.serializer(), VoiceRoster(participants = roster))
+        val muted = voice.mutedIn(roomId).filter { it in roster }
+        val text = MjolnirJson.encodeToString(VoiceRoster.serializer(), VoiceRoster(participants = roster, muted = muted))
         val targets = if (only != null) listOf(only) else roster.mapNotNull { id -> voice.linkOf(id)?.takeIf { it.roomId == roomId } }
         for (l in targets) {
             // Control frames go out first, so audio still queued under the old order would follow the new roster and be
-            // credited to whoever now has its index: drop it (stale audio is worthless anyway).
+            // credited to whoever now has its index: drop it (stale audio is worthless anyway). A mute change keeps it.
             if (roster != previous) l.dropQueuedAudio()
             // Rosters are rare; a socket that lets them pile up is stuck, and is cut (it may reconnect within the grace).
             if (!l.control.trySend(text).isSuccess) l.session.cancel()
@@ -129,6 +136,20 @@ private fun RelayDeps.forward(link: VoiceLink, data: ByteArray) {
             if (id != link.deviceId) voice.linkOf(id)?.takeIf { it.roomId == link.roomId }?.offerAudio(out)
         }
     }
+}
+
+/** A text frame from [link]: a mute change (`{"type":"mute","muted":…}`) is recorded and shown to the room; anything else is ignored. */
+private fun RelayDeps.voiceText(link: VoiceLink, text: String) {
+    if (text.length > MAX_MUTE_TEXT) return
+    val mute = try {
+        MjolnirJson.decodeFromString(VoiceMute.serializer(), text).takeIf { it.type == "mute" }
+    } catch (e: Exception) {
+        null
+    } ?: return
+    val changed = synchronized(voice.lockFor(link.deviceId)) {
+        voice.linkOf(link.deviceId) === link && voice.setMuted(link.roomId, link.deviceId, mute.muted)
+    }
+    if (changed) voiceParticipantsChanged(link.roomId)
 }
 
 /** The space of [roomId]: remembered from a join, so it is still known while the room is being deleted. */
@@ -332,7 +353,13 @@ fun Route.voiceRoutes(deps: RelayDeps) {
                     deps.voiceParticipantsChanged(roomId)
                     deps.onVoiceChanged(me.deviceId, spaces, wasInVoice = joined.movedFrom != null)
                 }
-                for (frame in incoming) if (frame is Frame.Binary) deps.forward(link, frame.data)
+                for (frame in incoming) {
+                    when (frame) {
+                        is Frame.Binary -> deps.forward(link, frame.data)
+                        is Frame.Text -> deps.voiceText(link, frame.readText())
+                        else -> {}
+                    }
+                }
                 // Only a normal close saying `leave` is a deliberate leave; anything else is a dropped link and gets the grace.
                 leave = withTimeoutOrNull(1_000) { runCatching { closeReason.await() }.getOrNull() } == VOICE_LEAVE
             } finally {

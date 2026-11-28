@@ -57,7 +57,8 @@ class VoiceUiTest {
 
     private fun active(
         state: VoiceState = VoiceState.Live, speaking: Set<String> = emptySet(), muted: Boolean = false, talking: Boolean = false, openMic: Boolean = false,
-    ) = ActiveVoice("r1", "Lounge", state, speaking, muted, talking, openMic)
+        mutedIds: Set<String> = emptySet(),
+    ) = ActiveVoice("r1", "Lounge", state, speaking, muted, talking, openMic, mutedIds)
 
     private fun voice(
         supported: Boolean = true, rooms: List<VoiceRoom> = listOf(lounge), active: ActiveVoice? = null, notice: String? = null,
@@ -106,6 +107,17 @@ class VoiceUiTest {
         onNodeWithText("This PC").assertExists()
         onAllNodesWithContentDescription("Speaking").assertCountEquals(1)
         onAllNodesWithContentDescription("Muted").assertCountEquals(1)
+    }
+
+    @Test fun panelShowsWhoElseIsMuted() = runComposeUiTest {
+        // Not this device (it is unmuted): Sam, as the relay says.
+        show(voice(rooms = listOf(loungeWithMe), active = active(mutedIds = setOf("sam"))))
+        onAllNodesWithContentDescription("Muted").assertCountEquals(1)
+    }
+
+    @Test fun panelShowsEveryMutedPerson() = runComposeUiTest {
+        show(voice(rooms = listOf(loungeWithMe), active = active(muted = true, mutedIds = setOf("me", "sam", "px"))))
+        onAllNodesWithContentDescription("Muted").assertCountEquals(3)
     }
 
     @Test fun muteAndLeaveCallTheController() = runComposeUiTest {

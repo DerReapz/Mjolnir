@@ -91,12 +91,25 @@ class VoiceSession(
     /** Device ids speaking right now (this device's own [selfId] too, while its speech is sent). */
     val speaking: StateFlow<Set<String>> = _speaking.asStateFlow()
 
+    private val _mutedIds = MutableStateFlow<Set<String>>(emptySet())
+    /** Device ids of the room shown muted (this device's own [selfId] as set here, the others as the relay last said). */
+    val mutedIds: StateFlow<Set<String>> = _mutedIds.asStateFlow()
+
     @Volatile private var muted = false
     @Volatile private var talking = false
     /** Open mic sends only what sounds like speech; otherwise frames are sent while [setTalking] holds the gate. */
     @Volatile var openMic: Boolean = false
 
-    fun setMuted(muted: Boolean) { this.muted = muted }
+    /** Mutes or unmutes the mic and tells the room (now, and again on every new link while muted). */
+    fun setMuted(muted: Boolean) {
+        synchronized(muteLock) {
+            this.muted = muted
+            if (!ended.get()) {
+                selfId?.let { id -> _mutedIds.update { if (muted) it + id else it - id } }
+                current?.sendMuted(muted)
+            }
+        }
+    }
 
     /** The push-to-talk gate; ignored on [openMic]. */
     fun setTalking(talking: Boolean) { this.talking = talking }
@@ -115,6 +128,8 @@ class VoiceSession(
     @Volatile private var selfSpeaking = false
     @Volatile private var current: VoiceLink? = null
     private val ended = AtomicBoolean(false)
+    /** Orders what [setMuted] and a new link say about the mute, so the relay is never left with an older state. */
+    private val muteLock = Any()
     private val jobs = mutableListOf<Job>()
 
     /** Ends the session (as a leave) when [scope] ends, so a cancelled scope never leaves the mic on or the device in the room. */
@@ -146,6 +161,7 @@ class VoiceSession(
         runCatching { input.stop() } // unblocks a pending read
         synchronized(lock) { speakers.clear() }
         _speaking.value = emptySet()
+        _mutedIds.value = emptySet()
     }
 
     private fun setState(s: VoiceState) = _state.update { if (it is VoiceState.Ended) it else s }
@@ -158,9 +174,18 @@ class VoiceSession(
             val live = CompletableDeferred<Unit>()
             val link = try {
                 links.open(
-                    onRoster = { ids ->
+                    onRoster = { r ->
+                        val ids = r.participants
                         roster = ids
                         synchronized(lock) { speakers.keys.retainAll(ids.toSet()) }
+                        synchronized(muteLock) {
+                            if (!ended.get()) {
+                                val self = selfId
+                                _mutedIds.value = r.muted.toSet().let { m -> if (self == null) m else if (muted) m + self else m - self }
+                                // The relay holds another state for this device (a mute sent on a link that dropped): say it again.
+                                if (self != null && (self in r.muted) != muted) current?.sendMuted(muted)
+                            }
+                        }
                         live.complete(Unit)
                         setState(VoiceState.Live)
                     },
@@ -172,7 +197,10 @@ class VoiceSession(
                 // No link at all (no relay configured, say): end, so the mic and playout stop with it.
                 return finish(CONNECTION_LOST)
             }
-            current = link
+            synchronized(muteLock) {
+                current = link
+                if (muted) link.sendMuted(true)
+            }
             try {
                 if (ended.get()) return
                 // Until the relay's roster arrives, the attempt counts against the reconnect limit.

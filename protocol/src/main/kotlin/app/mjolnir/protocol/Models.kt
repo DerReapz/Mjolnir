@@ -89,6 +89,7 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
 @Serializable data class RenameSpaceRequest(val name: String)
 /** A voice room of a space; [participants] are the members currently in it (only space members ever see them). */
 /** [maxParticipants]: the relay's per-room limit (`MJOLNIR_MAX_VOICE`); an older relay leaves it out (the default, 8). */
+/** [mutedIds]: the device ids of [participants] that are muted (an older relay leaves it out: nobody shows as muted). */
 @Serializable data class VoiceRoom(
     val id: String,
     val spaceId: String,
@@ -96,13 +97,20 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val creatorId: String,
     val participants: List<Peer> = emptyList(),
     val maxParticipants: Int = 8,
+    val mutedIds: List<String> = emptyList(),
 )
 @Serializable data class CreateVoiceRoomRequest(val name: String)
 /**
  * The text frame on a voice socket (`/v1/voice/{roomId}`), sent on join and whenever the room's participants change.
  * [participants] are device ids; a device's index in the list is the speaker index on the audio frames it sends.
  */
-@Serializable data class VoiceRoster(val type: String = "roster", val participants: List<String>)
+/** [muted]: the device ids of [participants] that are muted (an older relay leaves it out). */
+@Serializable data class VoiceRoster(val type: String = "roster", val participants: List<String>, val muted: List<String> = emptyList())
+/**
+ * The text frame a client sends on its voice socket whenever it mutes or unmutes (and after a reconnect while muted);
+ * the relay shows it to the room. An older relay ignores it.
+ */
+@Serializable data class VoiceMute(val type: String = "mute", val muted: Boolean)
 @Serializable data class TransferAdminRequest(val deviceId: String)
 @Serializable data class RoomResponse(val roomId: String, val secret: String, val expiresAtEpochMs: Long)
 /** [downloadedFileIds]: files sent to the room's guest that the guest has already downloaded, so an owner app that wasn't listening can catch up. */

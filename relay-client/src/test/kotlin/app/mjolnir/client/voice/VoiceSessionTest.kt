@@ -249,6 +249,27 @@ class VoiceSessionTest {
         } finally { scope.cancel(); pool.shutdownNow() }
     }
 
+    @Test fun othersSeeTheMute() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val pa = party(a, room, scope, openMic = true)
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            assertTrue(pb.session.mutedIds.value.isEmpty())
+            pa.session.setMuted(true)
+            assertTrue(a.id in pa.session.mutedIds.value, "A shows itself muted at once")
+            eventually("B sees A muted") { pb.session.mutedIds.value == setOf(a.id) }
+            pa.session.setMuted(false)
+            eventually("B sees A unmuted") { pb.session.mutedIds.value.isEmpty() }
+            // Muted before a reconnect that the relay sees as a new join: the new link says so again.
+            pa.session.setMuted(true)
+            eventually("B sees A muted again") { pb.session.mutedIds.value == setOf(a.id) }
+            deps.voice.linkOf(a.id)!!.session.cancel()
+            pa.session.awaitState(VoiceState.Reconnecting); pa.session.awaitState(VoiceState.Live)
+            eventually("still muted after the reconnect") { deps.voice.mutedIn(room) == listOf(a.id) && pb.session.mutedIds.value == setOf(a.id) }
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
     @Test fun linkThatNeverComesBackEndsAsConnectionLost() = voiceTest { scope ->
         val (a, _, room) = room()
         val failing = CompletableDeferred<String?>().apply { complete(null) }

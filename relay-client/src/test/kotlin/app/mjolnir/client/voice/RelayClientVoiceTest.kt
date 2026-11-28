@@ -29,6 +29,7 @@ import app.mjolnir.client.VOICE_RELAY_OUTDATED
 import app.mjolnir.client.newMjolnirHttpClient
 import app.mjolnir.protocol.APP_VERSION_HEADER
 import app.mjolnir.protocol.ErrorResponse
+import app.mjolnir.protocol.VoiceRoster
 import app.mjolnir.protocol.RELAY_VERSION_HEADER
 import kotlinx.coroutines.CompletableDeferred
 import io.ktor.server.testing.testApplication
@@ -147,9 +148,9 @@ class RelayClientVoiceTest {
         val rosterA = Collections.synchronizedList(mutableListOf<List<String>>())
         val framesB = Collections.synchronizedList(mutableListOf<Triple<Int, Int, List<Byte>>>())
         val rosterB = Collections.synchronizedList(mutableListOf<List<String>>())
-        val la = a.api.openVoice(room, { rosterA += it }, { _, _, _ -> })
+        val la = a.api.openVoice(room, { rosterA += it.participants }, { _, _, _ -> })
         eventually("A's roster") { rosterA.lastOrNull() == listOf(a.id) }
-        val lb = b.api.openVoice(room, { rosterB += it }, { i, s, o -> framesB += Triple(i, s, o.toList()) })
+        val lb = b.api.openVoice(room, { rosterB += it.participants }, { i, s, o -> framesB += Triple(i, s, o.toList()) })
         eventually("both rosters") { rosterA.lastOrNull() == listOf(a.id, b.id) && rosterB.lastOrNull() == listOf(a.id, b.id) }
         la.send(65535, byteArrayOf(1, 2, 3))
         eventually("B gets A's frame") { framesB.isNotEmpty() }
@@ -159,6 +160,20 @@ class RelayClientVoiceTest {
         // A deliberate leave: the relay drops A at once, well inside its 10 s grace.
         eventually("A left at once", timeoutMs = 5_000) { rosterB.lastOrNull() == listOf(b.id) }
         lb.close()
+    }
+
+    @Test fun muteReachesTheOthersRoster() = clientTest {
+        val (a, b, spaceId) = space()
+        val room = a.api.voiceRooms(spaceId).single().id
+        val rosterB = Collections.synchronizedList(mutableListOf<VoiceRoster>())
+        val la = a.api.openVoice(room, {}, { _, _, _ -> })
+        la.sendMuted(true) // queued before the socket is open: goes out once it is
+        eventually("A is in") { deps.voice.participants(room) == listOf(a.id) }
+        val lb = b.api.openVoice(room, { rosterB += it }, { _, _, _ -> })
+        eventually("B sees A muted") { rosterB.lastOrNull()?.let { it.participants == listOf(a.id, b.id) && it.muted == listOf(a.id) } == true }
+        la.sendMuted(false)
+        eventually("B sees A unmuted") { rosterB.lastOrNull()?.muted == emptyList<String>() }
+        la.close(); lb.close()
     }
 
     @Test fun relayCloseReasonIsReported() = clientTest(
@@ -181,7 +196,7 @@ class RelayClientVoiceTest {
         val received = AtomicInteger(); val receivedBytes = AtomicLong(); val lastSeq = AtomicInteger(-1)
         val rosterB = Collections.synchronizedList(mutableListOf<List<String>>())
         val la = a.api.openVoice(room, {}, { _, _, _ -> })
-        val lb = b.api.openVoice(room, { rosterB += it }, { _, seq, opus ->
+        val lb = b.api.openVoice(room, { rosterB += it.participants }, { _, seq, opus ->
             received.incrementAndGet(); receivedBytes.addAndGet(opus.size.toLong()); lastSeq.set(seq)
         })
         eventually("both in") { rosterB.lastOrNull()?.toSet() == setOf(a.id, b.id) }

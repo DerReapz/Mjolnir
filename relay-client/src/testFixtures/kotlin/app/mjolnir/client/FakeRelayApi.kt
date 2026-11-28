@@ -26,6 +26,7 @@ import app.mjolnir.protocol.Tab
 import app.mjolnir.protocol.FileRef
 import app.mjolnir.protocol.UploadStatus
 import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.protocol.VoiceRoster
 import app.mjolnir.client.voice.VoiceLink
 import app.mjolnir.protocol.safeFileName
 import app.mjolnir.protocol.safeRelativePath
@@ -293,7 +294,7 @@ class FakeRelayApi : RelayApi {
         voiceRoomsBySpace.getValue(room.spaceId).removeAll { it.id == id }
     }
 
-    override fun openVoice(roomId: String, onRoster: (List<String>) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit): VoiceLink =
+    override fun openVoice(roomId: String, onRoster: (VoiceRoster) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit): VoiceLink =
         FakeVoiceLink(roomId, onRoster, onFrame).also { voiceLinks += it }
 
     /** The open guest room, if any (test setup may assign it directly). */
@@ -397,18 +398,21 @@ class FakeRelayApi : RelayApi {
 /** A voice link that records what is sent; the test plays the relay through [roster], [frame] and [drop]. */
 class FakeVoiceLink(
     val roomId: String,
-    private val onRoster: (List<String>) -> Unit,
+    private val onRoster: (VoiceRoster) -> Unit,
     private val onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit,
 ) : VoiceLink {
     val sent: MutableList<Pair<Int, ByteArray>> = java.util.Collections.synchronizedList(mutableListOf())
+    /** Every mute state [sendMuted] was given, in order. */
+    val mutes: MutableList<Boolean> = java.util.Collections.synchronizedList(mutableListOf())
     @Volatile var closed = false
     private val reason = CompletableDeferred<String?>()
     override val closeReason: kotlinx.coroutines.Deferred<String?> = reason
 
     override fun send(seq: Int, opus: ByteArray) { if (!reason.isCompleted) sent += seq to opus }
+    override fun sendMuted(muted: Boolean) { if (!reason.isCompleted) mutes += muted }
     override fun close() { closed = true; reason.complete(null) }
 
-    fun roster(ids: List<String>) = onRoster(ids)
+    fun roster(ids: List<String>, muted: List<String> = emptyList()) = onRoster(VoiceRoster(participants = ids, muted = muted))
     fun frame(speakerIndex: Int, seq: Int, opus: ByteArray) = onFrame(speakerIndex, seq, opus)
     /** The socket goes away: with a relay [reason], or dropped (null). */
     fun drop(reason: String? = null) { this.reason.complete(reason) }

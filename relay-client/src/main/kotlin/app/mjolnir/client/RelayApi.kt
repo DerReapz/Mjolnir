@@ -23,6 +23,7 @@ import app.mjolnir.protocol.Tab
 import app.mjolnir.protocol.FileRef
 import app.mjolnir.protocol.UploadStatus
 import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.protocol.VoiceRoster
 import app.mjolnir.client.voice.VoiceLink
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -137,7 +138,7 @@ interface RelayApi {
      * Opens the voice socket of [roomId] in the background and returns at once; see [VoiceLink]. [onRoster] and [onFrame]
      * are called from the socket's reader, one at a time.
      */
-    fun openVoice(roomId: String, onRoster: (List<String>) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit): VoiceLink
+    fun openVoice(roomId: String, onRoster: (VoiceRoster) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit): VoiceLink
 
     /** Opens the guest room (ALREADY_SENT when one is open: 409 room_open). */
     suspend fun openRoom(): RoomResponse

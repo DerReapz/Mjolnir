@@ -99,7 +99,7 @@ internal fun VoiceRoomsSection(spaceId: String, voice: PhoneVoiceUi, nameOf: (Pe
     }
 }
 
-/** The room this phone is in: who is there (a ring around who speaks), Mute, Leave, and how to talk. */
+/** The room this phone is in: who is there (a ring around who speaks, 🔇 by who is muted), Mute, Leave, and how to talk. */
 @Composable
 internal fun VoicePanel(voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: PhoneVoiceActions) {
     val active = voice.active ?: return
@@ -111,7 +111,7 @@ internal fun VoicePanel(voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: 
         if (active.state is VoiceState.Reconnecting) Text(Messages.RECONNECTING, color = Forge.Muted, fontSize = 13.sp)
         for (p in voice.activeRoom?.participants.orEmpty()) {
             val speaking = p.deviceId in active.speaking
-            val muted = p.deviceId == voice.selfId && active.muted
+            val muted = active.showsMuted(p.deviceId, voice.selfId)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     Modifier.size(16.dp).clip(CircleShape).border(2.dp, if (speaking) Forge.Accent else Forge.Border, CircleShape)

@@ -43,6 +43,7 @@ import app.mjolnir.protocol.FileRef
 import app.mjolnir.protocol.UploadStatus
 import app.mjolnir.protocol.CreateVoiceRoomRequest
 import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.protocol.VoiceMute
 import app.mjolnir.protocol.VoiceRoster
 import app.mjolnir.client.voice.VoiceLink
 import io.ktor.websocket.CloseReason
@@ -55,6 +56,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.selects.select
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
@@ -459,9 +461,11 @@ class RelayClient(
 
     override suspend fun deleteVoiceRoom(id: String) { call { http.delete("$base/v1/voice-rooms/$id") { auth() } } }
 
-    override fun openVoice(roomId: String, onRoster: (List<String>) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit): VoiceLink {
+    override fun openVoice(roomId: String, onRoster: (VoiceRoster) -> Unit, onFrame: (speakerIndex: Int, seq: Int, opus: ByteArray) -> Unit): VoiceLink {
         // About a second of audio; when the socket can't keep up the oldest frames go (stale audio is worthless).
         val outgoing = Channel<ByteArray>(VOICE_SEND_QUEUE, BufferOverflow.DROP_OLDEST)
+        // Only the latest mute state matters.
+        val mutes = Channel<Boolean>(Channel.CONFLATED)
         val leave = CompletableDeferred<Unit>()
         val reason = CompletableDeferred<String?>()
         val job = voiceScope.launch {
@@ -473,7 +477,14 @@ class RelayClient(
                     timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
                 }) {
                     opened = true
-                    val writer = launch { for (frame in outgoing) send(Frame.Binary(true, frame)) }
+                    val writer = launch {
+                        while (true) {
+                            select<Unit> {
+                                mutes.onReceive { send(Frame.Text(MjolnirJson.encodeToString(VoiceMute.serializer(), VoiceMute(muted = it)))) }
+                                outgoing.onReceive { send(Frame.Binary(true, it)) }
+                            }
+                        }
+                    }
                     val leaver = launch {
                         leave.await()
                         writer.cancel()
@@ -518,6 +529,8 @@ class RelayClient(
                 outgoing.trySend(frame)
             }
 
+            override fun sendMuted(muted: Boolean) { mutes.trySend(muted) }
+
             override fun close() {
                 if (!leave.complete(Unit)) return
                 // The close handshake normally ends the link; one that hangs is cut.
@@ -547,8 +560,8 @@ class RelayClient(
         }
     }
 
-    private fun voiceRoster(text: String): List<String>? = try {
-        MjolnirJson.decodeFromString(VoiceRoster.serializer(), text).takeIf { it.type == "roster" }?.participants
+    private fun voiceRoster(text: String): VoiceRoster? = try {
+        MjolnirJson.decodeFromString(VoiceRoster.serializer(), text).takeIf { it.type == "roster" }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
