@@ -4,6 +4,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -33,12 +34,19 @@ class InMemoryEchoMemory : EchoMemory {
  * so they aren't sent back. It is not an echo canceller; when both sides talk at once the cut relaxes to a third.
  *
  * How it decides, per 10 ms block of the mic:
+ * - **Far-end-only moments** (when it learns): playout above −40 dBFS, and either the voice probability below 0.3
+ *   or, when the voice probability is high or missing, the mic level not more than 6 dB above the predicted echo
+ *   (the level double-talk test). The voice probability alone isn't enough: the noise remover runs after this stage,
+ *   so it hears the echo itself as speech; and with noise removal off there is none.
  * - **Delay:** for each speaker-to-mic delay from 0 to 200 ms in 10 ms steps, it tracks the correlation of the mic's
- *   level (dB) with what [far] says played that long ago, over far-end-only moments (playout above −40 dBFS and the
- *   voice probability below 0.3). The best delay wins, with a little hysteresis.
- * - **Leak:** the average of (mic − far) dB at that delay over far-end-only moments where the far level is steady,
- *   for the whole call, starting from what [memory] holds for the speaker. Until the delay is clear it uses the
- *   loudest far level of the last 200 ms instead (after 3 s), so headphones with no echo still read as no leak.
+ *   level (dB) with what [far] says played that long ago, over far-end-only moments. The best delay wins, with a
+ *   little hysteresis.
+ * - **Room noise:** the mic's noise floor is tracked while the far end is silent and taken off the mic's power (twice
+ *   over, for margin) before the leak is measured, so a noisy room doesn't read as a leak.
+ * - **Leak:** the median of (mic − noise − far) dB at that delay over far-end-only moments where the far level is
+ *   steady, for the whole call, starting from what [memory] holds for the speaker. The median ignores the near-end
+ *   talk that gets past the gate. Until the delay is clear it uses the loudest far level of the last 200 ms instead
+ *   (after 3 s), so headphones with no echo still read as no leak.
  * - **Auto amount** = clamp(leak + 45 dB, 0, 30), so 0 below a −45 dB leak; 12 dB before anything is known. Until
  *   then the double-talk test assumes a loud −8 dB leak, so the near end isn't mistaken for echo-free talk too early.
  * - **Gain:** the predicted echo (the far level around the best delay plus the leak) sets the cut. Far-end only: the
@@ -63,11 +71,11 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     private var best = -1
 
     // Leak learning.
-    private var located = 0
-    private var locatedSum = 0.0
-    private var fallback = 0
-    private var fallbackSum = 0.0
+    private val locatedHist = LeakHistogram()
+    private val fallbackHist = LeakHistogram()
     private var sinceRemembered = 0
+    private var noisePower = 0.0 // the mic's power while the far end is silent (short scale squared)
+    private var noiseKnown = false
 
     @Volatile private var leak = START_LEAK
     @Volatile private var leakKnown = false
@@ -83,6 +91,9 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     /** The speaker-to-mic delay found, in ms, or −1 while unknown. */
     internal val delayMs: Int get() = if (best < 0) -1 else best * STEP_MS
 
+    /** The leak in use (learned, remembered, or the −8 dB start), in dB. */
+    internal val leakDb: Float get() = leak
+
     /** Starts a new call on the speaker named [speakerKey] ("Windows default" counts as one): starts from its leak. */
     fun onCallStart(speakerKey: String) {
         this.speakerKey = speakerKey
@@ -90,7 +101,8 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         gated = 0; meanY = 0.0; varY = 0.0
         meanX.fill(0.0); varX.fill(0.0); cov.fill(0.0)
         best = -1
-        located = 0; locatedSum = 0.0; fallback = 0; fallbackSum = 0.0; sinceRemembered = 0
+        locatedHist.clear(); fallbackHist.clear(); sinceRemembered = 0
+        noisePower = 0.0; noiseKnown = false
         leak = prior ?: START_LEAK
         leakKnown = prior != null
         gainDb = 0f
@@ -114,13 +126,26 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
     }
 
     private fun block(frame: ShortArray, from: Int, n: Int, atMs: Long, voiceProb: Float?) {
-        val micDb = rmsDbfs(frame, from, from + n)
+        var e = 0.0
+        for (i in from until from + n) e += frame[i].toDouble() * frame[i]
+        val micPower = e / n
+        val micDb = powerDb(micPower)
         // farAt[i] is the far level at delay (i − AHEAD) × 10 ms: from 40 ms ahead of the delays searched to 230 ms.
         for (i in 0 until WINDOW) farAt[i] = far.levelAt(atMs - (i - AHEAD) * STEP_MS)
         var farMax = FarEndReference.UNKNOWN_DB
         for (c in 0 until CANDIDATES) farMax = max(farMax, farAt[AHEAD + c])
 
-        if (farMax > ACTIVE_DB && (voiceProb == null || voiceProb < LEARN_VAD)) learn(micDb, farMax)
+        var farAll = FarEndReference.UNKNOWN_DB
+        for (i in 0 until WINDOW) farAll = max(farAll, farAt[i])
+        if (farAll < SILENT_DB) {
+            noisePower = if (noiseKnown) noisePower + NOISE_ALPHA * (micPower - noisePower) else micPower
+            noiseKnown = true
+        }
+        if (farMax > ACTIVE_DB) {
+            val vadQuiet = voiceProb != null && voiceProb < LEARN_VAD
+            val reference = if (confident()) farAt[AHEAD + best] else farMax
+            if (vadQuiet || micDb <= reference + leak + DOUBLE_TALK_DB) learn(micDb, micPower, farMax)
+        }
 
         val amount = effectiveAmountDb
         var target = 0f
@@ -162,7 +187,7 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         gainDb = g
     }
 
-    private fun learn(micDb: Float, farMax: Float) {
+    private fun learn(micDb: Float, micPower: Double, farMax: Float) {
         // Delay search.
         gated++
         val a = max(1.0 / gated, STATS_ALPHA)
@@ -182,21 +207,22 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
             if (best < 0 || corr(top) > corr(best) + HYSTERESIS) best = top
         }
 
-        // Leak.
+        // Leak, from the echo's power: the mic's less twice the room noise (3 dB of over-subtraction, so an estimate
+        // a little low or a noisy block doesn't read as echo; it costs under 0.5 dB on an echo 10 dB above the
+        // noise), but at least 30 dB below the mic, so noise alone reads as a very low leak.
+        val echoDb = powerDb(max(micPower - (if (noiseKnown) NOISE_OVERSUBTRACT * noisePower else 0.0), micPower * 1e-3))
         if (confident()) {
             val b = AHEAD + best
             val f = farAt[b]
             if (f > ACTIVE_DB && abs(farAt[b - 1] - f) < STEADY_DB && abs(farAt[b + 1] - f) < STEADY_DB) {
-                located++
-                locatedSum += micDb - f
+                locatedHist.add(echoDb - f)
             }
         } else {
-            fallback++
-            fallbackSum += micDb - farMax
+            fallbackHist.add(echoDb - farMax)
         }
         val learned = when {
-            located >= MIN_LOCATED -> blend(locatedSum, located)
-            fallback >= MIN_FALLBACK -> blend(fallbackSum, fallback)
+            locatedHist.count >= MIN_LOCATED -> locatedHist.median(prior)
+            fallbackHist.count >= MIN_FALLBACK -> fallbackHist.median(prior)
             else -> null
         }
         if (learned != null) {
@@ -204,15 +230,9 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
             leakKnown = true
             val key = speakerKey
             // Remembered once there is a second of located learning (or the fallback's 3 s), then every 2.5 s.
-            val settled = located >= REMEMBER_AFTER || fallback >= MIN_FALLBACK
+            val settled = locatedHist.count >= REMEMBER_AFTER || fallbackHist.count >= MIN_FALLBACK
             if (key != null && settled && sinceRemembered++ % REMEMBER_EVERY == 0) memory.remember(key, learned)
         }
-    }
-
-    /** The call's average, with the remembered leak counting as [PRIOR_WEIGHT] blocks. */
-    private fun blend(sum: Double, n: Int): Float {
-        val p = prior ?: return (sum / n).toFloat()
-        return ((p * PRIOR_WEIGHT + sum) / (PRIOR_WEIGHT + n)).toFloat()
     }
 
     private fun corr(c: Int): Double = cov[c] / sqrt(varX[c] * varY + 1e-9)
@@ -241,6 +261,9 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         const val LEARN_VAD = 0.3f
         const val DOUBLE_TALK_DB = 6f
         const val FLOOR_DB = -90f
+        const val SILENT_DB = -60f // the far end counts as silent when everything in the window is below this
+        const val NOISE_ALPHA = 1.0 / 100 // about 1 s of far-silent blocks
+        const val NOISE_OVERSUBTRACT = 2.0
         const val STEADY_DB = 3f
 
         const val STATS_ALPHA = 1.0 / 500 // about 5 s of far-end-only blocks
@@ -249,7 +272,6 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         const val HYSTERESIS = 0.02
         const val MIN_LOCATED = 20
         const val MIN_FALLBACK = 300
-        const val PRIOR_WEIGHT = 50.0
         const val REMEMBER_AFTER = 100
         const val REMEMBER_EVERY = 250
 
@@ -261,5 +283,48 @@ class EchoReducer(private val memory: EchoMemory, val far: FarEndReference) {
         fun autoAmount(leak: Float): Int =
             if (leak < NO_LEAK_BELOW_DB) 0
             else (leak + AUTO_OFFSET_DB).roundToInt().coerceIn(0, VoiceClaritySettings.MAX_ECHO_DB)
+    }
+}
+
+/** dBFS of a mean square in short scale, at least −100. */
+private fun powerDb(power: Double): Float =
+    if (power <= 0) -100f else (10 * log10(power / (32768.0 * 32768.0))).toFloat().coerceAtLeast(-100f)
+
+/** Counts of leak measurements in 0.1 dB bins from −100 to +30 dB, for a running median that allocates nothing. */
+private class LeakHistogram {
+    private val bins = IntArray(BINS)
+    var count = 0
+        private set
+
+    fun add(db: Float) {
+        bins[bin(db)]++
+        count++
+    }
+
+    fun clear() {
+        bins.fill(0)
+        count = 0
+    }
+
+    /** The median, with [prior] (if any) counting as [PRIOR_WEIGHT] measurements. */
+    fun median(prior: Float?): Float {
+        val priorBin = prior?.let { bin(it) } ?: -1
+        val priorWeight = if (prior != null) PRIOR_WEIGHT else 0
+        val half = (count + priorWeight + 1) / 2
+        var seen = 0
+        for (i in 0 until BINS) {
+            seen += bins[i] + (if (i == priorBin) priorWeight else 0)
+            if (seen >= half) return LOW + (i + 0.5f) * STEP
+        }
+        return LOW + (BINS - 0.5f) * STEP
+    }
+
+    private fun bin(db: Float): Int = ((db - LOW) / STEP).toInt().coerceIn(0, BINS - 1)
+
+    private companion object {
+        const val LOW = -100f
+        const val STEP = 0.1f
+        const val BINS = 1300
+        const val PRIOR_WEIGHT = 50 // a remembered leak counts as half a second of measurements
     }
 }

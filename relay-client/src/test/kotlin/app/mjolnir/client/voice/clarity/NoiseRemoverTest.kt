@@ -15,6 +15,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NoiseRemoverTest {
@@ -152,26 +153,68 @@ class NoiseRemoverTest {
         assertTrue(probs.subList(110, probs.size).all { it != null })
     }
 
-    @Test fun fallingBehindPausesNoiseRemovalForTheCall() {
-        // Every clock read advances 25 ms; the remover reads it twice per frame, so each frame "takes" 25 ms.
-        var now = 0L
-        val nr = NoiseRemover(clock = { now += 25_000_000L; now })
-        val input = loop(clip("speech_fan"), 2)
+    /**
+     * A remover whose clock charges [halfMs] for each half the model actually processes (and [extraMs] once at the
+     * frame index [spikeFrame]), so skipped and paused frames are free, as on a real device.
+     */
+    private class SlowDevice(halfMs: Double, extraMs: Double = 0.0, spikeFrame: Int = -1) {
+        var frameIndex = 0
+        private var now = 0L
+        private var seen = 0
+        private var reads = 0
+        val nr: NoiseRemover = NoiseRemover(clock = {
+            val halves = nr.modelHalves
+            now += ((halves - seen) * halfMs * 1e6).toLong()
+            seen = halves
+            // The second read of a frame is its end: add the spike there.
+            if (reads++ % 2 == 1 && frameIndex == spikeFrame) now += (extraMs * 1e6).toLong()
+            now
+        })
+    }
+
+    private fun assertPausesOnASlowDevice(frameMs: Double) {
+        val device = SlowDevice(halfMs = frameMs / 2)
+        val nr = device.nr
+        val input = loop(clip("speech_fan"), 3)
         val frame = ShortArray(FRAME)
-        val probs = ArrayList<Float?>()
-        for (k in 0 until 100) {
+        var pausedAt = -1
+        for (k in 0 until 150) {
+            device.frameIndex = k
             System.arraycopy(input, k * FRAME, frame, 0, FRAME)
-            probs += nr.process(frame, FRAME, fixed(60))
-            if (k == 25) assertFalse(nr.paused, "not paused after half a second")
-            if (k >= 70) {
-                assertTrue(nr.paused, "paused after more than 1 s behind")
-                assertContentEquals(input.copyOfRange(k * FRAME, (k + 1) * FRAME), frame, "frame $k passes through")
+            val prob = nr.process(frame, FRAME, fixed(60))
+            if (nr.paused && pausedAt < 0) pausedAt = k
+            if (pausedAt >= 0 && k > pausedAt) {
+                assertTrue(nr.paused, "$frameMs ms: stays paused")
+                assertNull(prob, "$frameMs ms: no probability while paused")
+                // The first paused frame crossfades out of the model; after that the audio is untouched.
+                if (k > pausedAt + 1) {
+                    assertContentEquals(input.copyOfRange(k * FRAME, (k + 1) * FRAME), frame, "frame $k passes through")
+                }
             }
         }
-        assertNotNull(probs[0], "the first frame ran the model")
-        assertTrue(probs.subList(1, probs.size).all { it == null }, "skipped, then paused: no probability")
+        println("NoiseRemoverTest $frameMs ms per frame: paused at frame $pausedAt")
+        assertTrue(pausedAt in 45..100, "$frameMs ms per frame: paused at frame $pausedAt, not within 1–2 s")
         nr.onCallStart()
         assertFalse(nr.paused, "a new call clears the pause")
+    }
+
+    @Test fun aDeviceTooSlowForTheModelPauses() {
+        assertPausesOnASlowDevice(30.0)
+        assertPausesOnASlowDevice(100.0)
+    }
+
+    @Test fun aSingleSlowFrameSkipsOneFrameAndDoesNotPause() {
+        val device = SlowDevice(halfMs = 0.5, extraMs = 25.0, spikeFrame = 40)
+        val input = loop(clip("speech_fan"), 3)
+        val frame = ShortArray(FRAME)
+        val probs = ArrayList<Float?>()
+        for (k in 0 until 150) {
+            device.frameIndex = k
+            System.arraycopy(input, k * FRAME, frame, 0, FRAME)
+            probs += device.nr.process(frame, FRAME, fixed(60))
+            assertFalse(device.nr.paused, "frame $k: a single slow frame doesn't pause")
+        }
+        assertEquals(listOf(41), probs.indices.filter { probs[it] == null }, "only the frame after the slow one is skipped")
     }
 
     private companion object {

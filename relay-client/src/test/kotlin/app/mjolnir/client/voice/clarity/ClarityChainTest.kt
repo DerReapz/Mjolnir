@@ -121,6 +121,27 @@ class ClarityChainTest {
         assertEquals(-100f, chain.outputLevelDb)
     }
 
+    @Test fun autoEchoLearnsThroughTheChainWithTheRealVoiceProbability() {
+        // Far-end speech (a speech clip) played with a -15 dB leak, 80 ms later at the mic; noise and echo on Auto.
+        val farClip = loop(clip("speech_keyboard"), 4)
+        val farF = FloatArray(farClip.size) { farClip[it].toFloat() }
+        val micF = toShorts(FloatArray(farF.size) { i -> if (i >= 80 * 48) 0.178f * farF[i - 80 * 48] else 0f })
+        val chain = newChain()
+        val s = VoiceClaritySettings()
+        val frame = ShortArray(FRAME)
+        var reachedAt = -1
+        for (k in 0 until farF.size / FRAME) {
+            chain.far.push(rmsDbfs(farF, k * FRAME, (k + 1) * FRAME).toFloat(), k * 20L)
+            System.arraycopy(micF, k * FRAME, frame, 0, FRAME)
+            chain.process(frame, FRAME, k * 20L, s)
+            if (reachedAt < 0 && chain.echo.effectiveAmountDb >= 25) reachedAt = k
+        }
+        println("ClarityChainTest Auto echo through the chain: ${chain.echo.effectiveAmountDb} dB (reached 25 dB at ${reachedAt * 20} ms)")
+        // Auto amount = clamp(leak + 45, 0, 30) = 30 dB for a -15 dB leak; it must get well off the 12 dB start.
+        assertTrue(reachedAt in 0 until 400, "Auto reached ${chain.echo.effectiveAmountDb} dB, not 25 dB within 8 s")
+        assertTrue(chain.echo.effectiveAmountDb >= 28, "Auto settled at ${chain.echo.effectiveAmountDb} dB")
+    }
+
     @Test fun processingBudget() {
         val chain = newChain()
         val frame = ShortArray(FRAME)

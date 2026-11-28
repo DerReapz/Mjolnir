@@ -28,10 +28,13 @@ import kotlin.math.roundToInt
  * Strength changes ramp: at most 1 dB of floor per 10 ms half for the slider, 1 dB per 100 ms for Auto. Setting the
  * strength to 0 ramps the floor up to 0 dB (an exact delayed copy) before the model stops.
  *
- * **Falling behind.** Each [process] call is timed with [clock] (nanoseconds, read exactly twice per call). If the
- * average over the last second is above 12 ms per frame, or one frame took over 20 ms, the next frame skips the model:
- * it passes the input through still delayed by 10 ms, so the output timing stays put. After more than 1 s of audio
- * behind, noise removal [paused] for the rest of the call, until [onCallStart].
+ * **Falling behind.** Each [process] call is timed with [clock] (nanoseconds, read exactly twice per call), and only
+ * frames that ran the model count: skipped frames are nearly free and would hide a device that can't keep up. If the
+ * average of the last 50 model frames is above 12 ms, or the last one took over 20 ms, the device is behind and the
+ * next frame skips the model: it passes the input through still delayed by 10 ms, so the output timing stays put.
+ * The frame after that tries the model again, and only a model frame within budget ends "behind". After more than
+ * 1 s of audio behind (skipped frames included), noise removal is [paused] for the rest of the call, until
+ * [onCallStart]. So a single slow frame costs one skipped frame, and a device too slow for the model pauses.
  */
 class NoiseRemover(
     private val model: RnNoise = RnNoise(),
@@ -50,6 +53,10 @@ class NoiseRemover(
     /** [effectiveStrength] unrounded. */
     internal val strength: Float get() = level.let { if (it.isNaN()) 0f else it }
 
+    /** How many halves the model has processed, for tests that charge time per model run. */
+    internal var modelHalves = 0
+        private set
+
     /** True once this call fell behind for more than 1 s; noise removal stays off until [onCallStart]. */
     @Volatile var paused = false
         private set
@@ -59,7 +66,8 @@ class NoiseRemover(
     private var timedFrames = 0
     private var timingIndex = 0
     private var timingSum = 0L
-    private var behind = false
+    private var behind = false // updated by frames that ran the model
+    private var skipNext = false
     private var behindMs = 0.0
 
     // Auto: the noise power over non-speech halves (short scale squared), NaN until the first one.
@@ -94,7 +102,7 @@ class NoiseRemover(
         val wantModel = !paused && (target > 0f || level > 0f)
         val next = when {
             !wantModel -> Mode.DRY
-            behind && mode != Mode.NONE -> if (mode == Mode.DRY) Mode.DRY else Mode.DELAYED
+            skipNext && mode != Mode.NONE -> if (mode == Mode.DRY) Mode.DRY else Mode.DELAYED
             else -> Mode.WET
         }
 
@@ -126,7 +134,7 @@ class NoiseRemover(
         }
         mode = next
         remember(count)
-        record(clock() - start, count)
+        record(clock() - start, count, ranModel = next == Mode.WET)
         return prob
     }
 
@@ -137,7 +145,7 @@ class NoiseRemover(
         level = Float.NaN
         paused = false
         frameNanos.fill(0); timedFrames = 0; timingIndex = 0; timingSum = 0
-        behind = false; behindMs = 0.0
+        behind = false; skipNext = false; behindMs = 0.0
         noisePower = Double.NaN
         history.fill(0f)
         pendingLen = 0; prevPad = 0
@@ -156,6 +164,7 @@ class NoiseRemover(
     private fun prime() {
         System.arraycopy(history, 0, inHalf, 0, HALF)
         model.processHalf(inHalf, outHalf, floorFor(level))
+        modelHalves++
         pendingLen = 0
         prevPad = 0
     }
@@ -172,6 +181,7 @@ class NoiseRemover(
             val step = if (s.noiseAuto) AUTO_STEP else FIXED_STEP
             level += (target - level).coerceIn(-step, step)
             val v = model.processHalf(inHalf, outHalf, floorFor(level))
+            modelHalves++
             // This output is the previous half fed in; drop the part that was padding.
             val keep = HALF - prevPad
             System.arraycopy(outHalf, 0, pending, pendingLen, keep)
@@ -241,12 +251,18 @@ class NoiseRemover(
         }
     }
 
-    private fun record(nanos: Long, count: Int) {
-        timingSum += nanos - frameNanos[timingIndex]
-        frameNanos[timingIndex] = nanos
-        timingIndex = (timingIndex + 1) % TIMING_FRAMES
-        if (timedFrames < TIMING_FRAMES) timedFrames++
-        behind = timingSum / timedFrames > BEHIND_AVERAGE_NANOS || nanos > BEHIND_FRAME_NANOS
+    private fun record(nanos: Long, count: Int, ranModel: Boolean) {
+        skipNext = false
+        if (ranModel) {
+            timingSum += nanos - frameNanos[timingIndex]
+            frameNanos[timingIndex] = nanos
+            timingIndex = (timingIndex + 1) % TIMING_FRAMES
+            if (timedFrames < TIMING_FRAMES) timedFrames++
+            behind = timingSum / timedFrames > BEHIND_AVERAGE_NANOS || nanos > BEHIND_FRAME_NANOS
+            skipNext = behind
+        } else if (mode == Mode.DRY) {
+            behind = false // the model is off (strength 0), so there is nothing to fall behind on
+        }
         if (!behind) {
             behindMs = 0.0
         } else {

@@ -50,15 +50,15 @@ class EchoReducerTest {
             fromFrame: Int = 0,
             toFrame: Int = frames,
             onFrame: (Int) -> Unit = {},
+            // The model's voice probability for the previous frame: high while the near end talks.
+            probOf: (Int) -> Float? = { k -> if (k > 0 && nearActive(k - 1)) 0.9f else 0.05f },
         ) {
             val frame = ShortArray(FRAME)
             for (k in fromFrame until toFrame) {
                 val farLevel = if (farSilent) -100f else rmsDbfs(far, k * FRAME, (k + 1) * FRAME).toFloat()
                 reducer.far.push(farLevel, k * 20L)
                 System.arraycopy(mic, k * FRAME, frame, 0, FRAME)
-                // The model's voice probability for the previous frame: high while the near end talks.
-                val prob = if (k > 0 && nearActive(k - 1)) 0.9f else 0.05f
-                reducer.process(frame, FRAME, k * 20L, settings, prob)
+                reducer.process(frame, FRAME, k * 20L, settings, probOf(k))
                 System.arraycopy(frame, 0, out, k * FRAME, FRAME)
                 onFrame(k)
             }
@@ -158,6 +158,46 @@ class EchoReducerTest {
         assertEquals(0, r.effectiveAmountDb)
         val from = 300 * FRAME // after 6 s
         assertContentEquals(call.mic.copyOfRange(from, call.mic.size), call.out.copyOfRange(from, call.out.size))
+    }
+
+    @Test fun withNoiseRemovalOffNearTalkIsNotLearnedAsEcho() {
+        val seconds = 12.0
+        val far = speech(seconds, seed = 13)
+        // The near end talks from 5 s on, about 10 dB above the -35 dBFS echo; no voice probability at all.
+        val near = speech(seconds, seed = 14, levelDb = -25.0).also { it.fill(0f, 0, 5 * 48_000) }
+        val call = Call(far, leakDb = -15.0, near = near)
+        val r = reducer()
+        call.run(r, auto, probOf = { null })
+        val cut = nearCutDb(call, near, fromSample = 5 * 48_000)
+        println("EchoReducerTest no VAD, near talk: leak ${"%.1f".format(r.leakDb)} dB, amount ${r.effectiveAmountDb} dB, near end cut ${"%.2f".format(cut)} dB")
+        assertTrue(abs(r.leakDb + 15) <= 1.5, "learned leak ${r.leakDb} dB, true -15 dB")
+        assertTrue(cut <= r.effectiveAmountDb / 3.0, "near end cut $cut dB, more than a third of ${r.effectiveAmountDb} dB")
+    }
+
+    @Test fun headphonesInANoisyRoomGetNoAttenuation() {
+        // Room noise at -50 dBFS on the mic (noise_only is about -27.5 dBFS), and no audible echo (leak -60 dB).
+        val room = loop(clip("noise_only"), 3).let { n -> ShortArray(n.size) { (n[it] * 0.075).toInt().toShort() } }
+        val call = Call(speech(9.0, seed = 15), leakDb = -60.0, extra = room)
+        val r = reducer()
+        call.run(r, auto)
+        println("EchoReducerTest headphones, room at ${"%.1f".format(rmsDbfs(room))} dBFS: leak ${"%.1f".format(r.leakDb)} dB, amount ${r.effectiveAmountDb} dB")
+        assertEquals(0, r.effectiveAmountDb)
+        val from = 300 * FRAME
+        assertContentEquals(call.mic.copyOfRange(from, call.mic.size), call.out.copyOfRange(from, call.out.size))
+    }
+
+    /** The cut the near-end voice gets from [fromSample]: each 10 ms block's gain, weighted by the near end's energy. */
+    private fun nearCutDb(call: Call, near: FloatArray, fromSample: Int): Double {
+        var nearE = 0.0; var keptE = 0.0
+        for (b in fromSample / 480 until call.frames * 2) {
+            val from = b * 480; val to = from + 480
+            val ne = energy(near, from, to)
+            val inE = energy(call.mic, from, to)
+            if (ne <= 0 || inE <= 0) continue
+            nearE += ne
+            keptE += ne * energy(call.out, from, to) / inE
+        }
+        return ratioDb(nearE, keptE)
     }
 
     @Test fun aSilentFarEndWithALoudFanIsNotAttenuated() {
