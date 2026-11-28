@@ -68,13 +68,11 @@ import app.mjolnir.android.ui.Screen
 import app.mjolnir.android.ui.SettingsScreen
 import app.mjolnir.android.ui.SettingsViewModel
 import app.mjolnir.android.ui.VoiceSettingsViewModel
-import app.mjolnir.client.voice.clarity.MicCheck
 import kotlinx.coroutines.flow.map
 import app.mjolnir.android.ui.SpacesViewModel
 import app.mjolnir.android.ui.ThrowScreen
 import app.mjolnir.android.ui.ThrowViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -146,7 +144,7 @@ class MainActivity : ComponentActivity() {
                     val appContext = applicationContext
                     VoiceSettingsViewModel(
                         c.voiceSettings, c.voice.clarityStatus, c.voice.active.map { it != null }, c.voiceAudio,
-                        MicCheck(c.voiceAudio, { c.voiceSettings.settings.value }, kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.IO)),
+                        c.micCheck,
                         hasMicPermission = { appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
                     )
                 }
@@ -271,6 +269,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         container.appForeground.value = false
         container.voiceSettings.flush() // a change made a moment ago is saved before the app can be killed
+        container.micCheck.stop() // a running check would hold the call audio mode for up to 10 s in the background
         super.onStop()
     }
 

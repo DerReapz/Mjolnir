@@ -60,6 +60,7 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.CoroutineScope
+import app.mjolnir.client.voice.clarity.MicCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -217,6 +218,12 @@ class AppContainer(context: Context) {
         selfId = { try { config.read().deviceId } catch (e: IOException) { null } }, audioDispatcher = newVoiceAudioDispatcher(),
         echoMemory = voiceSettings.echoMemory,
     ).also { voiceSettings.start() }
+
+    /**
+     * The voice settings' microphone check. Here rather than in its view model so the activity can stop it when the app
+     * leaves the screen: a check holds `MODE_IN_COMMUNICATION` for up to 10 s.
+     */
+    val micCheck = MicCheck(voiceAudio, { voiceSettings.settings.value }, CoroutineScope(SupervisorJob() + Dispatchers.IO))
 
     /** Why the VoiceService ended a session (Android would not let it run in the foreground); shown by the voice UI. */
     val voiceServiceNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)

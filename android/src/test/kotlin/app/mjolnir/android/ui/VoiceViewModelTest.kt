@@ -194,7 +194,8 @@ class VoiceViewModelTest {
         vm.join(lounge)
         assertEquals(listOf(lounge), started.toList())
         assertNull(controller.active.value, "never voice without the foreground service")
-        assertEquals(Messages.VOICE_AUDIO_ERROR, vm.ui.value.notice)
+        // The UI state is combined with flows set from other threads (the device id is read on io): eventually, not at once.
+        eventually("the notice shows") { vm.ui.value.notice == Messages.VOICE_AUDIO_ERROR }
     }
 
     @Test fun theServiceReportsWhyVoiceEnded() = test {
