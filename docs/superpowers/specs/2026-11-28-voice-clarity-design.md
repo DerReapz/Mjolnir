@@ -121,3 +121,41 @@ The owner wants something like NVIDIA RTX Voice: machine-learning noise removal,
   - typing and a fan behind a speaker: removed;
   - the slider audibly changes the result;
   - NVIDIA Broadcast is selectable.
+
+## Builder decisions (answers to the pre-plan review; Claude's calls, not the owner's)
+1. **The model:**
+   - Use classic **RNNoise 0.1**: about 85k parameters, GRU layers, the weights in `rnn_data.c` from xiph/rnnoise, pinned to one commit.
+   - Convert the weights once into a compact binary resource of about 90–200 KB. The app-size objection to option 3 was about tens of MB, so this is fine.
+   - Reference outputs come from building that same C commit with gcc (available here and on CI runners) in a small script under `tools/rnnoise-ref/`. The expected outputs are committed as test resources, so tests never need C.
+   - **Test clips:** short (2–4 s) 48 kHz mono clips: speech with fan, speech with keyboard, silence with noise. Generated or freely licensed, with their source noted.
+2. **Delay:**
+   - The ≤10 ms budget is the extra latency a listener hears. RNNoise's own 10 ms look-behind counts, and it is the whole budget.
+   - So: no extra lookahead anywhere. The two 10 ms halves of each 20 ms frame are processed in place with RNNoise's own overlap (output lags by one half-frame, which is that 10 ms). Echo reduction only smooths gain and adds no delay.
+   - "2 ms per frame" is a processing-time budget, separate from this.
+3. **Echo reduction, Auto:**
+   - **Starting amount:** 12 dB, before anything is measured.
+   - **Learning:** the speaker-to-mic leak is measured only during far-end-only moments (others' playout above −40 dBFS and mic voice probability below 0.3). It is averaged over the call.
+   - **Remembered** per output device, keyed by the speaker name ("Windows default" counts as one).
+   - **Headphones:** if the measured leak is below −45 dB, Auto applies 0 dB.
+   - Auto amount = clamp(leak + 20 dB, 0, 30).
+   - **Double talk:** mic energy more than 6 dB above the predicted echo level.
+4. **Wiring:**
+   - `VoiceSession` gets a shared `FarEndReference`. The playout loop writes each mixed frame's level and timestamp; capture reads it.
+   - The delay search (0–200 ms, in 10 ms steps, adapting slowly) absorbs device latency, including a microphone on a different device from the speakers.
+   - On the phone it is only used when Android reports no `AcousticEchoCanceler`.
+5. **Open-mic talking decision:**
+   - When the model runs, a frame counts as voiced only if the level detector says yes AND the model's voice probability, smoothed over 60 ms, is ≥ 0.5.
+   - The existing hold and release times stay as they are.
+   - When the model isn't running (strength 0, or paused), the level detector alone decides, exactly as today.
+6. **Performance fallback:**
+   - "Behind" means the average processing time over the last 1 s is above 12 ms per 20 ms frame, or a frame took more than 20 ms.
+   - The CI benchmark asserts an average of ≤ 2 ms per frame on the CI JVM, which is a sanity check, not a phone guarantee. Phone performance is checked in the manual pass.
+7. **Settings:**
+   - **Shared model:** a `VoiceClaritySettings` data class in relay-client (noise Auto/strength, echo Auto/amount, mic/speaker names, which the phone ignores).
+   - **Storage:** each app keeps it in its existing config store (PC `DesktopConfig`, phone its config store).
+   - **Live changes:** `VoiceController` passes changes to the live session.
+   - **Pausing:** the performance pause lasts for that call only. The stored setting doesn't change, and the slider area reads `Paused for this call`.
+8. **Licences:**
+   - The PC has a licences screen (`desktop/.../Licences.kt`): add RNNoise and its BSD-3-Clause text there.
+   - The phone has none, so add a short **Open-source licences** list under You → About, covering Concentus and RNNoise. The same text appears on both apps.
+9. **Device change mid-call:** `VoiceSession` gains `switchDevices(input, output)`. It stops and swaps the audio devices while the room link, roster and jitter buffers stay, so the user doesn't rejoin the room.
