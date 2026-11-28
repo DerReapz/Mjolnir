@@ -67,8 +67,12 @@ class VoiceController(
     /** Each space's voice rooms by space id, in the relay's order. */
     val rooms: StateFlow<Map<String, List<VoiceRoom>>> = _rooms.asStateFlow()
 
-    private val _supported = MutableStateFlow(true)
-    /** False on a relay without voice rooms: the apps show nothing for voice then. */
+    private val _supported = MutableStateFlow(false)
+    /**
+     * True once a room list came back from the relay; false before that (it may be an old relay) and on a relay without
+     * voice rooms: the apps show nothing for voice then.
+     */
+
     val supported: StateFlow<Boolean> = _supported.asStateFlow()
 
     private val _active = MutableStateFlow<ActiveVoice?>(null)
@@ -88,9 +92,12 @@ class VoiceController(
     suspend fun refresh(spaces: List<Space>) {
         lastSpaces = spaces
         val result = LinkedHashMap<String, List<VoiceRoom>>()
+        // A list, or a voice relay's own not-found, proves the relay has voice rooms.
+        var answered = false
         for (space in spaces) {
             try {
                 result[space.id] = api.voiceRooms(space.id)
+                answered = true
             } catch (e: RelayException) {
                 when (e.kind) {
                     RelayErrorKind.RELAY_OUTDATED -> {
@@ -98,12 +105,12 @@ class VoiceController(
                         _rooms.value = emptyMap()
                         return
                     }
-                    RelayErrorKind.NOT_FOUND -> {} // no longer a member
+                    RelayErrorKind.NOT_FOUND -> answered = true // no longer a member
                     else -> _rooms.value[space.id]?.let { result[space.id] = it }
                 }
             }
         }
-        _supported.value = true
+        if (answered) _supported.value = true
         _rooms.value = result
     }
 

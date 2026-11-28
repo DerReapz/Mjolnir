@@ -165,6 +165,33 @@ class VoiceControllerTest {
         assertTrue(c.rooms.value.isEmpty())
     }
 
+    /** Until the first room list arrives the relay may be an old one: nothing for voice shows meanwhile. */
+    @Test fun voiceIsHiddenUntilTheRoomsLoad() = test { fake, c, _ ->
+        fake.addVoiceRoom("s1", "Lounge")
+        assertFalse(c.supported.value, "unknown before the first load")
+        fake.voiceRoomsOutdated = true
+        c.refresh(fake.spaces())
+        assertFalse(c.supported.value)
+        fake.voiceRoomsOutdated = false
+        c.refresh(fake.spaces())
+        assertTrue(c.supported.value)
+    }
+
+    @Test fun voiceIsHiddenWhileNoListLoaded() = test { fake, c, _ ->
+        fake.addVoiceRoom("s1", "Lounge")
+        val spaces = fake.spaces()
+        fake.failAllWith = app.mjolnir.client.RelayException(app.mjolnir.client.RelayErrorKind.NETWORK, "down")
+        c.refresh(spaces)
+        assertFalse(c.supported.value, "no answer yet: still unknown")
+        fake.failAllWith = null
+        c.refresh(spaces)
+        assertTrue(c.supported.value)
+        // Once known, a failed refresh keeps it.
+        fake.failAllWith = app.mjolnir.client.RelayException(app.mjolnir.client.RelayErrorKind.NETWORK, "down")
+        c.refresh(spaces)
+        assertTrue(c.supported.value)
+    }
+
     @Test fun phoneDefaultsToOpenMic() = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
         try {

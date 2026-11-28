@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -189,12 +190,12 @@ class VoiceSessionTest {
     @Test fun hangingAttemptNeverOverrunsTheLimit() = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
         val opened = Collections.synchronizedList(mutableListOf<VoiceLink>())
-        var closed = 0
+        val closed = AtomicInteger()
         val hanging = VoiceLinkFactory { _, _ ->
             object : VoiceLink {
                 val reason = CompletableDeferred<String?>()
                 override fun send(seq: Int, opus: ByteArray) {}
-                override fun close() { closed++; reason.complete(null) }
+                override fun close() { closed.incrementAndGet(); reason.complete(null) }
                 override val closeReason: Deferred<String?> = reason
             }.also { opened += it }
         }
@@ -205,8 +206,47 @@ class VoiceSessionTest {
             withTimeout(10_000) { session.state.first { it == VoiceState.Ended("connection_lost") } }
             val tookMs = (System.nanoTime() - start) / 1_000_000
             assertTrue(tookMs < 6_000, "ended after $tookMs ms")
-            assertEquals(1, opened.size); assertEquals(1, closed, "the hanging link was closed")
+            assertEquals(1, opened.size)
+            // Ended is published before the link is closed: wait for the close rather than read it at once.
+            eventually("the hanging link was closed") { closed.get() == 1 }
+            assertEquals(1, closed.get())
         } finally { scope.cancel() }
+    }
+
+    /** A link factory that throws (no relay configured, say) ends the session instead of leaving the audio running. */
+    @Test fun linkThatCannotBeOpenedEndsAsConnectionLost() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val throwing = VoiceLinkFactory { _, _ -> throw IllegalStateException("no relay") }
+        val mic = FakeMic(); val speaker = FakeSpeaker()
+        try {
+            val session = VoiceSession(throwing, mic, speaker, scope)
+            withTimeout(10_000) { session.state.first { it == VoiceState.Ended("connection_lost") } }
+            eventually("audio stops") { mic.stopped && speaker.stopped }
+        } finally { scope.cancel() }
+    }
+
+    /** Left before the audio loops were ever dispatched: they still run their cleanup, so the speaker is stopped. */
+    @Test fun leaveBeforeTheAudioLoopsRunStillStopsTheDevices() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        pool.execute { gate.await() } // the audio thread is busy until released
+        val never = VoiceLinkFactory { _, _ ->
+            object : VoiceLink {
+                val reason = CompletableDeferred<String?>()
+                override fun send(seq: Int, opus: ByteArray) {}
+                override fun close() { reason.complete(null) }
+                override val closeReason: Deferred<String?> = reason
+            }
+        }
+        val mic = FakeMic(); val speaker = FakeSpeaker()
+        try {
+            val session = VoiceSession(never, mic, speaker, scope, audioDispatcher = pool.asCoroutineDispatcher())
+            session.leave()
+            gate.countDown()
+            eventually("mic and speaker stopped") { mic.stopped && speaker.stopped }
+            assertTrue(!speaker.started && !mic.started, "never started after the leave")
+        } finally { scope.cancel(); pool.shutdownNow() }
     }
 
     @Test fun linkThatNeverComesBackEndsAsConnectionLost() = voiceTest { scope ->

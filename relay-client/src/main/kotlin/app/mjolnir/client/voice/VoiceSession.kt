@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.selects.select
@@ -123,10 +124,14 @@ class VoiceSession(
         synchronized(jobs) {
             // Undispatched, so the first link is open (and closeable by leave) when the constructor returns.
             jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { connect() }
-            jobs += scope.launch(audioDispatcher) { capture() }
-            jobs += scope.launch(audioDispatcher) { playout() }
+            jobs += launchAudio { capture() }
+            jobs += launchAudio { playout() }
         }
     }
+
+    /** Atomic: a loop cancelled before it ever ran still runs (and returns at once), so its device is always stopped. */
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun launchAudio(loop: suspend () -> Unit): Job = scope.launch(audioDispatcher, start = CoroutineStart.ATOMIC) { loop() }
 
     /** Leaves the room for good: the relay drops this device at once. */
     fun leave() = finish(null)
@@ -151,15 +156,22 @@ class VoiceSession(
         var everLive = false
         while (!ended.get()) {
             val live = CompletableDeferred<Unit>()
-            val link = links.open(
-                onRoster = { ids ->
-                    roster = ids
-                    synchronized(lock) { speakers.keys.retainAll(ids.toSet()) }
-                    live.complete(Unit)
-                    setState(VoiceState.Live)
-                },
-                onFrame = ::onFrame,
-            )
+            val link = try {
+                links.open(
+                    onRoster = { ids ->
+                        roster = ids
+                        synchronized(lock) { speakers.keys.retainAll(ids.toSet()) }
+                        live.complete(Unit)
+                        setState(VoiceState.Live)
+                    },
+                    onFrame = ::onFrame,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No link at all (no relay configured, say): end, so the mic and playout stop with it.
+                return finish(CONNECTION_LOST)
+            }
             current = link
             try {
                 if (ended.get()) return
