@@ -151,4 +151,19 @@ class MessagesTest {
         assertEquals("Lounge is full (12/12)", Messages.voiceEnded("room_full", "Lounge", n = 0, max = 12))
         assertEquals("Lounge is full (8/8)", Messages.voiceFull("Lounge", 8, 0))
     }
+
+    @Test fun voiceClarityCopyIsExact() {
+        assertEquals("Voice", Messages.VOICE)
+        assertEquals("Noise removal", Messages.NOISE_REMOVAL); assertEquals("Echo reduction", Messages.ECHO_REDUCTION)
+        assertEquals("Auto", Messages.AUTO); assertEquals("Strength", Messages.STRENGTH)
+        assertEquals("Microphone", Messages.MICROPHONE); assertEquals("Speaker", Messages.SPEAKER)
+        assertEquals("Windows default", Messages.WINDOWS_DEFAULT); assertEquals("Test microphone", Messages.TEST_MICROPHONE)
+        assertEquals("Your microphone", Messages.YOUR_MICROPHONE); assertEquals("What others hear", Messages.WHAT_OTHERS_HEAR)
+        assertEquals("Voice settings", Messages.VOICE_SETTINGS); assertEquals("Paused for this call", Messages.PAUSED_FOR_THIS_CALL)
+        assertEquals("Using NVIDIA Broadcast or Krisp? Pick it here, and you can turn Mjolnir's noise removal off.", Messages.USING_NVIDIA_BROADCAST)
+        assertEquals("Noise removal paused to keep your audio smooth.", Messages.NOISE_REMOVAL_PAUSED)
+        assertEquals("Auto · 60%", Messages.autoPercent(60))
+        assertEquals("Auto · 12 dB", Messages.autoDb(12))
+        assertEquals("Headset (USB) isn't available — using the Windows default.", Messages.deviceUnavailable("Headset (USB)"))
+    }
 }

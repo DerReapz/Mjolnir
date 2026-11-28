@@ -16,10 +16,13 @@ class SpeakingDetector(
     private var belowMs = 0
     private var speaking = false
 
-    /** Feeds the next frame; returns whether this frame counts as speech. */
-    fun update(pcm: ShortArray): Boolean {
+    /**
+     * Feeds the next frame; returns whether this frame counts as speech. [voice] false (the noise model hears no voice
+     * in it) counts the frame as below the threshold whatever its level, so the hold and release apply to both tests.
+     */
+    fun update(pcm: ShortArray, voice: Boolean = true): Boolean {
         val frameMs = pcm.size * 1000 / OpusCodec.SAMPLE_RATE
-        if (levelDb(pcm) > thresholdDb) {
+        if (voice && levelDb(pcm) > thresholdDb) {
             aboveMs += frameMs; belowMs = 0
             if (aboveMs >= holdMs) speaking = true
         } else {

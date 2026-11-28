@@ -41,3 +41,27 @@ class FakeSpeaker : AudioOutput {
         return last.map { Signals.rms(it) }.average()
     }
 }
+
+/**
+ * A microphone that plays [clip] in a loop, paced at one 20 ms frame per read. [reads] counts the frames read, so a
+ * test can measure in frames of audio (deterministic under CI load) rather than in wall time.
+ */
+class ClipMic(private val clip: ShortArray) : AudioInput {
+    @Volatile var started = false
+    @Volatile var stopped = false
+    @Volatile var reads = 0
+        private set
+    private var pos = 0
+
+    override fun start() { started = true }
+
+    override fun read(into: ShortArray): Int {
+        if (stopped) return -1
+        Thread.sleep(20)
+        for (i in into.indices) { into[i] = clip[pos]; pos = (pos + 1) % clip.size }
+        reads++
+        return into.size
+    }
+
+    override fun stop() { stopped = true }
+}

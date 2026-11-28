@@ -8,6 +8,13 @@ import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.server.RelayDeps
 import app.mjolnir.server.RelayLimits
 import app.mjolnir.server.Store
+import app.mjolnir.client.voice.clarity.ClarityChain
+import app.mjolnir.client.voice.clarity.ClarityTestAudio
+import app.mjolnir.client.voice.clarity.EchoReducer
+import app.mjolnir.client.voice.clarity.FarEndReference
+import app.mjolnir.client.voice.clarity.InMemoryEchoMemory
+import app.mjolnir.client.voice.clarity.NoiseRemover
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -22,6 +29,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -31,7 +39,13 @@ class VoiceSessionTest {
     private val loudRms = 2_000.0 // the test tone is about 5 600 RMS
     private val quietRms = 100.0
 
-    private class Party(val device: TestDevice, val mic: FakeMic, val speaker: FakeSpeaker, val session: VoiceSession, val sent: AtomicInteger)
+    private class Party(
+        val device: TestDevice, val mic: FakeMic, val speaker: FakeSpeaker, val session: VoiceSession, val sent: AtomicInteger,
+        /** Links opened: one per relay join. */
+        val opens: AtomicInteger,
+        /** For each frame sent, how many frames the [ClipMic] (when given) had read by then. */
+        val sentAtRead: MutableList<Int>,
+    )
 
     private suspend fun ClientTestScope.room(): Triple<TestDevice, TestDevice, String> {
         val a = newDevice("A", DeviceKind.PC); val b = newDevice("B", DeviceKind.PHONE)
@@ -44,19 +58,35 @@ class VoiceSessionTest {
     private fun party(
         d: TestDevice, roomId: String, scope: CoroutineScope, openMic: Boolean, loud: Boolean = false,
         reconnectLimitMs: Long = 30_000, links: VoiceLinkFactory? = null,
+        input: ClipMic? = null, clarity: ClarityChain? = null, settings: () -> VoiceClaritySettings = { VoiceClaritySettings() },
     ): Party {
-        val mic = FakeMic(loud); val speaker = FakeSpeaker(); val sent = AtomicInteger()
+        val mic = FakeMic(loud); val speaker = FakeSpeaker(); val sent = AtomicInteger(); val opens = AtomicInteger()
+        val sentAtRead = Collections.synchronizedList(mutableListOf<Int>())
         val real = VoiceLinkFactory { onRoster, onFrame -> d.api.openVoice(roomId, onRoster, onFrame) }
         val counting = VoiceLinkFactory { onRoster, onFrame ->
             val link = (links ?: real).open(onRoster, onFrame)
+            opens.incrementAndGet()
             object : VoiceLink by link {
-                override fun send(seq: Int, opus: ByteArray) { sent.incrementAndGet(); link.send(seq, opus) }
+                override fun send(seq: Int, opus: ByteArray) {
+                    sent.incrementAndGet(); input?.let { sentAtRead += it.reads }; link.send(seq, opus)
+                }
             }
         }
-        val session = VoiceSession(counting, mic, speaker, scope, selfId = d.id, reconnectLimitMs = reconnectLimitMs)
+        val session = VoiceSession(
+            counting, input ?: mic, speaker, scope, selfId = d.id, reconnectLimitMs = reconnectLimitMs,
+            clarity = clarity, claritySettings = settings,
+        )
         session.openMic = openMic
-        return Party(d, mic, speaker, session, sent)
+        return Party(d, mic, speaker, session, sent, opens, sentAtRead)
     }
+
+    private fun chain(): ClarityChain {
+        val far = FarEndReference()
+        return ClarityChain(far, EchoReducer(InMemoryEchoMemory(), far), NoiseRemover(), echoEnabled = true)
+    }
+
+    private val full = VoiceClaritySettings(noiseAuto = false, noiseStrength = 100)
+    private val off = VoiceClaritySettings(noiseAuto = false, noiseStrength = 0)
 
     private suspend fun eventually(what: String, timeoutMs: Long = 15_000, cond: () -> Boolean) {
         withTimeoutOrNull(timeoutMs) { while (!cond()) delay(20) }
@@ -320,5 +350,117 @@ class VoiceSessionTest {
             pa.session.awaitState(VoiceState.Ended("connection_lost"))
             eventually("audio stops") { pa.mic.stopped && pa.speaker.stopped }
         } finally { pa.session.leave() }
+    }
+
+    // ---- Clarity ----
+
+    /** A fan with clicks (about −28 dBFS, well over the level detector's −45) never opens an open mic at 100%. */
+    @Test fun noiseAloneDoesNotOpenTheMic() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val clip = ClipMic(ClarityTestAudio.clip("noise_only"))
+        val pa = party(a, room, scope, openMic = true, input = clip, clarity = chain(), settings = { full })
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            val from = clip.reads
+            // 3 s of noise (the whole clip), watching A's own speaking ring meanwhile.
+            while (clip.reads < from + 150) {
+                assertTrue(a.id !in pa.session.speaking.value, "A's ring stays off")
+                delay(20)
+            }
+            assertEquals(0, pa.sent.get(), "noise alone is not sent")
+            assertTrue(a.id !in pb.session.speaking.value)
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
+    @Test fun speechOverAFanIsSent() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val pa = party(a, room, scope, openMic = true, input = ClipMic(ClarityTestAudio.clip("speech_fan")), clarity = chain(), settings = { full })
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            eventually("A's speech is sent") { pa.sent.get() > 10 }
+            eventually("B hears it") { pb.speaker.frames.any { Signals.rms(it) > 300 } }
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
+    /**
+     * Measured in frames of audio read: a change is in force within 10 frames (200 ms). The strength itself then ramps
+     * at 1 dB per 10 ms (Task 2's rule), so the audio follows over the ramp.
+     */
+    @Test fun settingsChangeMidCall() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val clip = ClipMic(ClarityTestAudio.clip("noise_only"))
+        val settings = AtomicReference(full)
+        val c = chain()
+        val pa = party(a, room, scope, openMic = true, input = clip, clarity = c, settings = { settings.get() })
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            val from = clip.reads
+            eventually("a second of noise") { clip.reads >= from + 50 }
+            assertEquals(0, pa.sent.get())
+            assertEquals(100, c.noise.effectiveStrength)
+            // A new strength is in force from the next frame or so: it starts ramping.
+            val changed = clip.reads
+            settings.set(full.copy(noiseStrength = 50))
+            eventually("the strength moves") { c.noise.effectiveStrength < 100 }
+            assertTrue(clip.reads - changed <= 10, "in force after ${clip.reads - changed} frames")
+            eventually("down to 50") { c.noise.effectiveStrength == 50 }
+            assertEquals(0, pa.sent.get(), "still no voice in it")
+            // Off: the level detector alone decides, so the fan opens the mic once the floor has ramped up.
+            val turnedOff = clip.reads
+            settings.set(off)
+            eventually("sent once noise removal is off") { pa.sent.get() > 0 }
+            val firstSent = pa.sentAtRead.first()
+            assertTrue(firstSent - turnedOff <= 10 + 25, "opened after ${firstSent - turnedOff} frames")
+            // Back on: the mic closes again (after the detector's existing 300 ms release).
+            val turnedOn = clip.reads
+            settings.set(full)
+            eventually("quiet again") { clip.reads >= turnedOn + 50 }
+            val lastSent = pa.sentAtRead.last()
+            assertTrue(lastSent - turnedOn <= 10 + 15, "closed after ${lastSent - turnedOn} frames")
+            assertEquals(VoiceState.Live, pa.session.state.value)
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
+    @Test fun switchDevicesKeepsTheLink() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val pa = party(a, room, scope, openMic = false, loud = true)
+        val pb = party(b, room, scope, openMic = true)
+        val states = Collections.synchronizedList(mutableListOf<VoiceState>())
+        scope.launch { pa.session.state.collect { states += it } }
+        val mic2 = FakeMic(loud = true); val speaker2 = FakeSpeaker()
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            pa.session.setTalking(true)
+            eventually("A's tone reaches B") { pb.speaker.recentRms() > loudRms }
+            pa.session.switchDevices(mic2, speaker2)
+            eventually("the old devices stop") { pa.mic.stopped && pa.speaker.stopped }
+            eventually("the new ones start") { mic2.started && speaker2.started }
+            pb.speaker.frames.clear()
+            eventually("B keeps hearing A") { pb.speaker.recentRms() > loudRms }
+            pb.mic.loud = true
+            eventually("A hears B on the new speaker") { speaker2.recentRms() > loudRms }
+            assertEquals(1, pa.opens.get(), "no new relay join")
+            assertTrue(VoiceState.Reconnecting !in states, "the link never dropped: $states")
+            assertEquals(VoiceState.Live, pa.session.state.value)
+            assertEquals(setOf(a.id, b.id), deps.voice.participants(room).toSet())
+        } finally { pa.session.leave(); pb.session.leave() }
+        eventually("the new devices stop on leave") { mic2.stopped && speaker2.stopped }
+    }
+
+    @Test fun playoutFeedsTheFarEndReference() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val c = chain()
+        val pa = party(a, room, scope, openMic = true, clarity = c, settings = { full })
+        val pb = party(b, room, scope, openMic = true, loud = true)
+        try {
+            pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
+            eventually("A plays B") { pa.speaker.recentRms() > loudRms }
+            // What played in the last 200 ms, on the session's clock.
+            fun recentFar(): Float { val now = System.nanoTime() / 1_000_000; return (0..200 step 5).maxOf { c.far.levelAt(now - it) } }
+            eventually("the echo chain sees B's audio") { recentFar() > -30f }
+        } finally { pa.session.leave(); pb.session.leave() }
     }
 }

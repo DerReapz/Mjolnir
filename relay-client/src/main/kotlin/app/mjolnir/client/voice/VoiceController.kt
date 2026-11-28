@@ -7,6 +7,13 @@ import app.mjolnir.client.RelayException
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.client.voice.clarity.ClarityChain
+import app.mjolnir.client.voice.clarity.EchoMemory
+import app.mjolnir.client.voice.clarity.EchoReducer
+import app.mjolnir.client.voice.clarity.FarEndReference
+import app.mjolnir.client.voice.clarity.InMemoryEchoMemory
+import app.mjolnir.client.voice.clarity.NoiseRemover
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +27,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The room this device is in and how its session stands. */
 data class ActiveVoice(
@@ -55,6 +65,15 @@ class VoiceController(
     private val audioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** Paces each session's playout; one ticker per session. */
     private val newTicker: () -> VoiceTicker = { RealtimeTicker() },
+    /**
+     * Where each speaker's learned echo leak is kept (the apps' config store). Its `remember` may be slow: the
+     * controller only ever calls it off the audio thread (see [OffThreadEchoMemory]).
+     */
+    echoMemory: EchoMemory = InMemoryEchoMemory(),
+    /** Makes each session's noise remover; tests give it a slow clock. */
+    private val newNoiseRemover: () -> NoiseRemover = { NoiseRemover() },
+    /** Where [echoMemory]'s writes run. */
+    echoMemoryDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     constructor(
         api: RelayApi,
@@ -64,7 +83,10 @@ class VoiceController(
         openMicByDefault: Boolean = false,
         audioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         newTicker: () -> VoiceTicker = { RealtimeTicker() },
-    ) : this({ api }, scope, audio, selfId, openMicByDefault, audioDispatcher, newTicker)
+        echoMemory: EchoMemory = InMemoryEchoMemory(),
+        newNoiseRemover: () -> NoiseRemover = { NoiseRemover() },
+        echoMemoryDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this({ api }, scope, audio, selfId, openMicByDefault, audioDispatcher, newTicker, echoMemory, newNoiseRemover, echoMemoryDispatcher)
 
     private val api: RelayApi get() = apiProvider()
 
@@ -83,12 +105,25 @@ class VoiceController(
     val active: StateFlow<ActiveVoice?> = _active.asStateFlow()
 
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    /** One line when a session ended without the user leaving (connection lost, room full, kicked, ...). */
+    /**
+     * One line when a session ended without the user leaving (connection lost, room full, kicked, ...), and
+     * [Messages.NOISE_REMOVAL_PAUSED] once in a call whose device couldn't keep up with noise removal.
+     */
     val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    private val _clarityStatus = MutableStateFlow<ClarityStatus?>(null)
+    /** What the clarity chain of the call is doing, updated every 100 ms; null when not in voice. */
+    val clarityStatus: StateFlow<ClarityStatus?> = _clarityStatus.asStateFlow()
+
+    @Volatile private var claritySettings = VoiceClaritySettings()
+    /** Read by the capture thread every frame: one volatile read, no allocation. */
+    private val claritySettingsProvider: () -> VoiceClaritySettings = { claritySettings }
+    private val leakMemory = OffThreadEchoMemory(echoMemory, scope, echoMemoryDispatcher)
 
     private val lock = Any()
     private var session: VoiceSession? = null
     private var watcher: Job? = null
+    private var statusJob: Job? = null
     @Volatile private var openMic = openMicByDefault
     @Volatile private var lastSpaces: List<Space> = emptyList()
 
@@ -148,9 +183,14 @@ class VoiceController(
         val current = session
         if (current != null && _active.value?.roomId == room.id && current.state.value !is VoiceState.Ended) return
         stop()
+        val far = FarEndReference()
+        val chain = ClarityChain(far, EchoReducer(leakMemory, far), newNoiseRemover(), echoEnabled = !audio.hasPlatformEchoCanceller())
+        // The session starts the chain for the call (echo.onCallStart(speakerKey), noise.onCallStart()) on its capture
+        // thread before the first frame, since onCallStart isn't thread-safe.
         val s = VoiceSession(
             { onRoster, onFrame -> api.openVoice(room.id, onRoster, onFrame) }, audio.input(), audio.output(), scope, selfId(),
             ticker = newTicker(), audioDispatcher = audioDispatcher,
+            clarity = chain, claritySettings = claritySettingsProvider, speakerKey = audio.deviceKey(),
         )
         s.openMic = openMic
         session = s
@@ -161,7 +201,43 @@ class VoiceController(
                 else synchronized(lock) { if (session === s) _active.update { it?.copy(state = state, speaking = speaking, mutedIds = mutedIds) } }
             }
         }
+        _clarityStatus.value = chain.status()
+        statusJob = scope.launch {
+            var noticed = false
+            while (true) {
+                delay(STATUS_MS)
+                val status = chain.status()
+                synchronized(lock) { if (session === s) _clarityStatus.value = status else return@launch }
+                if (status.noisePaused && !noticed) {
+                    noticed = true
+                    _notices.tryEmit(Messages.NOISE_REMOVAL_PAUSED)
+                }
+            }
+        }
     }
+
+    /** Uses [settings] from now on, in the call too (from its next frame). Stored settings are the app's to keep. */
+    fun setClarity(settings: VoiceClaritySettings) {
+        claritySettings = settings.clamped()
+    }
+
+    /**
+     * Reopens the microphone and speaker from [audio] for the call (a device chosen in settings mid-call): only the
+     * audio devices restart; the room link stays. Nothing happens when not in voice.
+     */
+    fun switchDevices(): Unit = synchronized(lock) {
+        val s = session ?: return
+        if (s.state.value is VoiceState.Ended) return
+        s.switchDevices(audio.input(), audio.output(), audio.deviceKey())
+    }
+
+    private fun ClarityChain.status() = ClarityStatus(
+        noiseStrength = noise.effectiveStrength,
+        noisePaused = noise.paused,
+        echoAmountDb = if (echoEnabled) echo.effectiveAmountDb else null,
+        inputLevelDb = inputLevelDb,
+        outputLevelDb = outputLevelDb,
+    )
 
     fun leave() = synchronized(lock) { stop() }
 
@@ -195,9 +271,12 @@ class VoiceController(
     private fun stop() {
         session?.leave()
         watcher?.cancel()
+        statusJob?.cancel()
         session = null
         watcher = null
+        statusJob = null
         _active.value = null
+        _clarityStatus.value = null
     }
 
     private fun ended(s: VoiceSession, reason: String?) {
@@ -208,6 +287,9 @@ class VoiceController(
             _active.value = null
             watcher?.cancel()
             watcher = null
+            statusJob?.cancel()
+            statusJob = null
+            _clarityStatus.value = null
             left?.let {
                 // The room as last listed: its count and the relay's limit (unknown: Messages falls back to 8, never 0/0).
                 val room = roomById(it.roomId)
@@ -230,5 +312,60 @@ class VoiceController(
 
     private fun remove(roomId: String) {
         _rooms.update { map -> map.mapValues { (_, list) -> list.filter { it.id != roomId } } }
+    }
+
+    private companion object {
+        const val STATUS_MS = 100L
+    }
+}
+
+/** The clarity chain of the call, for the settings and the voice panel. */
+data class ClarityStatus(
+    /** The noise removal strength in force, 0–100% (what Auto chose, while Auto is on). */
+    val noiseStrength: Int,
+    /** Noise removal stopped for the rest of the call: the device couldn't keep up. */
+    val noisePaused: Boolean,
+    /** The echo cut in force while others talk, 0–30 dB; null when the platform cancels echo instead. */
+    val echoAmountDb: Int?,
+    /** The last frame's microphone level, dBFS (−100 for silence). */
+    val inputLevelDb: Float,
+    /** The last frame's level after cleaning: what the others hear, dBFS. */
+    val outputLevelDb: Float,
+)
+
+/**
+ * An [EchoMemory] safe for the real-time capture thread, over a [store] that may be slow (an app's config file).
+ * [remember] updates an in-memory map at once and hands the write to [store] on [dispatcher] in [scope], so the
+ * capture thread never waits on it; writes reach [store] in order, the latest per speaker winning. [leakDb] answers
+ * from the map, and asks [store] only the first time for each speaker (once per call, before the first frame).
+ * So an app only supplies a plain [EchoMemory] over its store.
+ */
+class OffThreadEchoMemory(
+    private val store: EchoMemory,
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : EchoMemory {
+    private val known = ConcurrentHashMap<String, Float>()
+    private val pending = ConcurrentHashMap<String, Float>()
+    private val flushing = AtomicBoolean(false)
+    private val writeLock = Any()
+
+    override fun leakDb(speakerKey: String): Float? =
+        known[speakerKey] ?: runCatching { store.leakDb(speakerKey) }.getOrNull()?.also { known.putIfAbsent(speakerKey, it) }
+
+    override fun remember(speakerKey: String, leakDb: Float) {
+        known[speakerKey] = leakDb
+        pending[speakerKey] = leakDb
+        if (flushing.compareAndSet(false, true)) scope.launch(dispatcher) { flush() }
+    }
+
+    private fun flush() {
+        synchronized(writeLock) {
+            flushing.set(false) // a remember from now on schedules another flush, which waits for this one
+            for (key in pending.keys) {
+                val leak = pending.remove(key) ?: continue
+                runCatching { store.remember(key, leak) }
+            }
+        }
     }
 }

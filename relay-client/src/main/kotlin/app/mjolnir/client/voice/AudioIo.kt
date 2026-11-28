@@ -22,8 +22,20 @@ interface AudioOutput {
     fun stop()
 }
 
-/** Opens the audio devices of one voice session; each session gets a fresh pair. */
+/**
+ * Opens the audio devices of one voice session; each session gets a fresh pair, and so does each device switch mid-call
+ * ([VoiceController.switchDevices]), so these open whatever device is chosen now.
+ */
 interface VoiceAudioFactory {
     fun input(): AudioInput
     fun output(): AudioOutput
+
+    /** True when the platform cancels echo itself (Android's `AcousticEchoCanceler`): Mjolnir's echo reduction is then off. */
+    fun hasPlatformEchoCanceller(): Boolean = false
+
+    /**
+     * The name of the speaker [output] opens now ("Windows default" counts as one), under which the echo reducer
+     * remembers how much it leaks into the microphone.
+     */
+    fun deviceKey(): String = "default"
 }

@@ -1,5 +1,8 @@
 package app.mjolnir.client.voice
 
+import app.mjolnir.client.voice.clarity.ClarityChain
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
+import app.mjolnir.client.voice.clarity.rmsDbfs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -71,11 +74,23 @@ class RealtimeTicker(private val nowMs: () -> Long = { System.nanoTime() / 1_000
  * or not the frame is sent, so the receiver's buffer sees silences as gaps in time.
  *
  * [selfId], when given, is put in [speaking] while this device's own speech is being sent.
+ *
+ * **Clarity.** With a [clarity] chain, each captured frame is cleaned (echo reduction, then noise removal, with
+ * [claritySettings] read per frame) before the speaking detector, so the detector, the gate and the encoder all get the
+ * cleaned audio. On open mic, while the noise model runs, a frame only counts towards speech if its level is over the
+ * detector's threshold AND the model's voice probability averaged over the last 60 ms is at least 0.5; the detector's
+ * hold and release apply to that combined test, so a fan or keyboard never opens the mic and word endings still aren't
+ * cut. While the model doesn't run (strength 0, paused, or a frame skipped to catch up), and from the moment noise
+ * removal is set to 0% (while the model ramps down), the level alone decides. The
+ * chain is started for the call ([ClarityChain.onCallStart]) on the capture thread before the first frame. The playout
+ * pushes each mixed frame's level to the chain's [ClarityChain.far], for the echo reducer.
+ *
+ * [switchDevices] swaps the microphone and speaker mid-call; the link, roster and jitter buffers stay.
  */
 class VoiceSession(
     private val links: VoiceLinkFactory,
-    private val input: AudioInput,
-    private val output: AudioOutput,
+    input: AudioInput,
+    output: AudioOutput,
     private val scope: CoroutineScope,
     private val selfId: String? = null,
     private val reconnectLimitMs: Long = RECONNECT_LIMIT_MS,
@@ -83,6 +98,12 @@ class VoiceSession(
     private val audioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val backoffMs: (attempt: Int) -> Long = { min(MAX_BACKOFF_MS, 250L shl it.coerceIn(0, 4)) },
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Cleans each captured frame before the speaking detector; its far-end reference is fed by the playout. */
+    private val clarity: ClarityChain? = null,
+    /** Read on every captured frame from the capture thread: must be a cheap read (a volatile field) that never blocks. */
+    private val claritySettings: () -> VoiceClaritySettings = { DEFAULT_CLARITY },
+    /** The speaker's name for the echo reducer's memory (see [VoiceAudioFactory.deviceKey]). */
+    speakerKey: String = "default",
 ) {
     private val _state = MutableStateFlow<VoiceState>(VoiceState.Connecting)
     val state: StateFlow<VoiceState> = _state.asStateFlow()
@@ -132,7 +153,19 @@ class VoiceSession(
     private val linkGone = CompletableDeferred<Unit>()
     /** Orders what [setMuted] and a new link say about the mute, so the relay is never left with an older state. */
     private val muteLock = Any()
+    /** Every job of the session; guards [captureJob], [playoutJob] and the device swap. */
     private val jobs = mutableListOf<Job>()
+    @Volatile private var input: AudioInput = input
+    @Volatile private var output: AudioOutput = output
+    @Volatile private var speakerKey: String = speakerKey
+    private var captureJob: Job
+    private var playoutJob: Job
+
+    // Capture state that outlives one capture loop, so a device switch carries on where it was. Only the capture loop
+    // touches it, and a new loop starts only after the old one ended (joined), which orders the accesses.
+    private var seq = 0
+    private var lastReadMs = -1L
+    private var callStarted = false
 
     /** Ends the session (as a leave) when [scope] ends, so a cancelled scope never leaves the mic on or the device in the room. */
     private val scopeWatch: DisposableHandle? = scope.coroutineContext[Job]?.invokeOnCompletion { finish(null) }
@@ -141,8 +174,37 @@ class VoiceSession(
         synchronized(jobs) {
             // Undispatched, so the first link is open (and closeable by leave) when the constructor returns.
             jobs += scope.launch(start = CoroutineStart.UNDISPATCHED) { connect() }
-            jobs += launchAudio { capture() }
-            jobs += launchAudio { playout() }
+            captureJob = launchAudio { capture(input, after = null) }
+            playoutJob = launchAudio { playout(output, after = null) }
+            jobs += captureJob
+            jobs += playoutJob
+        }
+    }
+
+    /**
+     * Swaps the microphone and speaker for [input] and [output] (a device chosen mid-call): the old ones stop, and the
+     * capture and playout loops start again on the new ones once the old loops have ended. The link, roster and jitter
+     * buffers stay, so the room sees no leave or join. [speakerKey] names the new speaker; the echo reducer starts
+     * learning afresh from what it remembers for it. After the session ended this does nothing (the given devices are
+     * never started).
+     */
+    fun switchDevices(input: AudioInput, output: AudioOutput, speakerKey: String = this.speakerKey) {
+        synchronized(jobs) {
+            if (ended.get()) return
+            val oldInput = this.input
+            val oldCapture = captureJob
+            val oldPlayout = playoutJob
+            this.input = input
+            this.output = output
+            this.speakerKey = speakerKey
+            oldCapture.cancel()
+            oldPlayout.cancel()
+            runCatching { oldInput.stop() } // unblocks a pending read; each old loop stops its own device as it ends
+            captureJob = launchAudio { capture(input, after = oldCapture) }
+            playoutJob = launchAudio { playout(output, after = oldPlayout) }
+            jobs.remove(oldCapture); jobs.remove(oldPlayout)
+            jobs += captureJob
+            jobs += playoutJob
         }
     }
 
@@ -246,31 +308,51 @@ class VoiceSession(
         }
     }
 
-    private suspend fun capture() {
+    /** The capture loop on [input]; after a device switch it first waits for the old loop ([after]) to end. */
+    private suspend fun capture(input: AudioInput, after: Job?) {
         val frame = ShortArray(OpusCodec.FRAME_SAMPLES)
         val codec = OpusCodec()
         val detector = SpeakingDetector()
+        val voice = VoiceProbability()
+        val chain = clarity
         // On open mic, the frames just before speech was recognised, so its start is not cut off.
         val preRoll = ArrayDeque<Pair<Int, ByteArray>>()
-        var seq = 0
         var sending = false
         var started = false
         try {
+            after?.join()
             if (ended.get()) return
+            if (chain != null) {
+                // Here, on the capture thread with no frame in flight: onCallStart isn't thread-safe.
+                if (!callStarted) chain.onCallStart(speakerKey) else chain.echo.onCallStart(speakerKey)
+            }
+            callStarted = true
             input.start()
             started = true
+            if (lastReadMs >= 0) {
+                // The frames the switch took still pass in sequence numbers, so the others' buffers see a gap in time.
+                val missed = (nowMs() - lastReadMs) / OpusCodec.FRAME_MS - 1
+                if (missed > 0) seq = ((seq + missed) and 0xFFFFL).toInt()
+            }
             // A blocking read returns once per frame, so a cancelled scope is noticed within 20 ms.
             while (!ended.get() && currentCoroutineContext().isActive) {
                 val n = input.read(frame)
                 if (n < 0 || ended.get() || !currentCoroutineContext().isActive) break
                 if (n < frame.size) frame.fill(0, n.coerceAtLeast(0))
+                val readAt = nowMs()
+                lastReadMs = readAt
                 val s = seq
                 seq = (seq + 1) and 0xFFFF
+                // Cleaned even while muted, so Auto and the echo reducer stay warm for the unmute.
+                val settings = claritySettings()
+                val prob = chain?.process(frame, frame.size, readAt, settings)
+                // Turned off, the model still runs while its strength ramps down to 0; the level alone decides at once.
+                val voiceOk = voice.update(if (settings.noiseAuto || settings.noiseStrength > 0) prob else null)
                 if (muted) {
                     detector.reset(); preRoll.clear(); sending = false; selfSpeaking = false
                     continue
                 }
-                val voiced = detector.update(frame)
+                val voiced = detector.update(frame, voiceOk)
                 val open = openMic
                 val gate = if (open) voiced else talking
                 if (gate) {
@@ -291,19 +373,23 @@ class VoiceSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            finish(AUDIO_ERROR)
+            // A device stopped by a switch may fail its last read: only a live loop's failure ends the session.
+            if (currentCoroutineContext().isActive) finish(AUDIO_ERROR)
         } finally {
             selfSpeaking = false
             if (started) runCatching { input.stop() }
         }
     }
 
-    private suspend fun playout() {
+    /** The playout loop on [output]; after a device switch it first waits for the old loop ([after]) to end. */
+    private suspend fun playout(output: AudioOutput, after: Job?) {
         val silence = ShortArray(OpusCodec.FRAME_SAMPLES)
+        val far = clarity?.far
         try {
+            after?.join()
             if (ended.get()) return
             output.start()
-            while (scope.isActive && !ended.get()) {
+            while (currentCoroutineContext().isActive && !ended.get()) {
                 ticker.awaitTick()
                 val frames = ArrayList<ShortArray>()
                 val now = HashSet<String>()
@@ -322,16 +408,38 @@ class VoiceSession(
                     sp.speaking = sp.detector.update(pcm ?: silence)
                     if (sp.speaking) now += id
                 }
-                output.write(Mixer.mix(frames))
+                val mixed = Mixer.mix(frames)
+                output.write(mixed)
+                far?.push(rmsDbfs(mixed, 0, mixed.size), nowMs())
                 if (selfSpeaking && selfId != null) now += selfId
                 if (!ended.get() && _speaking.value != now) _speaking.value = now
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            finish(AUDIO_ERROR)
+            if (currentCoroutineContext().isActive) finish(AUDIO_ERROR)
         } finally {
             runCatching { output.stop() }
+        }
+    }
+
+    /**
+     * The open-mic voice test: the model's voice probability averaged over the last 3 frames (60 ms) is at least 0.5.
+     * A frame without one (the model didn't run) passes, and starts the average afresh. Capture thread only.
+     */
+    private class VoiceProbability {
+        private val last = FloatArray(VOICE_FRAMES)
+        private var count = 0
+        private var next = 0
+
+        fun update(prob: Float?): Boolean {
+            if (prob == null) { count = 0; next = 0; return true }
+            last[next] = prob
+            next = (next + 1) % VOICE_FRAMES
+            if (count < VOICE_FRAMES) count++
+            var sum = 0f
+            for (i in 0 until count) sum += last[i]
+            return sum / count >= VOICE_THRESHOLD
         }
     }
 
@@ -342,5 +450,8 @@ class VoiceSession(
         private const val PRE_ROLL_FRAMES = 5
         const val CONNECTION_LOST = "connection_lost"
         const val AUDIO_ERROR = "audio_error"
+        private val DEFAULT_CLARITY = VoiceClaritySettings()
+        private const val VOICE_FRAMES = 3
+        private const val VOICE_THRESHOLD = 0.5f
     }
 }

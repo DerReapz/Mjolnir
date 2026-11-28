@@ -321,4 +321,33 @@ object Messages {
         "audio_error" -> VOICE_AUDIO_ERROR
         else -> null
     }
+
+
+    // ---- Voice clarity ([VOICE] above heads the settings card) ----
+    const val NOISE_REMOVAL = "Noise removal"
+    const val ECHO_REDUCTION = "Echo reduction"
+    const val AUTO = "Auto"
+    const val STRENGTH = "Strength"
+    const val MICROPHONE = "Microphone"
+    const val SPEAKER = "Speaker"
+    /** The first entry of the PC's device lists. */
+    const val WINDOWS_DEFAULT = "Windows default"
+    const val TEST_MICROPHONE = "Test microphone"
+    const val YOUR_MICROPHONE = "Your microphone"
+    const val WHAT_OTHERS_HEAR = "What others hear"
+    /** The link from the voice panel to the settings. */
+    const val VOICE_SETTINGS = "Voice settings"
+    /** Where the strength slider was, while noise removal is paused for the call. */
+    const val PAUSED_FOR_THIS_CALL = "Paused for this call"
+    /** The hint under the PC's Microphone list. */
+    const val USING_NVIDIA_BROADCAST = "Using NVIDIA Broadcast or Krisp? Pick it here, and you can turn Mjolnir's noise removal off."
+    /** The notice when the device couldn't keep up and noise removal stopped for the rest of the call. */
+    const val NOISE_REMOVAL_PAUSED = "Noise removal paused to keep your audio smooth."
+
+    /** What Auto chose for noise removal, e.g. "Auto · 60%". */
+    fun autoPercent(n: Int) = "Auto · $n%"
+    /** What Auto chose for echo reduction, e.g. "Auto · 12 dB". */
+    fun autoDb(n: Int) = "Auto · $n dB"
+    /** Said once when the saved microphone or speaker [name] has gone (a headset unplugged, say). */
+    fun deviceUnavailable(name: String) = "$name isn't available — using the Windows default."
 }

@@ -7,7 +7,11 @@ import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.client.voice.clarity.NoiseRemover
+import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.Collections
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -28,18 +32,24 @@ import kotlin.test.assertTrue
 class VoiceControllerTest {
     private val admin = Peer("adm", "Admin", DeviceKind.PC)
 
-    private class Audio : VoiceAudioFactory {
+    private class Audio(private val aec: Boolean = false) : VoiceAudioFactory {
         val mics = mutableListOf<FakeMic>(); val speakers = mutableListOf<FakeSpeaker>()
+        @Volatile var key = "Speakers"
         override fun input(): AudioInput = FakeMic().also { mics += it }
         override fun output(): AudioOutput = FakeSpeaker().also { speakers += it }
+        override fun hasPlatformEchoCanceller(): Boolean = aec
+        override fun deviceKey(): String = key
     }
 
-    private fun test(block: suspend CoroutineScope.(FakeRelayApi, VoiceController, Audio) -> Unit) = runBlocking {
+    private fun test(
+        audio: Audio = Audio(),
+        newNoiseRemover: () -> NoiseRemover = { NoiseRemover() },
+        block: suspend CoroutineScope.(FakeRelayApi, VoiceController, Audio) -> Unit,
+    ) = runBlocking {
         val scope = CoroutineScope(SupervisorJob())
         val fake = FakeRelayApi()
         fake.asMemberOf("s1", admin); fake.asMemberOf("s2", admin)
-        val audio = Audio()
-        val controller = VoiceController(fake, scope, audio, selfId = { fake.me.deviceId })
+        val controller = VoiceController(fake, scope, audio, selfId = { fake.me.deviceId }, newNoiseRemover = newNoiseRemover)
         try { withTimeout(20_000) { block(fake, controller, audio) } } finally { scope.cancel() }
     }
 
@@ -248,6 +258,102 @@ class VoiceControllerTest {
             c.join(fake.addVoiceRoom("s1", "Lounge"))
             assertTrue(c.active.value!!.openMic)
             c.leave()
+        } finally { scope.cancel() }
+    }
+
+    // ---- Clarity ----
+
+    @Test fun setClarityReachesTheLiveSession() = test { fake, c, _ ->
+        val lounge = fake.addVoiceRoom("s1", "Lounge")
+        c.setClarity(VoiceClaritySettings(noiseAuto = false, noiseStrength = 0, echoAuto = false, echoAmountDb = 5))
+        c.join(lounge)
+        fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+        eventually("the starting settings apply") { c.clarityStatus.value?.let { it.noiseStrength == 0 && it.echoAmountDb == 5 } == true }
+        c.setClarity(VoiceClaritySettings(noiseAuto = false, noiseStrength = 80, echoAuto = false, echoAmountDb = 25))
+        eventually("live changes apply") { c.clarityStatus.value?.let { it.noiseStrength == 80 && it.echoAmountDb == 25 } == true }
+        c.leave()
+    }
+
+    @Test fun clarityStatusOnlyInVoice() = test { fake, c, _ ->
+        val lounge = fake.addVoiceRoom("s1", "Lounge")
+        assertNull(c.clarityStatus.value)
+        c.join(lounge)
+        assertTrue(c.clarityStatus.value != null, "in voice")
+        val status = c.clarityStatus.value!!
+        assertFalse(status.noisePaused)
+        assertEquals(12, status.echoAmountDb, "Auto starts at 12 dB")
+        c.leave()
+        assertNull(c.clarityStatus.value, "after leaving")
+        // A session the relay ends clears it too.
+        c.join(lounge)
+        assertTrue(c.clarityStatus.value != null)
+        fake.voiceLinks.last().drop("room_deleted")
+        eventually("cleared") { c.clarityStatus.value == null }
+    }
+
+    @Test fun noEchoReductionWithThePlatformsCanceller() = test(audio = Audio(aec = true)) { fake, c, _ ->
+        c.join(fake.addVoiceRoom("s1", "Lounge"))
+        assertNull(c.clarityStatus.value!!.echoAmountDb)
+        c.leave()
+    }
+
+    /** A device far too slow for the model (each frame "takes" 15 ms) pauses noise removal, and says so once. */
+    @Test fun pausedNoiseRemovalNoticeOnce() {
+        var t = 0L
+        val slow = { NoiseRemover(clock = { t += 15_000_000; t }) }
+        test(newNoiseRemover = slow) { fake, c, _ ->
+            val notices = Collections.synchronizedList(mutableListOf<String>())
+            val collector = launch { c.notices.collect { notices += it } }
+            c.join(fake.addVoiceRoom("s1", "Lounge"))
+            fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+            eventually("paused") { c.clarityStatus.value?.noisePaused == true }
+            eventually("noticed") { Messages.NOISE_REMOVAL_PAUSED in notices }
+            delay(600) // several more status updates
+            assertEquals(listOf(Messages.NOISE_REMOVAL_PAUSED), notices.toList())
+            assertEquals("Noise removal paused to keep your audio smooth.", Messages.NOISE_REMOVAL_PAUSED)
+            collector.cancel()
+            c.leave()
+        }
+    }
+
+    @Test fun switchDevicesKeepsTheSession() = test { fake, c, audio ->
+        c.join(fake.addVoiceRoom("s1", "Lounge"))
+        val link = fake.voiceLinks.single()
+        link.roster(listOf(fake.me.deviceId))
+        eventually("live") { c.active.value?.state == VoiceState.Live }
+        eventually("capture started") { audio.mics.single().started }
+        audio.key = "Headset"
+        c.switchDevices()
+        eventually("new devices") { audio.mics.size == 2 && audio.mics[1].started && audio.speakers[1].started }
+        eventually("old devices stopped") { audio.mics[0].stopped && audio.speakers[0].stopped }
+        assertEquals(1, fake.voiceLinks.size, "same link")
+        assertFalse(link.closed)
+        assertEquals(VoiceState.Live, c.active.value?.state)
+        c.leave()
+    }
+
+    /** The capture thread's remember never waits on the app's store; the store gets the writes later, latest winning. */
+    @Test fun echoMemoryWritesLeaveTheAudioThread() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val release = java.util.concurrent.CountDownLatch(1)
+        val stored = java.util.concurrent.ConcurrentHashMap<String, Float>()
+        val slowStore = object : app.mjolnir.client.voice.clarity.EchoMemory {
+            override fun leakDb(speakerKey: String): Float? = stored[speakerKey] ?: -30f
+            override fun remember(speakerKey: String, leakDb: Float) { release.await(); stored[speakerKey] = leakDb }
+        }
+        try {
+            val memory = OffThreadEchoMemory(slowStore, scope)
+            assertEquals(-30f, memory.leakDb("Speakers"), "starts from the store")
+            val start = System.nanoTime()
+            memory.remember("Speakers", -20f)
+            memory.remember("Speakers", -18f)
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 500, "remember didn't wait for the store")
+            assertEquals(-18f, memory.leakDb("Speakers"), "known at once")
+            assertTrue(stored.isEmpty())
+            release.countDown()
+            eventually("the store has the latest") { stored["Speakers"] == -18f }
+            delay(100)
+            assertEquals(-18f, stored["Speakers"])
         } finally { scope.cancel() }
     }
 }
