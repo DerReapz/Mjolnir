@@ -11,6 +11,11 @@ import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.SessionResponse
 import io.ktor.client.call.body
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -448,5 +453,39 @@ class MoveOverTest {
         assertEquals(before, snapshot(old.id, space.id))
         assertEquals(old.id, store.space(space.id)!!.adminId)
         assertEquals(setOf(old.id, a), store.members(space.id).map { it.id }.toSet())
+    }
+
+    @Test fun adoptEmitsSpaceChangedToCoMembers() = relayTest {
+        val bob = register("Bob")
+        val b = accountOf(bob)
+        val (old, token) = legacy()
+        val space = store.createSpace(b, "Home", clock.now)
+        store.addMember(space.id, old.id, clock.now)
+        withEvents(bob) {
+            assertEquals(HttpStatusCode.Created, createAccountResponse("alice", deviceName = "PC", kind = DeviceKind.PC, bearer = token).status)
+            assertEquals(RelayEvent.SpaceChanged(space.id), next())
+        }
+    }
+
+    @Test fun doubleTappedLegacyCreateNever500s() {
+        // Both requests hash at the same time, so both passed every check before either wrote.
+        val barrier = CyclicBarrier(2)
+        val pins = object : PinHasher(ByteArray(32) { it.toByte() }) {
+            override fun derive(pin: String, salt: ByteArray): ByteArray {
+                if (pin == "246802") barrier.await(10, TimeUnit.SECONDS)
+                return super.derive(pin, salt)
+            }
+        }
+        relayTest(pins = pins) {
+            val (old, token) = legacy()
+            val statuses = coroutineScope {
+                listOf("alice", "alicia").map { name ->
+                    async { createAccountResponse(name, pin = "246802", deviceName = "PC", kind = DeviceKind.PC, bearer = token).status }
+                }.awaitAll()
+            }
+            assertEquals(setOf(HttpStatusCode.Created, HttpStatusCode.Conflict), statuses.toSet(), "$statuses")
+            assertEquals(1, store.rowCount("accounts"))
+            assertEquals(old.id, store.device(old.id)!!.accountId)
+        }
     }
 }

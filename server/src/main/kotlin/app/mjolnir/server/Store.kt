@@ -521,6 +521,37 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             account(id)
         }
 
+    /**
+     * A new account and its first, new device, in one transaction: null (nothing written) when [username] is taken or
+     * [displayName] equals another account's username; if the device insert fails, the account is rolled back too.
+     */
+    @Synchronized
+    fun createAccountWithNewDevice(
+        username: String, displayName: String, pinHash: String, deviceName: String, kind: DeviceKind, tokenHash: String, nowMs: Long,
+    ): Pair<AccountRow, DeviceRow>? = transaction {
+        val a = createAccount(newId(), username, displayName, pinHash, nowMs) ?: return@transaction null
+        val d = createDevice(deviceName, kind, tokenHash, nowMs)
+        setDeviceAccount(d.id, a.id)
+        a to d.copy(accountId = a.id)
+    }
+
+    /**
+     * A device from before accounts creates an account and becomes its first device, lending it its id
+     * ([adoptLegacyDevice]) and taking the name [deviceName], in one transaction. Null (nothing written) when the names
+     * clash as in [createAccount], or when [legacyId] is not an account-less, non-guest device or its id is already an
+     * account (a second create from the same device, such as a double tap).
+     */
+    @Synchronized
+    fun createAccountAdopting(legacyId: String, username: String, displayName: String, pinHash: String, deviceName: String, nowMs: Long): AccountRow? =
+        transaction {
+            val d = device(legacyId)
+            if (d == null || d.kind == DeviceKind.GUEST || d.accountId != null || account(legacyId) != null) return@transaction null
+            val a = createAccount(legacyId, username, displayName, pinHash, nowMs) ?: return@transaction null
+            adoptLegacyDevice(legacyId, a, nowMs)
+            rename(legacyId, deviceName)
+            a
+        }
+
     @Synchronized
     fun account(id: String): AccountRow? =
         conn.prepareStatement("SELECT * FROM accounts WHERE id=?").use {

@@ -131,17 +131,18 @@ fun Route.accountRoutes(deps: RelayDeps) {
                 val legacy = call.legacyDevice(deps)
                 val hash = withContext(Dispatchers.IO) { deps.pins.hash(req.pin) }
                 val now = deps.clock.nowMs()
-                // A device from before accounts becomes the account's first device and lends it its id, so its data is already the person's.
-                val account = store.createAccount(legacy?.id ?: newId(), username, displayName, hash, now)
-                    ?: return@post call.error(HttpStatusCode.Conflict, "name_taken")
                 if (legacy != null) {
-                    store.adoptLegacyDevice(legacy.id, account, now)
-                    store.rename(legacy.id, name)
+                    // A device from before accounts becomes the account's first device and lends it its id, so its data
+                    // is already the person's. One transaction; a second create from the same device (a double tap) is refused.
+                    val account = store.createAccountAdopting(legacy.id, username, displayName, hash, name, now)
+                        ?: return@post call.error(HttpStatusCode.Conflict, "name_taken")
+                    // Co-members still show it as a device that is not signed in: tell them it now has a username.
+                    store.spacesOf(legacy.id).forEach { emitSpaceChanged(deps, it.id) }
                     return@post call.respond(HttpStatusCode.Created, SessionResponse(legacy.id, null, store.toAccount(account)))
                 }
                 val token = newToken()
-                val device = store.createDevice(name, req.kind, sha256Hex(token), now)
-                store.setDeviceAccount(device.id, account.id)
+                val (account, device) = store.createAccountWithNewDevice(username, displayName, hash, name, req.kind, sha256Hex(token), now)
+                    ?: return@post call.error(HttpStatusCode.Conflict, "name_taken")
                 call.respond(HttpStatusCode.Created, SessionResponse(device.id, token, store.toAccount(account)))
             }
         }

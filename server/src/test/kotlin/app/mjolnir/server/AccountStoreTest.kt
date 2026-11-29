@@ -6,6 +6,7 @@ import java.sql.DriverManager
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -208,5 +209,32 @@ class AccountStoreTest {
         assertEquals(1, resetPinCommand(listOf("--reset-pin", "fred", "12"), store, hasher) { out += it }) // format
         assertEquals(1, resetPinCommand(listOf("--reset-pin", "fred"), store, hasher) { out += it }) // usage
         assertTrue(hasher.verify("120943", store.account("a1")!!.pinHash))
+    }
+
+    @Test fun createAccountWithNewDeviceIsOneTransaction() {
+        val (a, d) = assertNotNull(store.createAccountWithNewDevice("fred", "Fred", "h", "Pixel", DeviceKind.PHONE, "th1", t0))
+        assertEquals(a.id, store.device(d.id)!!.accountId)
+        assertNull(store.createAccountWithNewDevice("fred", "Fred", "h", "PC", DeviceKind.PC, "th2", t0))
+        assertEquals(1, store.rowCount("devices"))
+        // The device insert fails (its token hash is taken): the account is rolled back too, no orphan is left.
+        assertFailsWith<java.sql.SQLException> { store.createAccountWithNewDevice("bob", "Bob", "h", "PC", DeviceKind.PC, "th1", t0) }
+        assertNull(store.accountByUsername("bob"))
+        assertEquals(1, store.rowCount("accounts"))
+    }
+
+    @Test fun createAccountAdoptingIsOneTransactionAndRefusesASecondCreate() {
+        val old = store.createDevice("Old PC", DeviceKind.PC, "th", t0)
+        val a = assertNotNull(store.createAccountAdopting(old.id, "fred", "Fred", "h", "PC", t0))
+        assertEquals(old.id, a.id)
+        assertEquals(old.id, store.device(old.id)!!.accountId)
+        assertEquals("PC", store.device(old.id)!!.name)
+        // A double tap with another username: no exception, nothing created.
+        assertNull(store.createAccountAdopting(old.id, "bob", "Bob", "h", "PC", t0))
+        assertNull(store.accountByUsername("bob"))
+        // Not a device, or a guest: nothing created.
+        assertNull(store.createAccountAdopting("missing", "carl", "Carl", "h", "PC", t0))
+        val guest = store.createDevice("guest", DeviceKind.GUEST, "gth", t0)
+        assertNull(store.createAccountAdopting(guest.id, "dora", "Dora", "h", "PC", t0))
+        assertEquals(1, store.rowCount("accounts"))
     }
 }
