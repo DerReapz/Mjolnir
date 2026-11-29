@@ -1,6 +1,9 @@
 package app.mjolnir.server
 
+import app.mjolnir.protocol.Category
 import app.mjolnir.protocol.CreateSpaceRequest
+import app.mjolnir.protocol.Permission
+import app.mjolnir.protocol.Role
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Limits
@@ -39,20 +42,41 @@ fun RelayDeps.adminSilent(adminId: String): Boolean =
     !presentNow(adminId) && clock.nowMs() - store.personLastSeen(adminId) > Limits.ADMIN_SILENT_TAKEOVER_MS
 
 /**
- * The wire view of [row]: its members (people) with their presence (online while any of their devices is connected or
- * in voice, and until the grace ends; last seen the latest of their devices) and voice room in it, and whether its
- * admin is silent.
+ * The wire view of [row] for person [viewerId]: its members (people) with their presence (online while any of their
+ * devices is connected or in voice, and until the grace ends; last seen the latest of their devices) and voice room in
+ * it (only a room the viewer may see), whether its admin is silent, the categories the viewer sees, every role, the
+ * viewer's permissions and who holds which role.
  */
-fun RelayDeps.spaceView(row: SpaceRow): Space {
+fun RelayDeps.spaceView(row: SpaceRow, viewerId: String): Space {
     val members = store.members(row.id).map {
         it.toPeer().copy(
             online = isOnline(it.id),
             lastSeenMs = store.personLastSeen(it.id).takeIf { ms -> ms > 0 },
-            voiceRoomId = voiceRoomIn(row.id, it.id),
+            voiceRoomId = voiceRoomIn(row.id, it.id, viewerId),
         )
     }
-    return Space(row.id, row.name, row.adminId, members, adminSilent(row.adminId), pinResetNotices(row.id))
+    val roles = store.rolesIn(row.id)
+    val adminRole = roles.firstOrNull { it.builtIn == ROLE_ADMIN }?.id
+    val held = store.memberRoles(row.id).toMutableMap()
+    if (adminRole != null) held[row.adminId] = listOf(adminRole) + held[row.adminId].orEmpty()
+    return Space(
+        row.id, row.name, row.adminId, members, adminSilent(row.adminId), pinResetNotices(row.id),
+        categories = access.visibleCategories(row.id, viewerId).map { it.toWire() },
+        roles = roles.map { it.toWire() },
+        myPermissions = access.permissions(row.id, viewerId),
+        memberRoles = held,
+    )
 }
+
+fun CategoryRow.toWire() = Category(id, name, position, access)
+
+/** The Admin role always reports every permission and shows separately. */
+fun RoleRow.toWire() = Role(
+    id, name, color, position,
+    showSeparately = showSeparately || builtIn == ROLE_ADMIN,
+    permissions = if (builtIn == ROLE_ADMIN) Permission.entries.toSet() else permissions,
+    builtIn = builtIn,
+)
 
 /** How long a space shows that its admin reset a member's PIN. */
 const val PIN_RESET_NOTICE_MS = 7L * 24 * 60 * 60_000
@@ -111,12 +135,12 @@ fun Route.spaceRoutes(deps: RelayDeps) {
                 return@post call.error(HttpStatusCode.Conflict, "space_limit")
             }
             val row = store.createSpace(me, name, deps.clock.nowMs())
-            call.respond(HttpStatusCode.Created, deps.spaceView(row))
+            call.respond(HttpStatusCode.Created, deps.spaceView(row, me))
         }
 
         get("/v1/spaces") {
             val me = call.principal<DevicePrincipal>()!!.personId
-            call.respond(store.spacesOf(me).map { deps.spaceView(it) })
+            call.respond(store.spacesOf(me).map { deps.spaceView(it, me) })
         }
 
         patch("/v1/spaces/{id}") {
@@ -125,18 +149,22 @@ fun Route.spaceRoutes(deps: RelayDeps) {
                 ?: return@patch call.error(HttpStatusCode.BadRequest, "invalid_name")
             if (!store.renameSpace(row.id, me, name)) return@patch call.error(HttpStatusCode.Forbidden, "not_admin")
             emitSpaceChanged(deps, row.id)
-            call.respond(deps.spaceView(row.copy(name = name)))
+            call.respond(deps.spaceView(row.copy(name = name), me))
         }
 
         delete("/v1/spaces/{id}") {
             val (row, me) = call.adminSpace() ?: return@delete
             val voiceRoomIds = store.voiceRoomsIn(row.id).map { it.id }
+            // Who saw each chat, read before it goes: nobody hears of a chat they could not see.
+            val audiences = store.chatsOf(row.id, me, isAdmin = true).associate { it.id to deps.access.audience(it.id) }
             val deleted = store.deleteSpace(row.id, me) ?: return@delete call.error(HttpStatusCode.Forbidden, "not_admin")
             voiceRoomIds.forEach { deps.voice.closeRoom(it) }
             freeChatBlobs(deps)
             // The admin's other devices hear it too; only the one that asked already knows.
             deps.emitToPeople(deleted.memberIds, RelayEvent.SpaceDeleted(row.toRef()), except = call.principal<DevicePrincipal>()!!.deviceId)
-            deleted.chats.forEach { (chatId, members) -> deps.emitToPeople(members + row.adminId, RelayEvent.ChatDeleted(chatId)) }
+            deleted.chats.forEach { (chatId, members) ->
+                deps.emitToPeople((members + row.adminId).filter { it in audiences[chatId].orEmpty() }, RelayEvent.ChatDeleted(chatId))
+            }
             deps.emitToPeople(deleted.invites, RelayEvent.ChatInvitesChanged)
             call.respond(HttpStatusCode.NoContent)
         }
@@ -147,11 +175,20 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             call.respond(HttpStatusCode.Created, PairingCodeResponse(made.code, made.expiresAtMs))
         }
 
-        // `{deviceId}` names a person (the member's account id), as every member id in a space does.
+        // `{deviceId}` names a person (the member's account id), as every member id in a space does. Leaving needs
+        // nothing; removing someone else needs Kick members and a target whose highest role is below the caller's.
         delete("/v1/spaces/{id}/members/{deviceId}") {
             val (row, me) = call.memberSpace() ?: return@delete
             val target = call.parameters["deviceId"]!!
-            val removal = store.removeMember(row.id, target, me, deps.clock.nowMs())
+            if (target != me && row.adminId != me) {
+                val ctx = deps.access.context(row.id) ?: return@delete call.error(HttpStatusCode.NotFound, "not_found")
+                if (Permission.KICK_MEMBERS !in ctx.permissions(me)) return@delete call.error(HttpStatusCode.Forbidden, "missing_permission")
+                if (target !in ctx.members) return@delete call.error(HttpStatusCode.NotFound, "not_found")
+                if (ctx.rank(target) <= ctx.rank(me)) return@delete call.error(HttpStatusCode.Forbidden, "hierarchy")
+            }
+            // Who saw each chat before, so a chat deleted by the removal is announced only to them.
+            val audiences = store.chatsOf(row.id, row.adminId, isAdmin = true).associate { it.id to deps.access.audience(it.id) }
+            val removal = store.removeMember(row.id, target, me, deps.clock.nowMs(), moderated = target != me)
             freeChatBlobs(deps)
             when (removal.result) {
                 Store.Removed.NOT_ADMIN -> return@delete call.error(HttpStatusCode.Forbidden, "not_admin")
@@ -160,7 +197,7 @@ fun Route.spaceRoutes(deps: RelayDeps) {
                 Store.Removed.REMOVED -> Unit
             }
             emitSpaceChanged(deps, row.id, also = listOf(target))
-            emitLeftSpace(deps, row.adminId, target, removal.chats)
+            emitLeftSpace(deps, row.adminId, target, removal.chats, audiences)
             kickFromVoice(deps, row.id, target)
             call.respond(HttpStatusCode.NoContent)
         }
@@ -192,9 +229,11 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             val (row, me) = call.adminSpace() ?: return@post
             val target = call.receive<TransferAdminRequest>().deviceId
             if (store.members(row.id).none { it.id == target }) return@post call.error(HttpStatusCode.NotFound, "not_found")
-            if (!store.transferAdmin(row.id, me, target)) return@post call.error(HttpStatusCode.Forbidden, "not_admin")
+            // The old admin may lose sight of locked items (and of private chats they are not in).
+            val moved = deps.withAccessDiff(row.id) { store.transferAdmin(row.id, me, target) }
+            if (!moved) return@post call.error(HttpStatusCode.Forbidden, "not_admin")
             emitSpaceChanged(deps, row.id)
-            call.respond(deps.spaceView(row.copy(adminId = target)))
+            call.respond(deps.spaceView(row.copy(adminId = target), me))
         }
 
         post("/v1/spaces/{id}/takeover") {
@@ -202,9 +241,10 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             if (row.adminId == me || !deps.adminSilent(row.adminId)) {
                 return@post call.error(HttpStatusCode.Conflict, "admin_active")
             }
-            if (!store.transferAdmin(row.id, row.adminId, me)) return@post call.error(HttpStatusCode.Conflict, "admin_active")
+            val taken = deps.withAccessDiff(row.id) { store.transferAdmin(row.id, row.adminId, me) }
+            if (!taken) return@post call.error(HttpStatusCode.Conflict, "admin_active")
             emitSpaceChanged(deps, row.id)
-            call.respond(deps.spaceView(row.copy(adminId = me)))
+            call.respond(deps.spaceView(row.copy(adminId = me), me))
         }
     }
 }

@@ -36,16 +36,19 @@ internal fun RelayDeps.memberDevices(spaceId: String): Set<String> =
 fun RelayDeps.coMembers(personId: String): Set<String> =
     store.spacesOf(personId).flatMapTo(mutableSetOf()) { s -> memberDevices(s.id) } - store.deviceIdsOf(personId).toSet()
 
-/** The voice room [personId] is in and the devices of the members of that room's space (the only ones who may learn it), if any. */
+/** The voice room [personId] is in and the devices of the people who may see that room (the only ones who may learn it), if any. */
 private fun RelayDeps.voiceRoomOf(personId: String): Pair<String, Set<String>>? {
     val roomId = voice.roomOf(personId) ?: return null
-    val room = store.voiceRoom(roomId) ?: return null
-    return roomId to memberDevices(room.spaceId)
+    if (store.voiceRoom(roomId) == null) return null
+    return roomId to access.roomAudience(roomId).flatMapTo(HashSet()) { store.deviceIdsOf(it) }
 }
 
-/** [personId]'s voice room as a member of [spaceId] sees it: set only when the room belongs to that space. */
-fun RelayDeps.voiceRoomIn(spaceId: String, personId: String): String? =
-    voice.roomOf(personId)?.takeIf { store.voiceRoom(it)?.spaceId == spaceId }
+/**
+ * [personId]'s voice room as [viewerId], a member of [spaceId], sees it: set only when the room belongs to that space and
+ * the viewer may see it (a locked room they can't see reads as no room).
+ */
+fun RelayDeps.voiceRoomIn(spaceId: String, personId: String, viewerId: String): String? =
+    voice.roomOf(personId)?.takeIf { store.voiceRoom(it)?.spaceId == spaceId && access.canSeeRoom(it, viewerId) }
 
 /** Sends [personId]'s presence to [to] (their co-members' devices by default); the voice room goes only to members of that room's space. */
 private fun RelayDeps.emitPresence(personId: String, online: Boolean, lastSeenMs: Long?, to: Collection<String> = coMembers(personId)) {

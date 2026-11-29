@@ -167,7 +167,9 @@ fun Route.fileRoutes(deps: RelayDeps) {
             val id = call.parameters["id"]!!
             val me = call.downloader(deps, id, null, null)
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("unauthorized"))
+            // A chat attachment also needs the chat's lock to let its person see the chat.
             val ref = store.fileForDownload(id, me.deviceId, me.personId)
+                ?.takeIf { store.chatOfFile(id)?.let { chat -> deps.access.canSeeChat(chat, me.personId) } ?: true }
             val blob = files.file(id)
             if (ref == null || !blob.isFile) return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("not_found"))
             val size = ref.sizeBytes

@@ -163,3 +163,24 @@ class OpenChannelModelsTest {
         assertEquals(inVoice, MjolnirJson.decodeFromString<Peer>(MjolnirJson.encodeToString(Peer.serializer(), inVoice)))
     }
 }
+
+class ServersModelsTest {
+    @Test fun oldSpaceChatAndRoomJsonDecodeWithDefaults() {
+        val s = MjolnirJson.decodeFromString<Space>("""{"id":"s","name":"S","adminId":"a","members":[]}""")
+        assertEquals(emptyList(), s.categories); assertEquals(emptyList(), s.roles)
+        assertEquals(emptySet(), s.myPermissions); assertEquals(emptyMap(), s.memberRoles)
+        val r = MjolnirJson.decodeFromString<VoiceRoom>("""{"id":"r","spaceId":"s","name":"L","creatorId":"a"}""")
+        assertNull(r.categoryId); assertNull(r.access)
+    }
+    @Test fun unknownPermissionsAreSkipped() {
+        val role = MjolnirJson.decodeFromString<Role>(
+            """{"id":"r","name":"Mods","color":"red","position":1,"showSeparately":true,"permissions":["KICK_MEMBERS","FLY"]}""")
+        assertEquals(setOf(Permission.KICK_MEMBERS), role.permissions)
+    }
+    @Test fun updateRequestsSendOnlyWhatIsSet() {
+        assertEquals("""{"name":"Games"}""", MjolnirJson.encodeToString(UpdateCategoryRequest.serializer(), UpdateCategoryRequest(name = "Games")))
+        assertEquals("""{"position":2}""", MjolnirJson.encodeToString(PlacementRequest.serializer(), PlacementRequest(position = 2)))
+        assertEquals("""{"permissions":["MANAGE_ROLES"]}""",
+            MjolnirJson.encodeToString(UpdateRoleRequest.serializer(), UpdateRoleRequest(permissions = setOf(Permission.MANAGE_ROLES))))
+    }
+}

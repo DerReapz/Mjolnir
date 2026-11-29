@@ -117,10 +117,11 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 Store.Resolved.WON -> {
                     val row = store.pairing(id)!! // WON is only ever a space invite
                     emitSpaceChanged(deps, row.spaceId!!)
-                    // The joiner is now in every open chat; the MemberJoined entry moved each one's rev for all its members.
+                    // The joiner is now in every open chat; the MemberJoined entry moved each one's rev for all its members
+                    // (those its lock lets see it).
                     for (chat in store.openChatsIn(row.spaceId)) {
                         val rev = store.chat(chat.id)?.rev ?: continue
-                        deps.emitToPeople(store.chatMembers(chat.id).map { it.id }, RelayEvent.ChatChanged(chat.id, rev))
+                        deps.emitToPeople(deps.access.audience(chat.id), RelayEvent.ChatChanged(chat.id, rev))
                     }
                     call.respond(HttpStatusCode.NoContent)
                 }

@@ -4,6 +4,7 @@ import app.mjolnir.protocol.CreateVoiceRoomRequest
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Peer
+import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.MjolnirJson
 import app.mjolnir.protocol.VoiceMute
@@ -41,11 +42,14 @@ fun RelayDeps.voiceRoomView(row: VoiceRoomRow): VoiceRoom =
         voice.participants(row.id).map { id -> store.person(id)?.toPeer() ?: store.device(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC) },
         maxParticipants = limits.maxVoicePerRoom,
         mutedIds = voice.mutedIn(row.id),
+        categoryId = row.categoryId,
+        access = row.access,
+        position = row.position,
     )
 
-/** Tells every device of every member of the room's space that [row] changed. */
+/** Tells every device of every member of the room's space who may see it that [row] changed. */
 fun emitVoiceRoomChanged(deps: RelayDeps, row: VoiceRoomRow) {
-    deps.emitToPeople(deps.store.members(row.spaceId).map { it.id }, RelayEvent.VoiceRoomChanged(deps.voiceRoomView(row)))
+    deps.emitToPeople(deps.access.roomAudience(row.id), RelayEvent.VoiceRoomChanged(deps.voiceRoomView(row)))
 }
 
 /**
@@ -285,23 +289,26 @@ fun Route.voiceRoutes(deps: RelayDeps) {
     val store = deps.store
     deps.voice.onRemoved = { roomId, personIds -> deps.kickedFromVoice(roomId, personIds) }
 
-    /** The space of [roomId] when [personId] may be in it (the room exists and they are a member of its space), else null. */
+    /**
+     * The space of [roomId] when [personId] may be in it (the room exists, they are a member of its space and its lock
+     * lets them see it), else null.
+     */
     fun spaceToJoin(roomId: String, personId: String): String? =
-        store.voiceRoom(roomId)?.spaceId?.takeIf { s -> deps.personInSpace(s, personId) }
+        store.voiceRoom(roomId)?.spaceId?.takeIf { s -> deps.personInSpace(s, personId) && deps.access.canSeeRoom(roomId, personId) }
 
     /**
-     * The room for `{id}` when the caller (a person) is a member of its space and its creator or the space admin; else
-     * answers 404 or 403 `not_owner` and returns null.
+     * The room for `{id}` when the caller (a person) may see it and is its creator, the space admin or holds Manage
+     * channels; else answers 404 or 403 `not_owner` and returns null.
      */
     suspend fun ApplicationCall.manageable(): Pair<VoiceRoomRow, String>? {
         val me = principal<DevicePrincipal>()!!.personId
         val row = store.voiceRoom(parameters["id"]!!)
         val space = row?.let { store.space(it.spaceId) }
-        if (row == null || space == null || store.members(space.id).none { it.id == me }) {
+        if (row == null || space == null || store.members(space.id).none { it.id == me } || !deps.access.canSeeRoom(row.id, me)) {
             error(HttpStatusCode.NotFound, "not_found")
             return null
         }
-        if (row.creatorId != me && space.adminId != me) {
+        if (row.creatorId != me && space.adminId != me && Permission.MANAGE_CHANNELS !in deps.access.permissions(space.id, me)) {
             error(HttpStatusCode.Forbidden, "not_owner")
             return null
         }
@@ -313,16 +320,17 @@ fun Route.voiceRoutes(deps: RelayDeps) {
             val me = call.principal<DevicePrincipal>()!!.personId
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@get call.error(HttpStatusCode.NotFound, "not_found")
-            call.respond(store.voiceRoomsIn(space.id).map { deps.voiceRoomView(it) })
+            call.respond(deps.access.visibleRooms(space.id, me).map { deps.voiceRoomView(it) })
         }
 
         post("/v1/spaces/{id}/voice-rooms") {
             val me = call.principal<DevicePrincipal>()!!.personId
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@post call.error(HttpStatusCode.NotFound, "not_found")
-            val name = validSpaceName(call.receive<CreateVoiceRoomRequest>().name)
-                ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
-            val row = store.createVoiceRoom(space.id, me, name, deps.clock.nowMs())
+            val req = call.receive<CreateVoiceRoomRequest>()
+            val name = validSpaceName(req.name) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
+            val category = deps.categoryForNew(space.id, req.categoryId, me) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_category")
+            val row = store.createVoiceRoom(space.id, me, name, deps.clock.nowMs(), category)
                 ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
             emitVoiceRoomChanged(deps, row)
             call.respond(HttpStatusCode.Created, deps.voiceRoomView(row))
@@ -340,9 +348,10 @@ fun Route.voiceRoutes(deps: RelayDeps) {
 
         delete("/v1/voice-rooms/{id}") {
             val (row, _) = call.manageable() ?: return@delete
+            val audience = deps.access.roomAudience(row.id)
             if (!store.deleteVoiceRoom(row.id)) return@delete call.error(HttpStatusCode.NotFound, "not_found")
             deps.voice.closeRoom(row.id)
-            deps.emitToPeople(store.members(row.spaceId).map { it.id }, RelayEvent.VoiceRoomDeleted(row.spaceId, row.id))
+            deps.emitToPeople(audience, RelayEvent.VoiceRoomDeleted(row.spaceId, row.id))
             call.respond(HttpStatusCode.NoContent)
         }
 

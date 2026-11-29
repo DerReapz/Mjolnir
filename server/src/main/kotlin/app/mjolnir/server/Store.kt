@@ -1,6 +1,8 @@
 package app.mjolnir.server
 
+import app.mjolnir.protocol.Access
 import app.mjolnir.protocol.ChatKind
+import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.Attachment
@@ -135,9 +137,65 @@ data class EndedRoom(val ownerId: String, val guestId: String?, val fileIdsToDel
 const val DEFAULT_CHANNEL = "general"
 const val DEFAULT_VOICE_ROOM = "Lounge"
 
-data class VoiceRoomRow(val id: String, val spaceId: String, val name: String, val creatorId: String, val createdAtMs: Long)
+/** [categoryId] is null only before the servers migration ran; [access] is the room's own lock (null: its category's). */
+data class VoiceRoomRow(
+    val id: String, val spaceId: String, val name: String, val creatorId: String, val createdAtMs: Long,
+    val categoryId: String? = null, val position: Int = 0, val access: Access? = null,
+)
 
-data class ChatRow(val id: String, val spaceId: String, val name: String, val ownerId: String, val createdAtMs: Long, val rev: Long, val kind: ChatKind = ChatKind.PRIVATE)
+/** [categoryId] is null only before the servers migration ran; [access] is the chat's own lock (null: its category's). */
+data class ChatRow(
+    val id: String, val spaceId: String, val name: String, val ownerId: String, val createdAtMs: Long, val rev: Long,
+    val kind: ChatKind = ChatKind.PRIVATE, val categoryId: String? = null, val position: Int = 0, val access: Access? = null,
+)
+
+/** A category of a space; [position] orders the space's categories (0 first); [access] null is open. */
+data class CategoryRow(val id: String, val spaceId: String, val name: String, val position: Int, val access: Access?)
+
+/** A role of a space; [position] 0 is the Admin role, @everyone is last; [builtIn] is [ROLE_ADMIN], [ROLE_EVERYONE] or null. */
+data class RoleRow(
+    val id: String, val spaceId: String, val name: String, val color: String, val position: Int,
+    val showSeparately: Boolean, val permissions: Set<Permission>, val builtIn: String?,
+)
+
+const val ROLE_ADMIN = "admin"
+const val ROLE_EVERYONE = "everyone"
+const val DEFAULT_CATEGORY = "General"
+
+/** What [Store.deleteCategory] did. */
+enum class CategoryDelete { DELETED, NOT_EMPTY, NOT_FOUND }
+
+private fun permissionsText(p: Set<Permission>): String = Permission.entries.filter { it in p }.joinToString(",") { it.name }
+private fun permissionsOf(text: String?): Set<Permission> =
+    text.orEmpty().split(',').mapNotNullTo(LinkedHashSet()) { n -> Permission.entries.firstOrNull { it.name == n } }
+private fun accessText(a: Access?): String? = a?.let { MjolnirJson.encodeToString(Access.serializer(), it) }
+private fun accessOf(text: String?): Access? = text?.let { MjolnirJson.decodeFromString(Access.serializer(), it) }
+
+/**
+ * On the first start against a database from before servers (a `spaces` table but no `categories` table), copies it to
+ * `<dataDir>/mjolnir.pre-servers.db` the way [backupBeforeAccounts] does (`VACUUM INTO` a `.tmp`, then an atomic rename),
+ * before any schema change. Skipped if that file exists; a database without spaces is never backed up. Returns whether
+ * the database is from before servers (so the one-off steps of the move run).
+ */
+fun backupBeforeServers(conn: Connection, dataDir: File?): Boolean {
+    fun tableExists(name: String) = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").use {
+        it.setString(1, name)
+        it.executeQuery().use { rs -> rs.next() }
+    }
+    if (tableExists("categories") || !tableExists("spaces")) return false
+    if (dataDir == null) return true
+    val target = File(dataDir, "mjolnir.pre-servers.db")
+    if (target.exists()) return true
+    dataDir.mkdirs()
+    val tmp = File(dataDir, "mjolnir.pre-servers.db.tmp")
+    Files.deleteIfExists(tmp.toPath())
+    conn.prepareStatement("VACUUM INTO ?").use {
+        it.setString(1, tmp.absolutePath)
+        it.execute()
+    }
+    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    return true
+}
 
 data class ChatInviteRow(
     val id: String,
@@ -230,10 +288,15 @@ private const val STALE_PAIRING_MS = 86_400_000L
 
 class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     private val conn: Connection = DriverManager.getConnection(jdbcUrl)
+    /** Blob ids staged by the running transaction, and those released by commits awaiting [takeFreedBlobs]. */
+    private val stagedBlobs = ArrayList<String>()
+    private val freedBlobs = ArrayList<String>()
 
     init {
         // Before any schema change, so a pre-accounts database is copied untouched.
         if (dataDir != null) backupBeforeAccounts(conn, dataDir)
+        // Likewise for a database from before servers (categories and roles).
+        val preServers = backupBeforeServers(conn, dataDir)
         conn.createStatement().use {
             it.executeUpdate(
                 """CREATE TABLE IF NOT EXISTS devices(
@@ -457,6 +520,94 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             }
         }
         if (!hasAckedAt) conn.createStatement().use { it.executeUpdate("ALTER TABLE files ADD COLUMN acked_at INTEGER NULL") }
+        // Servers: categories hold every chat and voice room; roles carry permissions; locks are an Access as JSON.
+        conn.createStatement().use {
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS categories(
+                    id TEXT PRIMARY KEY,
+                    space_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    access_json TEXT NULL,
+                    created_at INTEGER NOT NULL)"""
+            )
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS categories_space ON categories(space_id)")
+            it.executeUpdate(
+                // permissions: comma-separated Permission names; built_in: 'admin', 'everyone' or NULL.
+                """CREATE TABLE IF NOT EXISTS roles(
+                    id TEXT PRIMARY KEY,
+                    space_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    color TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    show_separately INTEGER NOT NULL DEFAULT 0,
+                    permissions TEXT NOT NULL DEFAULT '',
+                    built_in TEXT NULL,
+                    created_at INTEGER NOT NULL)"""
+            )
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS roles_space ON roles(space_id)")
+            it.executeUpdate(
+                // person_id: a person id. The Admin role is never stored here (it is the space's admin_id), nor @everyone.
+                """CREATE TABLE IF NOT EXISTS member_roles(
+                    space_id TEXT NOT NULL,
+                    person_id TEXT NOT NULL,
+                    role_id TEXT NOT NULL,
+                    PRIMARY KEY(space_id, person_id, role_id))"""
+            )
+        }
+        for (t in listOf("chats", "voice_rooms")) {
+            addColumnIfMissing(t, "category_id", "TEXT NULL")
+            addColumnIfMissing(t, "position", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(t, "access_json", "TEXT NULL")
+        }
+        moveToServers(preServers, System.currentTimeMillis())
+    }
+
+    /**
+     * Gives every space its "General" category (holding every chat and voice room without one, in their old order), its
+     * Admin role and its @everyone role (with Create invites), where missing; idempotent. A database from before servers
+     * ([preServers]) also has its pending space join codes retired: they stop working.
+     */
+    private fun moveToServers(preServers: Boolean, nowMs: Long) = transaction {
+        val spaces = conn.createStatement().use { st ->
+            st.executeQuery("SELECT id FROM spaces ORDER BY created_at, id").use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
+        for (spaceId in spaces) {
+            ensureServerDefaults(spaceId, nowMs)
+            val general = firstCategoryId(spaceId)
+            for (t in listOf("chats", "voice_rooms")) {
+                val orphans = conn.prepareStatement("SELECT id FROM $t WHERE space_id=? AND category_id IS NULL ORDER BY created_at, id").use { st ->
+                    st.setString(1, spaceId)
+                    st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+                }
+                if (orphans.isEmpty()) continue
+                val start = nextPosition(t, general)
+                orphans.forEachIndexed { i, id -> update("UPDATE $t SET category_id=?, position=? WHERE id=?", general, start + i, id) }
+            }
+        }
+        if (preServers) update("DELETE FROM pairings WHERE kind='SPACE_INVITE' AND state IN ('PENDING','CLAIMED')")
+    }
+
+    /** Creates [spaceId]'s "General" category and its built-in roles, those that are missing. */
+    private fun ensureServerDefaults(spaceId: String, nowMs: Long) {
+        if (categoryRows("space_id=?", spaceId).isEmpty()) {
+            update("INSERT INTO categories(id,space_id,name,position,access_json,created_at) VALUES(?,?,?,0,NULL,?)", newId(), spaceId, DEFAULT_CATEGORY, nowMs)
+        }
+        val roles = roleRows("space_id=?", spaceId)
+        if (roles.none { it.builtIn == ROLE_ADMIN }) {
+            update("UPDATE roles SET position=position+1 WHERE space_id=?", spaceId)
+            update(
+                "INSERT INTO roles(id,space_id,name,color,position,show_separately,permissions,built_in,created_at) VALUES(?,?,?,?,0,1,?,?,?)",
+                newId(), spaceId, "Admin", "amber", permissionsText(Permission.entries.toSet()), ROLE_ADMIN, nowMs,
+            )
+        }
+        if (roles.none { it.builtIn == ROLE_EVERYONE }) {
+            val last = roleRows("space_id=?", spaceId).maxOf { it.position }
+            update(
+                "INSERT INTO roles(id,space_id,name,color,position,show_separately,permissions,built_in,created_at) VALUES(?,?,?,?,?,0,?,?,?)",
+                newId(), spaceId, "@everyone", "blue", last + 1, permissionsText(setOf(Permission.CREATE_INVITES)), ROLE_EVERYONE, nowMs,
+            )
+        }
     }
 
     /** Additive upgrade for relays whose database predates [column]. */
@@ -802,6 +953,13 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         update("UPDATE spaces SET admin_id=? WHERE admin_id=?", a, d)
         spaces += ids("SELECT space_id FROM voice_rooms WHERE creator_id=?", d)
         update("UPDATE voice_rooms SET creator_id=? WHERE creator_id=?", a, d)
+        // Roles: held once per (space, person, role); locks naming the device name the person.
+        update(
+            """DELETE FROM member_roles WHERE person_id=? AND EXISTS (SELECT 1 FROM member_roles o
+               WHERE o.space_id=member_roles.space_id AND o.role_id=member_roles.role_id AND o.person_id=?)""", d, a,
+        )
+        update("UPDATE member_roles SET person_id=? WHERE person_id=?", a, d)
+        for (sp in spaces) rewriteAccess(sp) { x -> if (d in x.personIds) x.copy(personIds = x.personIds.map { if (it == d) a else it }.distinct()) else x }
 
         // Chat members: one row per (chat, person); earliest joined_at, the further read and seen markers, muted if either was.
         class Member(val chatId: String, val joinedAt: Long, val readRev: Long, val readAt: Long?, val seenRev: Long, val seenAt: Long?, val muted: Boolean)
@@ -1132,6 +1290,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeUpdate()
         }
         addMember(row.id, adminId, nowMs)
+        ensureServerDefaults(row.id, nowMs)
         createChat(row.id, adminId, DEFAULT_CHANNEL, nowMs, ChatKind.OPEN)
         update("UPDATE spaces SET default_channel_done=1 WHERE id=?", row.id)
         createVoiceRoom(row.id, adminId, DEFAULT_VOICE_ROOM, nowMs)
@@ -1160,14 +1319,21 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
 
     // ---- Voice rooms ----
 
-    private fun ResultSet.toVoiceRoom() = VoiceRoomRow(getString("id"), getString("space_id"), getString("name"), getString("creator_id"), getLong("created_at"))
+    private fun ResultSet.toVoiceRoom() = VoiceRoomRow(getString("id"), getString("space_id"), getString("name"), getString("creator_id"), getLong("created_at"),
+        getString("category_id"), getInt("position"), accessOf(getString("access_json")))
 
-    /** Creates a voice room in [spaceId]; null unless [creatorId] is a member of that space. */
+    /**
+     * Creates a voice room in [spaceId], last in [categoryId] (default: the space's first category); null unless
+     * [creatorId] is a member of that space and the category is the space's.
+     */
     @Synchronized
-    fun createVoiceRoom(spaceId: String, creatorId: String, name: String, nowMs: Long): VoiceRoomRow? = transaction {
+    fun createVoiceRoom(spaceId: String, creatorId: String, name: String, nowMs: Long, categoryId: String? = null): VoiceRoomRow? = transaction {
         if (!isSpaceMember(spaceId, creatorId)) return@transaction null
-        val row = VoiceRoomRow(newId(), spaceId, name, creatorId, nowMs)
-        update("INSERT INTO voice_rooms(id,space_id,name,creator_id,created_at) VALUES(?,?,?,?,?)", row.id, spaceId, name, creatorId, nowMs)
+        val category = categoryId ?: firstCategoryId(spaceId)
+        if (category(category)?.spaceId != spaceId) return@transaction null
+        val row = VoiceRoomRow(newId(), spaceId, name, creatorId, nowMs, category, nextPosition("voice_rooms", category))
+        update("INSERT INTO voice_rooms(id,space_id,name,creator_id,created_at,category_id,position) VALUES(?,?,?,?,?,?,?)",
+            row.id, spaceId, name, creatorId, nowMs, category, row.position)
         row
     }
 
@@ -1180,7 +1346,10 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
 
     @Synchronized
     fun voiceRoomsIn(spaceId: String): List<VoiceRoomRow> =
-        conn.prepareStatement("SELECT * FROM voice_rooms WHERE space_id=? ORDER BY created_at, id").use {
+        conn.prepareStatement(
+            """SELECT r.* FROM voice_rooms r LEFT JOIN categories c ON c.id=r.category_id WHERE r.space_id=?
+               ORDER BY c.position, r.position, r.created_at, r.id"""
+        ).use {
             it.setString(1, spaceId)
             it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toVoiceRoom()) } }
         }
@@ -1274,18 +1443,20 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     enum class Removed { REMOVED, NOT_MEMBER, NOT_ADMIN, ADMIN_MUST_TRANSFER }
 
     /**
-     * Removes person [deviceId] on behalf of person [actingId]: one may remove oneself, the admin may remove others.
+     * Removes person [deviceId] on behalf of person [actingId]: one may remove oneself, the admin may remove others, and so
+     * may anyone when [moderated] (the route checked Kick members and the role hierarchy).
      * The admin can never be removed, so a space always keeps an admin who is a member. Checked and written
      * under one lock, so a transfer racing a leave cannot orphan the admin seat.
      */
     @Synchronized
-    fun removeMember(spaceId: String, deviceId: String, actingId: String, nowMs: Long): SpaceRemoval = transaction {
+    fun removeMember(spaceId: String, deviceId: String, actingId: String, nowMs: Long, moderated: Boolean = false): SpaceRemoval = transaction {
         val space = space(spaceId) ?: return@transaction SpaceRemoval(Removed.NOT_MEMBER)
         if (deviceId == space.adminId) return@transaction SpaceRemoval(Removed.ADMIN_MUST_TRANSFER)
-        if (actingId != deviceId && actingId != space.adminId) return@transaction SpaceRemoval(Removed.NOT_ADMIN)
+        if (actingId != deviceId && actingId != space.adminId && !moderated) return@transaction SpaceRemoval(Removed.NOT_ADMIN)
         val removed = conn.prepareStatement("DELETE FROM space_members WHERE space_id=? AND device_id=?").use {
             it.setString(1, spaceId); it.setString(2, deviceId); it.executeUpdate() > 0
         }
+        update("DELETE FROM member_roles WHERE space_id=? AND person_id=?", spaceId, deviceId)
         if (removed) SpaceRemoval(Removed.REMOVED, onLeftSpace(spaceId, deviceId, nowMs, actingId)) else SpaceRemoval(Removed.NOT_MEMBER)
     }
 
@@ -1306,14 +1477,244 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         update("DELETE FROM voice_rooms WHERE space_id=?", id)
         conn.prepareStatement("DELETE FROM space_members WHERE space_id=?").use { it.setString(1, id); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pairings WHERE space_id=?").use { it.setString(1, id); it.executeUpdate() }
+        update("DELETE FROM categories WHERE space_id=?", id)
+        update("DELETE FROM roles WHERE space_id=?", id)
+        update("DELETE FROM member_roles WHERE space_id=?", id)
         conn.prepareStatement("DELETE FROM spaces WHERE id=?").use { it.setString(1, id); it.executeUpdate() }
         DeletedSpace(ids, chats, invites)
     }
 
+
+    // ---- Servers: categories, roles, placement and locks ----
+
+    private fun ResultSet.toCategory() = CategoryRow(getString("id"), getString("space_id"), getString("name"), getInt("position"), accessOf(getString("access_json")))
+
+    private fun ResultSet.toRole() = RoleRow(
+        getString("id"), getString("space_id"), getString("name"), getString("color"), getInt("position"),
+        getInt("show_separately") != 0, permissionsOf(getString("permissions")), getString("built_in"),
+    )
+
+    private fun categoryRows(where: String, vararg args: String): List<CategoryRow> =
+        conn.prepareStatement("SELECT * FROM categories WHERE $where ORDER BY position, created_at, id").use { st ->
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toCategory()) } }
+        }
+
+    private fun roleRows(where: String, vararg args: String): List<RoleRow> =
+        conn.prepareStatement("SELECT * FROM roles WHERE $where ORDER BY position, created_at, id").use { st ->
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toRole()) } }
+        }
+
+    /** The next free position at the end of [categoryId] in [table] (`chats` or `voice_rooms`). */
+    private fun nextPosition(table: String, categoryId: String): Int =
+        conn.prepareStatement("SELECT COALESCE(MAX(position)+1, 0) FROM $table WHERE category_id=?").use {
+            it.setString(1, categoryId); it.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+        }
+
+    /** The id of [spaceId]'s first category, made ("General") if it has none. */
+    private fun firstCategoryId(spaceId: String): String {
+        categoryRows("space_id=?", spaceId).firstOrNull()?.let { return it.id }
+        ensureServerDefaults(spaceId, System.currentTimeMillis())
+        return categoryRows("space_id=?", spaceId).first().id
+    }
+
+    /** Puts [ids] in that order at positions 0.. in [table]. */
+    private fun renumber(table: String, ids: List<String>) {
+        ids.forEachIndexed { i, id -> update("UPDATE $table SET position=? WHERE id=?", i, id) }
+    }
+
+    /** [list] with [id] moved to [index] (clamped). */
+    private fun moved(list: List<String>, id: String, index: Int): List<String> {
+        val rest = list.filter { it != id }
+        return rest.toMutableList().apply { add(index.coerceIn(0, rest.size), id) }
+    }
+
+    /** The categories of [spaceId], in order. */
+    @Synchronized
+    fun categoriesIn(spaceId: String): List<CategoryRow> = categoryRows("space_id=?", spaceId)
+
+    @Synchronized
+    fun category(id: String): CategoryRow? = categoryRows("id=?", id).firstOrNull()
+
+    /** Adds a category last in [spaceId]. */
+    @Synchronized
+    fun createCategory(spaceId: String, name: String, nowMs: Long): CategoryRow = transaction {
+        val position = categoryRows("space_id=?", spaceId).size
+        val row = CategoryRow(newId(), spaceId, name, position, null)
+        update("INSERT INTO categories(id,space_id,name,position,access_json,created_at) VALUES(?,?,?,?,NULL,?)", row.id, spaceId, name, position, nowMs)
+        row
+    }
+
+    @Synchronized
+    fun renameCategory(id: String, name: String): Boolean = update("UPDATE categories SET name=? WHERE id=?", name, id) > 0
+
+    /** Moves category [id] to [position] among its space's categories (clamped), renumbering the rest. */
+    @Synchronized
+    fun moveCategory(id: String, position: Int) = transaction {
+        val row = category(id) ?: return@transaction
+        renumber("categories", moved(categoryRows("space_id=?", row.spaceId).map { it.id }, id, position))
+    }
+
+    /** Locks category [id] to [access], or unlocks it (null). */
+    @Synchronized
+    fun setCategoryAccess(id: String, access: Access?): Boolean = update("UPDATE categories SET access_json=? WHERE id=?", accessText(access), id) > 0
+
+    /** Deletes an empty category (no chat or voice room in it); the rest are renumbered. */
+    @Synchronized
+    fun deleteCategory(id: String): CategoryDelete = transaction {
+        val row = category(id) ?: return@transaction CategoryDelete.NOT_FOUND
+        val used = listOf("chats", "voice_rooms").any { t ->
+            conn.prepareStatement("SELECT 1 FROM $t WHERE category_id=? LIMIT 1").use { it.setString(1, id); it.executeQuery().use { rs -> rs.next() } }
+        }
+        if (used) return@transaction CategoryDelete.NOT_EMPTY
+        update("DELETE FROM categories WHERE id=?", id)
+        renumber("categories", categoryRows("space_id=?", row.spaceId).map { it.id })
+        CategoryDelete.DELETED
+    }
+
+    /**
+     * Moves a chat ([table] `chats`) or voice room (`voice_rooms`) [id] to [categoryId] (null: stays) at [position]
+     * (null: last when it changes category, else where it is), renumbering both categories. The caller checked that the
+     * category is of the same space.
+     */
+    @Synchronized
+    fun place(table: String, id: String, categoryId: String?, position: Int?) = transaction {
+        require(table == "chats" || table == "voice_rooms")
+        val (from, current) = conn.prepareStatement("SELECT category_id, position FROM $table WHERE id=?").use {
+            it.setString(1, id); it.executeQuery().use { rs -> if (rs.next()) rs.getString(1) to rs.getInt(2) else return@transaction }
+        }
+        val to = categoryId ?: from ?: return@transaction
+        fun idsIn(c: String) = conn.prepareStatement("SELECT id FROM $table WHERE category_id=? ORDER BY position, created_at, id").use {
+            it.setString(1, c); it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
+        val target = idsIn(to)
+        val index = position ?: if (to == from) current else target.size
+        update("UPDATE $table SET category_id=? WHERE id=?", to, id)
+        renumber(table, moved(target, id, index))
+        if (from != null && from != to) renumber(table, idsIn(from))
+    }
+
+    /** Locks a chat or voice room ([table] as in [place]) to [access], or makes it follow its category (null). */
+    @Synchronized
+    fun setItemAccess(table: String, id: String, access: Access?): Boolean {
+        require(table == "chats" || table == "voice_rooms")
+        return update("UPDATE $table SET access_json=? WHERE id=?", accessText(access), id) > 0
+    }
+
+    /** The roles of [spaceId], top first: Admin, the space's own in their order, @everyone. */
+    @Synchronized
+    fun rolesIn(spaceId: String): List<RoleRow> = roleRows("space_id=?", spaceId)
+
+    @Synchronized
+    fun role(id: String): RoleRow? = roleRows("id=?", id).firstOrNull()
+
+    /** Adds a role just above @everyone; null when [spaceId] already has [maxRoles] roles (built-ins included). */
+    @Synchronized
+    fun createRole(
+        spaceId: String, name: String, color: String, permissions: Set<Permission>, showSeparately: Boolean, nowMs: Long,
+        maxRoles: Int = Limits.MAX_ROLES_PER_SPACE,
+    ): RoleRow? = transaction {
+        val roles = roleRows("space_id=?", spaceId)
+        if (roles.size >= maxRoles) return@transaction null
+        val everyone = roles.firstOrNull { it.builtIn == ROLE_EVERYONE }
+        val position = everyone?.position ?: (roles.maxOfOrNull { it.position + 1 } ?: 1)
+        if (everyone != null) update("UPDATE roles SET position=? WHERE id=?", everyone.position + 1, everyone.id)
+        val row = RoleRow(newId(), spaceId, name, color, position, showSeparately, permissions, null)
+        update(
+            "INSERT INTO roles(id,space_id,name,color,position,show_separately,permissions,built_in,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)",
+            row.id, spaceId, name, color, position, if (showSeparately) 1 else 0, permissionsText(permissions), nowMs,
+        )
+        row
+    }
+
+    /** Changes the given fields of role [id]; returns the role as it now is. */
+    @Synchronized
+    fun updateRole(id: String, name: String?, color: String?, permissions: Set<Permission>?, showSeparately: Boolean?): RoleRow? = transaction {
+        name?.let { update("UPDATE roles SET name=? WHERE id=?", it, id) }
+        color?.let { update("UPDATE roles SET color=? WHERE id=?", it, id) }
+        permissions?.let { update("UPDATE roles SET permissions=? WHERE id=?", permissionsText(it), id) }
+        showSeparately?.let { update("UPDATE roles SET show_separately=? WHERE id=?", if (it) 1 else 0, id) }
+        role(id)
+    }
+
+    /** Deletes role [id]: nobody holds it any more and it leaves every access list of its space; the rest are renumbered. */
+    @Synchronized
+    fun deleteRole(id: String): Boolean = transaction {
+        val row = role(id) ?: return@transaction false
+        update("DELETE FROM roles WHERE id=?", id)
+        update("DELETE FROM member_roles WHERE role_id=?", id)
+        rewriteAccess(row.spaceId) { a -> a.copy(roleIds = a.roleIds - id) }
+        renumber("roles", roleRows("space_id=?", row.spaceId).map { it.id })
+        true
+    }
+
+    /** Puts the space's own roles in the order of [ids] (exactly those roles), between Admin and @everyone. */
+    @Synchronized
+    fun orderRoles(spaceId: String, ids: List<String>) = transaction {
+        val roles = roleRows("space_id=?", spaceId)
+        val admin = roles.filter { it.builtIn == ROLE_ADMIN }.map { it.id }
+        val everyone = roles.filter { it.builtIn == ROLE_EVERYONE }.map { it.id }
+        renumber("roles", admin + ids + everyone)
+    }
+
+    /** Person id -> the ids of the space's own roles they hold, top first (built-ins are never stored). */
+    @Synchronized
+    fun memberRoles(spaceId: String): Map<String, List<String>> =
+        conn.prepareStatement(
+            """SELECT m.person_id, m.role_id FROM member_roles m JOIN roles r ON r.id=m.role_id
+               WHERE m.space_id=? ORDER BY r.position, r.id"""
+        ).use {
+            it.setString(1, spaceId)
+            it.executeQuery().use { rs ->
+                val out = LinkedHashMap<String, MutableList<String>>()
+                while (rs.next()) out.getOrPut(rs.getString(1)) { mutableListOf() } += rs.getString(2)
+                out
+            }
+        }
+
+    /** The ids of the space's own roles [personId] holds, top first. */
+    @Synchronized
+    fun roleIdsOf(spaceId: String, personId: String): List<String> = memberRoles(spaceId)[personId].orEmpty()
+
+    /** Replaces the roles [personId] holds in [spaceId] with [roleIds] (the space's own roles; the caller checked them). */
+    @Synchronized
+    fun setMemberRoles(spaceId: String, personId: String, roleIds: Collection<String>) = transaction {
+        update("DELETE FROM member_roles WHERE space_id=? AND person_id=?", spaceId, personId)
+        roleIds.toSet().forEach { update("INSERT INTO member_roles(space_id,person_id,role_id) VALUES(?,?,?)", spaceId, personId, it) }
+    }
+
+    /** Rewrites every lock in [spaceId] (categories, chats, voice rooms) through [change]. */
+    private fun rewriteAccess(spaceId: String, change: (Access) -> Access) {
+        for (t in listOf("categories", "chats", "voice_rooms")) {
+            val rows = conn.prepareStatement("SELECT id, access_json FROM $t WHERE space_id=? AND access_json IS NOT NULL").use {
+                it.setString(1, spaceId)
+                it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1) to rs.getString(2)) } }
+            }
+            for ((id, json) in rows) {
+                val before = accessOf(json) ?: continue
+                val after = change(before)
+                if (after != before) update("UPDATE $t SET access_json=? WHERE id=?", accessText(after), id)
+            }
+        }
+    }
+
+    /** The chat of the message that file [fileId] is attached to, if it is a chat attachment. */
+    @Synchronized
+    fun chatOfFile(fileId: String): String? =
+        conn.prepareStatement("SELECT m.chat_id FROM files f JOIN chat_messages m ON m.id=f.chat_message_id WHERE f.id=?").use {
+            it.setString(1, fileId); it.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+        }
+
+    /** True when person [personId] is a member of [spaceId]. */
+    @Synchronized
+    fun isMember(spaceId: String, personId: String): Boolean = isSpaceMember(spaceId, personId)
+
     // ---- Chats ----
 
     private fun ResultSet.toChat() = ChatRow(getString("id"), getString("space_id"), getString("name"), getString("owner_id"), getLong("created_at"), getLong("rev"),
-        getString("kind").let { v -> ChatKind.entries.firstOrNull { it.name == v } ?: ChatKind.PRIVATE })
+        getString("kind").let { v -> ChatKind.entries.firstOrNull { it.name == v } ?: ChatKind.PRIVATE },
+        getString("category_id"), getInt("position"), accessOf(getString("access_json")))
 
     private fun ResultSet.toInvite() = ChatInviteRow(
         getString("id"), getString("chat_id"), getString("invitee_id"), getString("inviter_id"),
@@ -1340,7 +1741,10 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
 
     private fun chatsIn(spaceId: String): List<ChatRow> =
-        conn.prepareStatement("SELECT * FROM chats WHERE space_id=? ORDER BY created_at, id").use {
+        conn.prepareStatement(
+            """SELECT ch.* FROM chats ch LEFT JOIN categories c ON c.id=ch.category_id WHERE ch.space_id=?
+               ORDER BY c.position, ch.position, ch.created_at, ch.id"""
+        ).use {
             it.setString(1, spaceId); it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toChat()) } }
         }
 
@@ -1349,12 +1753,18 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         st.executeUpdate()
     }
 
-    /** Creates a chat in [spaceId] with [ownerId] as its first member; null unless [ownerId] is in that space. */
+    /**
+     * Creates a chat in [spaceId] with [ownerId] as its first member, last in [categoryId] (default: the space's first
+     * category); null unless [ownerId] is in that space and the category is the space's.
+     */
     @Synchronized
-    fun createChat(spaceId: String, ownerId: String, name: String, nowMs: Long, kind: ChatKind = ChatKind.PRIVATE): ChatRow? = transaction {
+    fun createChat(spaceId: String, ownerId: String, name: String, nowMs: Long, kind: ChatKind = ChatKind.PRIVATE, categoryId: String? = null): ChatRow? = transaction {
         if (!isSpaceMember(spaceId, ownerId)) return@transaction null
-        val row = ChatRow(newId(), spaceId, name, ownerId, nowMs, 0, kind)
-        update("INSERT INTO chats(id,space_id,name,owner_id,created_at,rev,kind) VALUES(?,?,?,?,?,0,?)", row.id, spaceId, name, ownerId, nowMs, kind.name)
+        val category = categoryId ?: firstCategoryId(spaceId)
+        if (category(category)?.spaceId != spaceId) return@transaction null
+        val row = ChatRow(newId(), spaceId, name, ownerId, nowMs, 0, kind, category, nextPosition("chats", category))
+        update("INSERT INTO chats(id,space_id,name,owner_id,created_at,rev,kind,category_id,position) VALUES(?,?,?,?,?,0,?,?,?)",
+            row.id, spaceId, name, ownerId, nowMs, kind.name, category, row.position)
         if (kind == ChatKind.OPEN) {
             // An open chat holds the whole space, silently: nobody "joined" it, it was there when they looked. Each member's
             // tenure is its time in the space (the creator's too), so owner hand-off follows who has been there longest.
@@ -1398,8 +1808,8 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     fun chatsOf(spaceId: String, deviceId: String, isAdmin: Boolean): List<ChatRow> =
         if (isAdmin) chatsIn(spaceId)
         else conn.prepareStatement(
-            """SELECT c.* FROM chats c JOIN chat_members m ON m.chat_id=c.id
-               WHERE c.space_id=? AND m.device_id=? ORDER BY c.created_at, c.id"""
+            """SELECT c.* FROM chats c JOIN chat_members m ON m.chat_id=c.id LEFT JOIN categories k ON k.id=c.category_id
+               WHERE c.space_id=? AND m.device_id=? ORDER BY k.position, c.position, c.created_at, c.id"""
         ).use {
             it.setString(1, spaceId); it.setString(2, deviceId)
             it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toChat()) } }
@@ -2326,9 +2736,6 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         return conn.createStatement().use { st -> st.executeQuery("SELECT COUNT(*) FROM $table").use { rs -> rs.next(); rs.getInt(1) } }
     }
 
-    /** Blob ids staged by the running transaction, and those released by commits awaiting [takeFreedBlobs]. */
-    private val stagedBlobs = ArrayList<String>()
-    private val freedBlobs = ArrayList<String>()
 
     private inline fun <T> transaction(block: () -> T): T {
         if (!conn.autoCommit) return block()

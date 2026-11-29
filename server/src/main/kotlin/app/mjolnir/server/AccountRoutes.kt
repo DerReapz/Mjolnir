@@ -74,8 +74,7 @@ internal fun adoptLegacyDevice(deps: RelayDeps, device: DeviceRow, accountId: St
     merged.spaces.forEach { emitSpaceChanged(deps, it) }
     merged.chats.forEach { chatId ->
         val chat = store.chat(chatId) ?: return@forEach
-        val audience = store.chatMembers(chatId).map { it.id } + listOfNotNull(store.space(chat.spaceId)?.adminId)
-        deps.emitToPeople(audience, RelayEvent.ChatChanged(chatId, chat.rev))
+        deps.emitToPeople(deps.access.audience(chatId), RelayEvent.ChatChanged(chatId, chat.rev))
     }
     if (merged.inviteParties.isNotEmpty()) deps.emitToPeople(merged.inviteParties, RelayEvent.ChatInvitesChanged)
 }

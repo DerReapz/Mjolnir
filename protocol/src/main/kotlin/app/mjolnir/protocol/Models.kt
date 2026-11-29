@@ -1,8 +1,12 @@
 package app.mjolnir.protocol
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -111,7 +115,92 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val adminSilent: Boolean = false,
     /** Notices every member sees, such as an admin's PIN reset in this space (for 7 days after it). */
     val notices: List<SpaceNotice> = emptyList(),
+    /** The categories the viewer can see (one holding something they can see, or not locked away from them), in order. */
+    val categories: List<Category> = emptyList(),
+    /** Every role of the space, top first: the Admin role, then the admin-ordered roles, then @everyone. */
+    val roles: List<Role> = emptyList(),
+    /** What the viewer may do here: the union of their roles and @everyone (every permission for the admin). */
+    @Serializable(with = PermissionSetSerializer::class) val myPermissions: Set<Permission> = emptySet(),
+    /** Person id -> the role ids they hold, top first (the admin holds the Admin role; @everyone is implicit and never listed). */
+    val memberRoles: Map<String, List<String>> = emptyMap(),
 )
+
+/** What a role allows. Effective permissions are the union of a person's roles plus @everyone; the admin holds all. */
+@Serializable enum class Permission { MANAGE_CHANNELS, MANAGE_ROLES, CREATE_INVITES, KICK_MEMBERS, DELETE_MESSAGES }
+
+/** Decodes leniently: a permission this version doesn't know (a newer relay's) is skipped rather than failing the whole message. */
+object PermissionSetSerializer : KSerializer<Set<Permission>> {
+    private val names = ListSerializer(String.serializer())
+    override val descriptor: SerialDescriptor = names.descriptor
+    override fun serialize(encoder: Encoder, value: Set<Permission>) =
+        names.serialize(encoder, Permission.entries.filter { it in value }.map { it.name })
+    override fun deserialize(decoder: Decoder): Set<Permission> =
+        names.deserialize(decoder).mapNotNullTo(LinkedHashSet()) { n -> Permission.entries.firstOrNull { it.name == n } }
+}
+
+/**
+ * Who may see a locked category, channel or voice room: people holding any of [roleIds], and [personIds]; the admin and
+ * people with [Permission.MANAGE_CHANNELS] always may. An item with no access (null) is open to every member.
+ */
+@Serializable data class Access(val roleIds: List<String> = emptyList(), val personIds: List<String> = emptyList())
+
+/** A category of a space: a name (1–40 characters) and its [position] among the space's categories (0 first). */
+@Serializable data class Category(val id: String, val name: String, val position: Int, val access: Access? = null)
+
+/**
+ * A role of a space. [color] is one of [ROLE_COLORS]; [position] 0 is the top (the Admin role, always first), @everyone is
+ * always last. [builtIn] is `"admin"`, `"everyone"` or null for a role the space made.
+ */
+@Serializable data class Role(
+    val id: String,
+    val name: String,
+    val color: String,
+    val position: Int,
+    val showSeparately: Boolean,
+    @Serializable(with = PermissionSetSerializer::class) val permissions: Set<Permission>,
+    val builtIn: String? = null,
+)
+
+/** The colour tokens a role may take (the theme's swatches). */
+val ROLE_COLORS: List<String> = listOf("amber", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink")
+
+@Serializable data class CreateCategoryRequest(val name: String)
+/**
+ * Every field is optional and only the ones set are sent. A missing `access` leaves the lock as it is; the relay reads an
+ * explicit `"access": null` as unlock, which this class never sends (send a JSON object with it, see [UNLOCK_JSON]).
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class UpdateCategoryRequest(
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val name: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val position: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val access: Access? = null,
+)
+/** Moves or locks a chat or voice room; sent like [UpdateCategoryRequest] (only the fields set; unlock is [UNLOCK_JSON]). */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class PlacementRequest(
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val categoryId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val position: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val access: Access? = null,
+)
+/** The body that unlocks a category, chat or voice room (PATCH of a category, or a placement). */
+const val UNLOCK_JSON = """{"access":null}"""
+@Serializable data class CreateRoleRequest(
+    val name: String,
+    val color: String,
+    @Serializable(with = PermissionSetSerializer::class) val permissions: Set<Permission> = emptySet(),
+    val showSeparately: Boolean = false,
+)
+/** Only the fields set are sent and changed. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class UpdateRoleRequest(
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val name: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val color: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @Serializable(with = PermissionSetSerializer::class) val permissions: Set<Permission>? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val showSeparately: Boolean? = null,
+)
+/** The space's own roles, top first (the Admin role and @everyone keep their places and may be left out). */
+@Serializable data class RoleOrderRequest(val roleIds: List<String>)
+@Serializable data class MemberRolesRequest(val roleIds: List<String>)
 /** [adminName] and [personName] are current display names; [atEpochMs] is when it happened. */
 @Serializable data class SpaceNotice(val kind: String = "pin_reset", val adminName: String, val personName: String, val atEpochMs: Long)
 /** An admin sets a member's PIN, which the member must change at next sign-in. */
@@ -129,8 +218,15 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val participants: List<Peer> = emptyList(),
     val maxParticipants: Int = 8,
     val mutedIds: List<String> = emptyList(),
+    /** The category it is in (null from an older relay). */
+    val categoryId: String? = null,
+    /** Its own lock, which replaces its category's (null: it follows its category). */
+    val access: Access? = null,
+    /** Its order among the voice rooms of its category (0 first). */
+    val position: Int = 0,
 )
-@Serializable data class CreateVoiceRoomRequest(val name: String)
+/** [categoryId]: where a new room goes (default: the space's first category); ignored on rename. */
+@Serializable data class CreateVoiceRoomRequest(val name: String, val categoryId: String? = null)
 /**
  * The text frame on a voice socket (`/v1/voice/{roomId}`), sent on join and whenever the room's participants change.
  * [participants] are device ids; a device's index in the list is the speaker index on the audio frames it sends.
@@ -232,6 +328,12 @@ object ChatKindSerializer : KSerializer<ChatKind> {
     val lastMessage: ChatMessage?,
     val kind: ChatKind = ChatKind.PRIVATE,
     val muted: Boolean = false,
+    /** The category it is in (null from an older relay). */
+    val categoryId: String? = null,
+    /** Its own lock, which replaces its category's (null: it follows its category). */
+    val access: Access? = null,
+    /** Its order among the chats of its category (0 first). */
+    val position: Int = 0,
 )
 @Serializable data class ChatSync(
     val chatId: String,
@@ -262,7 +364,8 @@ object ChatKindSerializer : KSerializer<ChatKind> {
     val inviter: Peer,
     val state: InviteState,
 )
-@Serializable data class CreateChatRequest(val name: String)
+/** [categoryId]: where the new chat goes (default: the space's first category). */
+@Serializable data class CreateChatRequest(val name: String, val categoryId: String? = null)
 @Serializable data class RenameChatRequest(val name: String)
 @Serializable data class InviteRequest(val deviceId: String)
 @Serializable data class TransferOwnerRequest(val deviceId: String)

@@ -13,6 +13,7 @@ import app.mjolnir.protocol.InviteRequest
 import app.mjolnir.protocol.InviteState
 import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.MuteRequest
+import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.PostMessageRequest
 import app.mjolnir.protocol.ReadRequest
@@ -35,22 +36,42 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 
 /**
- * After person [personId] left a space (themself or removed by the admin): tells everyone who could see a changed or
- * deleted chat, plus the space admin, and every party whose invites went with it; each on every device.
+ * After person [personId] left a space (themself or removed): tells everyone who could see a changed or deleted chat,
+ * plus the space admin, and every party whose invites went with it; each on every device. [before] is who saw each chat
+ * before the removal: only they hear of it (the leaver included).
  */
-fun emitLeftSpace(deps: RelayDeps, adminId: String, personId: String, chats: LeftSpaceResult) {
+fun emitLeftSpace(deps: RelayDeps, adminId: String, personId: String, chats: LeftSpaceResult, before: Map<String, Set<String>>) {
     chats.changed.forEach { (chatId, audience) ->
         val rev = deps.store.chat(chatId)?.rev ?: return@forEach
         // The leaver's devices drop the chat at once; everyone else just re-syncs.
-        val others = (audience + adminId).toSet()
+        val saw = before[chatId].orEmpty()
+        val others = (audience + adminId).filterTo(LinkedHashSet()) { it in saw }
         if (personId in others) deps.emitToPeople(listOf(personId), RelayEvent.ChatDeleted(chatId))
-        deps.emitToPeople(others - personId, RelayEvent.ChatChanged(chatId, rev))
+        deps.emitToPeople((others - personId).filter { deps.access.canSeeChat(chatId, it) }, RelayEvent.ChatChanged(chatId, rev))
     }
-    chats.deleted.forEach { (chatId, audience) -> deps.emitToPeople(audience + adminId, RelayEvent.ChatDeleted(chatId)) }
+    chats.deleted.forEach { (chatId, audience) ->
+        deps.emitToPeople((audience + adminId).filter { it in before[chatId].orEmpty() }, RelayEvent.ChatDeleted(chatId))
+    }
     deps.emitToPeople(chats.invites, RelayEvent.ChatInvitesChanged)
 }
 
 private suspend fun ApplicationCall.error(status: HttpStatusCode, code: String) = respond(status, ErrorResponse(code))
+
+private fun chatPeer(store: Store, id: String): Peer = store.person(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC)
+
+private fun ChatMessageRow.toWire(store: Store) = ChatMessage(
+    id, chatId, chatPeer(store, authorId), rev, sentAtMs, editedAtMs, deleted, deletedByAdmin, if (deleted) null else text, event, mentions, createdRev, attachments,
+)
+
+/** [chat] as person [me] lists it. */
+fun chatSummary(deps: RelayDeps, chat: ChatRow, me: String): ChatSummary {
+    val store = deps.store
+    return ChatSummary(
+        chat.id, chat.spaceId, store.space(chat.spaceId)?.name.orEmpty(), chat.name, chat.ownerId, chat.rev,
+        store.readRev(chat.id, me), store.isChatMember(chat.id, me), store.lastChatMessage(chat.id)?.toWire(store),
+        chat.kind, store.isMuted(chat.id, me), chat.categoryId, chat.access, chat.position,
+    )
+}
 
 /** Answers 409 `not_for_open_channels` and returns true for an open chat: its members follow the space, not invites. */
 private suspend fun ApplicationCall.refuseOpen(chat: ChatRow): Boolean {
@@ -75,33 +96,30 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
     fun adminOf(chat: ChatRow): String? = store.space(chat.spaceId)?.adminId
 
-    /** Everyone who sees [chat]: its members and the space admin. */
-    fun audience(chat: ChatRow): Set<String> = (store.chatMembers(chat.id).map { it.id } + listOfNotNull(adminOf(chat))).toSet()
+    /** Everyone who sees [chat]: its members and the space admin, those whom its lock lets see it. */
+    fun audience(chat: ChatRow): Set<String> = deps.access.audience(chat.id)
 
-    /** 404 unless the caller is a member of the chat or the admin of its space (so existence never leaks). */
+    /**
+     * 404 unless the caller may see the chat: a member of it or the admin of its space, and let through by its lock (so
+     * existence never leaks).
+     */
     suspend fun ApplicationCall.access(chatId: String = parameters["id"]!!): Access? {
         val me = me(this)
         val chat = store.chat(chatId)
         val isAdmin = chat != null && adminOf(chat) == me
         val isMember = chat != null && store.isChatMember(chat.id, me)
-        if (chat == null || !(isAdmin || isMember)) {
+        if (chat == null || !(isAdmin || isMember) || !deps.access.canSeeChat(chat.id, me)) {
             error(HttpStatusCode.NotFound, "not_found")
             return null
         }
         return Access(chat, me, isAdmin, isMember)
     }
 
-    fun peer(id: String): Peer = store.person(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC)
+    fun peer(id: String): Peer = chatPeer(store, id)
 
-    fun ChatMessageRow.toWire() = ChatMessage(
-        id, chatId, peer(authorId), rev, sentAtMs, editedAtMs, deleted, deletedByAdmin, if (deleted) null else text, event, mentions, createdRev, attachments,
-    )
+    fun ChatMessageRow.toWire() = toWire(store)
 
-    fun summary(chat: ChatRow, me: String): ChatSummary = ChatSummary(
-        chat.id, chat.spaceId, store.space(chat.spaceId)?.name.orEmpty(), chat.name, chat.ownerId, chat.rev,
-        store.readRev(chat.id, me), store.isChatMember(chat.id, me), store.lastChatMessage(chat.id)?.toWire(),
-        chat.kind, store.isMuted(chat.id, me),
-    )
+    fun summary(chat: ChatRow, me: String): ChatSummary = chatSummary(deps, chat, me)
 
     /** Answers with the chat's current summary, or 404 when it was deleted meanwhile. */
     suspend fun ApplicationCall.respondChat(chatId: String, me: String) {
@@ -126,16 +144,19 @@ fun Route.chatRoutes(deps: RelayDeps) {
      * member in [mentioned] says so, and their doorbell is rung whatever else is going on (mute included).
      */
     fun fanOut(chat: ChatRow, actor: String, mentioned: Set<String> = emptySet()) {
-        val members = store.chatMembers(chat.id).map { it.id }
+        val audience = audience(chat)
+        val members = store.chatMembers(chat.id).map { it.id }.filter { it in audience }
         val rev = store.chat(chat.id)?.rev ?: return
         val told = mentioned - actor
-        audience(chat).forEach { deps.emitToPeople(listOf(it), RelayEvent.ChatChanged(chat.id, rev, mentioned = it in told)) }
+        audience.forEach { deps.emitToPeople(listOf(it), RelayEvent.ChatChanged(chat.id, rev, mentioned = it in told)) }
         deps.pingPeople(members.filter { it != actor && (it in mentioned || !store.isMuted(chat.id, it)) })
     }
 
-    /** The mentions as a list of distinct person ids, or null unless every one is a current member of [chat]. */
-    fun validMentions(chat: ChatRow, ids: List<String>): List<String>? =
-        ids.distinct().takeIf { list -> list.all { store.isChatMember(chat.id, it) } }
+    /** The mentions as a list of distinct person ids, or null unless every one is a current member of [chat] who may see it. */
+    fun validMentions(chat: ChatRow, ids: List<String>): List<String>? {
+        val audience by lazy { audience(chat) }
+        return ids.distinct().takeIf { list -> list.all { store.isChatMember(chat.id, it) && it in audience } }
+    }
 
     /**
      * Receipts changed, not the chat: a rev-less event for every device that shows them, other than the reporting
@@ -147,19 +168,32 @@ fun Route.chatRoutes(deps: RelayDeps) {
         deps.emitToPeople(audience(chat), RelayEvent.ChatChanged(chat.id, rev, receipts = changed), except = device)
     }
 
+    /** An open channel may also be renamed and deleted by people with Manage channels. */
+    fun managesChannel(chat: ChatRow, personId: String): Boolean =
+        chat.kind == ChatKind.OPEN && Permission.MANAGE_CHANNELS in deps.access.permissions(chat.spaceId, personId)
+
     fun emitInvites(chat: ChatRow, vararg others: String) {
         deps.emitToPeople(listOf(chat.ownerId) + others, RelayEvent.ChatInvitesChanged)
     }
 
     fun emitInvites(parties: Collection<String>) = deps.emitToPeople(parties, RelayEvent.ChatInvitesChanged)
 
-    /** The invite and its chat, for a caller that is the chat's member, its space admin or the invitee; else 404. */
+    /** Whether [chat]'s lock (its own, else its category's) lets [personId] see it. */
+    fun lockLets(chat: ChatRow, personId: String): Boolean {
+        val ctx = deps.access.context(chat.spaceId) ?: return false
+        return ctx.passes(ctx.effective(chat.access, chat.categoryId), personId)
+    }
+
+    /**
+     * The invite and its chat, for a caller that is the chat's member, its space admin or the invitee, whom the chat's lock
+     * lets see it; else 404.
+     */
     suspend fun ApplicationCall.inviteAccess(): Triple<ChatInviteRow, ChatRow, String>? {
         val me = me(this)
         val inv = store.chatInvite(parameters["id"]!!)
         val chat = inv?.let { store.chat(it.chatId) }
         if (inv == null || chat == null ||
-            !(inv.inviteeId == me || store.isChatMember(chat.id, me) || adminOf(chat) == me)
+            !(inv.inviteeId == me || store.isChatMember(chat.id, me) || adminOf(chat) == me) || !lockLets(chat, me)
         ) {
             error(HttpStatusCode.NotFound, "not_found")
             return null
@@ -172,16 +206,17 @@ fun Route.chatRoutes(deps: RelayDeps) {
             val me = me(call)
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@get call.error(HttpStatusCode.NotFound, "not_found")
-            call.respond(store.chatsOf(space.id, me, space.adminId == me).map { summary(it, me) })
+            call.respond(deps.access.visibleChats(space.id, me).map { summary(it, me) })
         }
 
         post("/v1/spaces/{id}/chats") {
             val me = me(call)
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@post call.error(HttpStatusCode.NotFound, "not_found")
-            val name = validSpaceName(call.receive<CreateChatRequest>().name)
-                ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
-            val chat = store.createChat(space.id, me, name, deps.clock.nowMs())
+            val req = call.receive<CreateChatRequest>()
+            val name = validSpaceName(req.name) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
+            val category = deps.categoryForNew(space.id, req.categoryId, me) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_category")
+            val chat = store.createChat(space.id, me, name, deps.clock.nowMs(), categoryId = category)
                 ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
             emitChanged(chat.id, listOf(me, space.adminId))
             call.respond(HttpStatusCode.Created, summary(chat, me))
@@ -193,9 +228,10 @@ fun Route.chatRoutes(deps: RelayDeps) {
             val me = me(call)
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@post call.error(HttpStatusCode.NotFound, "not_found")
-            val name = validSpaceName(call.receive<CreateChatRequest>().name)
-                ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
-            val chat = store.createChat(space.id, me, name, deps.clock.nowMs(), ChatKind.OPEN)
+            val req = call.receive<CreateChatRequest>()
+            val name = validSpaceName(req.name) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
+            val category = deps.categoryForNew(space.id, req.categoryId, me) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_category")
+            val chat = store.createChat(space.id, me, name, deps.clock.nowMs(), ChatKind.OPEN, category)
                 ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
             emitChanged(chat.id, audience(chat))
             call.respond(HttpStatusCode.Created, summary(chat, me))
@@ -203,7 +239,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         patch("/v1/chats/{id}") {
             val a = call.access() ?: return@patch
-            if (a.chat.ownerId != a.me && !a.isAdmin) return@patch call.error(HttpStatusCode.Forbidden, "not_owner")
+            if (a.chat.ownerId != a.me && !a.isAdmin && !managesChannel(a.chat, a.me)) return@patch call.error(HttpStatusCode.Forbidden, "not_owner")
             val name = validSpaceName(call.receive<RenameChatRequest>().name)
                 ?: return@patch call.error(HttpStatusCode.BadRequest, "invalid_name")
             if (!store.renameChat(a.chat.id, name, a.me, deps.clock.nowMs())) return@patch call.error(HttpStatusCode.NotFound, "not_found")
@@ -213,7 +249,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         delete("/v1/chats/{id}") {
             val a = call.access() ?: return@delete
-            if (a.chat.ownerId != a.me && !a.isAdmin) return@delete call.error(HttpStatusCode.Forbidden, "not_owner")
+            if (a.chat.ownerId != a.me && !a.isAdmin && !managesChannel(a.chat, a.me)) return@delete call.error(HttpStatusCode.Forbidden, "not_owner")
             val before = audience(a.chat)
             val parties = store.inviteParties(a.chat.id)
             store.deleteChat(a.chat.id)
@@ -240,6 +276,9 @@ fun Route.chatRoutes(deps: RelayDeps) {
             if (!a.isMember) return@post call.error(HttpStatusCode.Forbidden, "not_member")
             val invitee = call.receive<InviteRequest>().deviceId
             if (store.members(a.chat.spaceId).none { it.id == invitee }) return@post call.error(HttpStatusCode.BadRequest, "not_in_space")
+            // Someone the chat's lock keeps out would only ever be a member who can't see it (and the invite would show its name).
+            val ctx = deps.access.context(a.chat.spaceId) ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
+            if (!ctx.passes(ctx.effective(a.chat.access, a.chat.categoryId), invitee)) return@post call.error(HttpStatusCode.BadRequest, "no_access")
             if (store.isChatMember(a.chat.id, invitee)) return@post call.error(HttpStatusCode.Conflict, "already_member")
             val row = store.createInvite(a.chat.id, invitee, a.me, deps.clock.nowMs())
                 ?: return@post call.error(HttpStatusCode.Conflict, "already_invited")
@@ -250,7 +289,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         get("/v1/chat-invites") {
             val me = me(call)
-            call.respond(store.invitesFor(me, deps.clock.nowMs()).mapNotNull(::inviteView))
+            call.respond(store.invitesFor(me, deps.clock.nowMs()).filter { row -> store.chat(row.chatId)?.let { lockLets(it, me) } == true }.mapNotNull(::inviteView))
         }
 
         for ((action, to) in listOf("approve" to InviteState.APPROVED, "deny" to InviteState.DENIED)) {
@@ -307,7 +346,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
             val self = target == a.me
             // Removing someone else is moderation: the relay checks the space admin here, the store trusts it.
             if (!self && !a.isAdmin) return@delete call.error(HttpStatusCode.Forbidden, "not_admin")
-            val before = audience(a.chat) + target
+            val before = audience(a.chat)
             val parties = store.inviteParties(a.chat.id, target, asInviter = !self)
             val removal = store.removeChatMember(a.chat.id, target, byAdmin = !self, nowMs = deps.clock.nowMs(), actorId = a.me)
             freeChatBlobs(deps)
@@ -316,7 +355,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
                 Store.RemoveResult.OWNER_MUST_TRANSFER -> return@delete call.error(HttpStatusCode.Conflict, "owner_must_transfer")
                 Store.RemoveResult.REMOVED -> {
                     // A member removed by the admin drops the chat at once; the admin may still see it, so they just re-sync.
-                    val dropped = if (self || target == adminOf(a.chat)) emptySet() else setOf(target)
+                    val dropped = if (self || target == adminOf(a.chat) || target !in before) emptySet() else setOf(target)
                     emitChanged(a.chat.id, before - dropped)
                     deps.emitToPeople(dropped, RelayEvent.ChatDeleted(a.chat.id))
                 }
@@ -343,7 +382,12 @@ fun Route.chatRoutes(deps: RelayDeps) {
             val since = call.request.queryParameters["sinceRev"]?.let { it.toLongOrNull() ?: return@get call.error(HttpStatusCode.BadRequest, "bad_request") } ?: 0L
             val page = store.syncPage(a.chat.id, since)
             val chat = store.chat(a.chat.id) ?: return@get call.error(HttpStatusCode.NotFound, "not_found")
-            call.respond(ChatSync(chat.id, page.chatRev, chat.ownerId, store.chatMembers(chat.id).map { it.toPeer() }, page.rows.map { it.toWire() }, page.hasMore, store.receipts(chat.id)))
+            // Members the chat's lock keeps out are not shown as being in it.
+            val audience = audience(chat)
+            call.respond(ChatSync(
+                chat.id, page.chatRev, chat.ownerId, store.chatMembers(chat.id).filter { it.id in audience }.map { it.toPeer() },
+                page.rows.map { it.toWire() }, page.hasMore, store.receipts(chat.id).filter { it.deviceId in audience },
+            ))
         }
 
         rateLimit(ChatMessageLimit) {
@@ -382,8 +426,10 @@ fun Route.chatRoutes(deps: RelayDeps) {
             delete("/v1/chats/{id}/messages/{msgId}") {
                 val a = call.access() ?: return@delete
                 val msg = store.message(a.chat.id, call.parameters["msgId"]!!) ?: return@delete call.error(HttpStatusCode.NotFound, "not_found")
-                if (msg.authorId != a.me && !a.isAdmin) return@delete call.error(HttpStatusCode.Forbidden, "not_author")
-                if (!store.deleteMessage(a.chat.id, msg.id, a.me, byAdmin = a.isAdmin)) return@delete call.error(HttpStatusCode.Conflict, "deleted")
+                // Someone else's message: the admin, or anyone with Delete messages.
+                val moderator = a.isAdmin || Permission.DELETE_MESSAGES in deps.access.permissions(a.chat.spaceId, a.me)
+                if (msg.authorId != a.me && !moderator) return@delete call.error(HttpStatusCode.Forbidden, "not_author")
+                if (!store.deleteMessage(a.chat.id, msg.id, a.me, byAdmin = moderator)) return@delete call.error(HttpStatusCode.Conflict, "deleted")
                 freeChatBlobs(deps)
                 fanOut(a.chat, a.me)
                 call.respond(HttpStatusCode.NoContent)
@@ -400,7 +446,8 @@ fun Route.chatRoutes(deps: RelayDeps) {
         get("/v1/chats/{id}/messages/{msgId}/receipts") {
             val a = call.access() ?: return@get
             val msg = store.message(a.chat.id, call.parameters["msgId"]!!) ?: return@get call.error(HttpStatusCode.NotFound, "not_found")
-            call.respond(store.messageReceipts(a.chat.id, msg.createdRev))
+            val audience = audience(a.chat)
+            call.respond(store.messageReceipts(a.chat.id, msg.createdRev).filter { it.deviceId in audience })
         }
 
         post("/v1/chats/{id}/seen") {

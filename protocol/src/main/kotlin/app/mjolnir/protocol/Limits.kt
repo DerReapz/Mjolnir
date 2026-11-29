@@ -18,6 +18,10 @@ object Limits {
     const val MAX_TITLE_LENGTH = 300
     const val MAX_DEVICE_NAME_LENGTH = 64
     const val MAX_SPACE_NAME_LENGTH = 40
+    const val MAX_CATEGORY_NAME_LENGTH = 40
+    const val MAX_ROLE_NAME_LENGTH = 32
+    /** Roles per space, the Admin role and @everyone included. */
+    const val MAX_ROLES_PER_SPACE = 25
     const val MIN_USERNAME_LENGTH = 3
     const val MAX_USERNAME_LENGTH = 24
     const val MAX_DISPLAY_NAME_LENGTH = 40

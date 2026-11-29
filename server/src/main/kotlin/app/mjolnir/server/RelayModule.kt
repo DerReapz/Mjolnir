@@ -83,6 +83,8 @@ data class RelayLimits(
 
 data class RelayDeps(
     val store: Store,
+    /** Permissions, the role hierarchy and locks: who may see and do what in a space. */
+    val access: AccessService = AccessService(store),
     val clock: Clock = SystemClock,
     val limits: RelayLimits = RelayLimits(),
     /** Scope for fire-and-forget work such as push pings and event pushes; cancelled when the application stops. */
@@ -278,6 +280,7 @@ fun Application.relayModule(deps: RelayDeps) {
         deviceRoutes(deps)
         pairingRoutes(deps)
         spaceRoutes(deps)
+        serverRoutes(deps)
         voiceRoutes(deps)
         chatRoutes(deps)
         sendRoutes(deps)
