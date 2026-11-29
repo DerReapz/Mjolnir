@@ -34,7 +34,7 @@ fun RelayDeps.pingAccount(accountId: String) {
 
 /** Rings [deviceId]'s phone doorbell, if it has a push token (a send goes to one device). Never fails the caller. */
 fun RelayDeps.pingDevice(deviceId: String) {
-    val token = store.device(deviceId)?.pushToken ?: return
+    val token = store.device(deviceId)?.takeIf { !it.signedOut }?.pushToken ?: return
     asyncScope.launch {
         try {
             push.ping(token)

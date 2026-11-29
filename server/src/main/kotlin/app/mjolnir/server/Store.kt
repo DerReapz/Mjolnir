@@ -25,7 +25,11 @@ import java.sql.DriverManager
 import java.sql.ResultSet
 
 /** [accountId] is null for a guest, or a device from before accounts that has not signed in yet. */
-data class DeviceRow(val id: String, val name: String, val kind: DeviceKind, val pushToken: String?, val accountId: String? = null)
+data class DeviceRow(
+    val id: String, val name: String, val kind: DeviceKind, val pushToken: String?, val accountId: String? = null,
+    /** Signed out by an admin PIN reset: its token is revoked, but signing in with it brings this device back. */
+    val signedOut: Boolean = false,
+)
 
 data class AccountRow(
     val id: String,
@@ -42,6 +46,9 @@ data class AccountRow(
     val lastLockAt: Long,
     val createdAt: Long,
 )
+
+/** Whether an admin may reset a person's PIN in a space ([Store.canResetPin]). */
+enum class ResetCheck { OK, NOT_ADMIN, NOT_MEMBER, SELF }
 
 /** A fifth wrong PIN locks for [LOCK_BASE_MS]; each further lockout doubles it, up to [LOCK_MAX_MS]. */
 const val PIN_FAILURES_BEFORE_LOCK = 5
@@ -406,6 +413,15 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         addColumnIfMissing("devices", "account_id", "TEXT NULL")
         conn.createStatement().use { it.executeUpdate("CREATE INDEX IF NOT EXISTS devices_account ON devices(account_id)") }
         addColumnIfMissing("devices", "last_seen", "INTEGER NOT NULL DEFAULT 0")
+        // An admin PIN reset signs devices out but keeps them: the revoked token's hash brings the device back on sign-in.
+        addColumnIfMissing("devices", "signed_out", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing("devices", "revoked_token_hash", "TEXT NULL")
+        conn.createStatement().use {
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS devices_revoked_token ON devices(revoked_token_hash)")
+            // Every admin PIN reset, for the space's notice (7 days); a later reset never overwrites an earlier one.
+            it.executeUpdate("CREATE TABLE IF NOT EXISTS pin_resets(space_id TEXT NOT NULL, admin_id TEXT NOT NULL, person_id TEXT NOT NULL, at INTEGER NOT NULL)")
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS pin_resets_space ON pin_resets(space_id, at)")
+        }
         addColumnIfMissing("pairings", "kind", "TEXT NOT NULL DEFAULT 'PAIRING'")
         addColumnIfMissing("pairings", "space_id", "TEXT NULL")
         addColumnIfMissing("deliveries", "space_id", "TEXT NULL")
@@ -457,7 +473,10 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     private fun ResultSet.toSpace() = SpaceRow(getString("id"), getString("name"), getString("admin_id"), getLong("created_at"))
 
     private fun ResultSet.toDevice() =
-        DeviceRow(getString("id"), getString("name"), DeviceKind.valueOf(getString("kind")), getString("push_token"), getString("account_id"))
+        DeviceRow(
+            getString("id"), getString("name"), DeviceKind.valueOf(getString("kind")), getString("push_token"), getString("account_id"),
+            getInt("signed_out") != 0,
+        )
 
     private fun ResultSet.toAccount() = AccountRow(
         getString("id"), getString("username"), getString("display_name"), getString("pin_hash"),
@@ -529,6 +548,75 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeUpdate()
         }
     }
+
+    /**
+     * The one rule for an admin PIN reset: [adminId] must be the admin of [spaceId] (else [ResetCheck.NOT_ADMIN], also
+     * for a space that does not exist), [personId] must not be the admin themself ([ResetCheck.SELF]) and must be a
+     * member of it ([ResetCheck.NOT_MEMBER]).
+     */
+    @Synchronized
+    fun canResetPin(adminId: String, personId: String, spaceId: String): ResetCheck = when {
+        space(spaceId)?.adminId != adminId -> ResetCheck.NOT_ADMIN
+        personId == adminId -> ResetCheck.SELF
+        !isSpaceMember(spaceId, personId) -> ResetCheck.NOT_MEMBER
+        else -> ResetCheck.OK
+    }
+
+    /**
+     * Admin [adminId] resets [personId]'s PIN in [spaceId], in one transaction: the new [hash] with `must_change_pin`,
+     * who reset it, where and when (also kept in `pin_resets` for the space's notice), the lockout cleared, and every
+     * device of the person signed out ([signOutAccount]). Returns the person's device ids, whose live sessions the caller
+     * then ends. The caller has checked [canResetPin].
+     */
+    @Synchronized
+    fun resetPin(personId: String, adminId: String, spaceId: String, hash: String, nowMs: Long): List<String> = transaction {
+        update(
+            "UPDATE accounts SET pin_hash=?, must_change_pin=1, pin_reset_by=?, pin_reset_at=?, pin_reset_space=?, failed_pins=0, locked_until=0 WHERE id=?",
+            hash, adminId, nowMs, spaceId, personId,
+        )
+        update("INSERT INTO pin_resets(space_id, admin_id, person_id, at) VALUES(?,?,?,?)", spaceId, adminId, personId, nowMs)
+        signOutAccount(personId)
+    }
+
+    /**
+     * Signs out every device of [accountId] but keeps their rows: each token stops working at once (its hash is replaced
+     * by an unusable value and kept as `revoked_token_hash`, see [reattachDevice]). Returns all the account's device ids.
+     */
+    @Synchronized
+    fun signOutAccount(accountId: String): List<String> = transaction {
+        devicesOf(accountId).map { it.id }.onEach { markSignedOut(it) }
+    }
+
+    /** Signs [deviceId] out keeping its row (see [signOutAccount]); one already signed out keeps its first revoked token. */
+    @Synchronized
+    fun markSignedOut(deviceId: String) {
+        update(
+            "UPDATE devices SET revoked_token_hash=token_hash, token_hash=?, signed_out=1 WHERE id=? AND signed_out=0",
+            "revoked:" + newToken(), deviceId,
+        )
+    }
+
+    /** The signed-out device whose token, before it was revoked, hashed to [hash]. */
+    @Synchronized
+    fun deviceByRevokedTokenHash(hash: String): DeviceRow? =
+        conn.prepareStatement("SELECT * FROM devices WHERE revoked_token_hash=? AND signed_out=1").use {
+            it.setString(1, hash)
+            it.executeQuery().use { rs -> if (rs.next()) rs.toDevice() else null }
+        }
+
+    /** Brings signed-out [deviceId] back with a new token (hash [tokenHash]); the revoked token is spent. */
+    @Synchronized
+    fun reattachDevice(deviceId: String, tokenHash: String) {
+        update("UPDATE devices SET token_hash=?, revoked_token_hash=NULL, signed_out=0 WHERE id=?", tokenHash, deviceId)
+    }
+
+    /** The admin PIN resets in [spaceId] at or after [sinceMs], oldest first: (admin id, person id, at). */
+    @Synchronized
+    fun pinResetsIn(spaceId: String, sinceMs: Long): List<Triple<String, String, Long>> =
+        conn.prepareStatement("SELECT admin_id, person_id, at FROM pin_resets WHERE space_id=? AND at>=? ORDER BY at, rowid").use {
+            it.setString(1, spaceId); it.setLong(2, sinceMs)
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(Triple(rs.getString(1), rs.getString(2), rs.getLong(3))) } }
+        }
 
     /** Records who reset the PIN of [id] (an admin's account id), where and when. */
     @Synchronized
@@ -1110,7 +1198,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         val seen = HashSet<String>()
         return spacesOf(accountId).sortedWith(compareBy({ it.name }, { it.id })).flatMap { s ->
             members(s.id).filter { it.id != accountId }.flatMap { p ->
-                devicesOf(p.id).filter { it.kind != DeviceKind.GUEST && seen.add(it.id) }.map { SharedDevice(it, p.username, s) }
+                devicesOf(p.id).filter { it.kind != DeviceKind.GUEST && !it.signedOut && seen.add(it.id) }.map { SharedDevice(it, p.username, s) }
             }
         }
     }

@@ -77,6 +77,8 @@ data class RelayLimits(
     val maxChatFileBytes: Long? = null,
     /** People per voice room, from `MJOLNIR_MAX_VOICE` (1..16). */
     val maxVoicePerRoom: Int = 8,
+    /** Admin PIN resets per admin per hour. */
+    val pinResetsPerHourPerAdmin: Int = 10,
 )
 
 data class RelayDeps(
@@ -151,6 +153,7 @@ val SignInLimit = RateLimitName("sign-in")
 val ClaimLimit = RateLimitName("claim")
 val SendLimit = RateLimitName("send")
 val ChatMessageLimit = RateLimitName("chat-message")
+val PinResetLimit = RateLimitName("pin-reset")
 
 fun Application.relayModule(deps: RelayDeps) {
     install(ContentNegotiation) { json(MjolnirJson) }
@@ -225,6 +228,10 @@ fun Application.relayModule(deps: RelayDeps) {
         register(ChatMessageLimit) {
             rateLimiter(limit = deps.limits.chatMessagesPerMinute, refillPeriod = 1.minutes)
             requestKey { call -> call.principal<DevicePrincipal>()?.deviceId ?: call.request.origin.remoteHost }
+        }
+        register(PinResetLimit) {
+            rateLimiter(limit = deps.limits.pinResetsPerHourPerAdmin, refillPeriod = 1.hours)
+            requestKey { call -> call.principal<DevicePrincipal>()?.personId ?: call.request.origin.remoteHost }
         }
         register(SendLimit) {
             rateLimiter(limit = deps.limits.sendsPerMinute, refillPeriod = 1.minutes)

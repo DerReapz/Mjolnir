@@ -384,7 +384,7 @@ fun Route.voiceRoutes(deps: RelayDeps) {
                 // A room delete or a removal from the space may have run between the first check and the join.
                 val spaces = listOfNotNull(spaceId, joined.movedFrom?.let { deps.spaceOfRoom(it) })
                 // So may a sign-out of this very device (its token went after the socket was let in): it keeps no seat.
-                if (spaceToJoin(roomId, person) == null || store.device(me.deviceId) == null) {
+                if (spaceToJoin(roomId, person) == null || store.device(me.deviceId)?.signedOut != false) {
                     val reason = if (store.voiceRoom(roomId) == null) "room_deleted" else "removed"
                     var changed = false
                     synchronized(deps.voice.lockFor(person)) {

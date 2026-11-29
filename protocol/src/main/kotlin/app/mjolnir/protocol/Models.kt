@@ -109,7 +109,13 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val members: List<Peer>,
     /** True when the admin has not connected for over 30 days and is not connected now (the exact time is not shared). */
     val adminSilent: Boolean = false,
+    /** Notices every member sees, such as an admin's PIN reset in this space (for 7 days after it). */
+    val notices: List<SpaceNotice> = emptyList(),
 )
+/** [adminName] and [personName] are current display names; [atEpochMs] is when it happened. */
+@Serializable data class SpaceNotice(val kind: String = "pin_reset", val adminName: String, val personName: String, val atEpochMs: Long)
+/** An admin sets a member's PIN, which the member must change at next sign-in. */
+@Serializable data class ResetPinRequest(val pin: String)
 @Serializable data class CreateSpaceRequest(val name: String)
 @Serializable data class RenameSpaceRequest(val name: String)
 /** A voice room of a space; [participants] are the members currently in it (only space members ever see them). */

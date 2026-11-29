@@ -56,7 +56,7 @@ fun Store.toAccount(row: AccountRow): Account = Account(
  * device. Guest tokens never get here ([GuestGuard]).
  */
 private fun ApplicationCall.legacyDevice(deps: RelayDeps): DeviceRow? {
-    val token = (runCatching { request.parseAuthorizationHeader() }.getOrNull() as? HttpAuthHeader.Single)?.blob ?: return null
+    val token = bearerToken() ?: return null
     return deps.store.deviceByTokenHash(sha256Hex(token))?.takeIf { it.kind != DeviceKind.GUEST && it.accountId == null }
 }
 
@@ -81,21 +81,25 @@ internal fun adoptLegacyDevice(deps: RelayDeps, device: DeviceRow, accountId: St
 }
 
 /**
- * Signs [deviceId] out: its row and token go, waiting deliveries are dropped with their files, its event sockets close
- * and, if it holds its person's voice seat, its voice link closes with `removed` and the seat is freed at once (no
- * grace). Its person's presence changes exactly once: offline (after the presence grace) only if no other device of
- * theirs is connected or seated.
+ * Signs [deviceId] out: its token stops working, its event sockets close and, if it holds its person's voice seat, its
+ * voice link closes with `removed` and the seat is freed at once (no grace). Its person's presence changes exactly once:
+ * offline (after the presence grace) only if no other device of theirs is connected or seated.
+ *
+ * By default the row goes too, with the deliveries waiting for it and their files. With [keepRow] (an admin PIN reset)
+ * the row stays, signed out ([Store.markSignedOut]; a no-op when the reset already did it), so signing in with the
+ * revoked token brings the same device back.
  *
  * Order matters. The seat is freed while the device's event socket still counts as connected, so a person who stays
- * reachable through it reports only "left voice", not offline. Then the socket closes and the usual grace starts at
- * once, so member lists keep showing them online until the single offline report. The seat is checked once more after
- * the token is gone, for a voice socket that took it in between (a later join re-checks the device itself).
+ * reachable through it reports only "left voice", not offline. Then the token goes, then the socket closes and the
+ * usual grace starts at once, so member lists keep showing them online until the single offline report. The seat is
+ * checked once more after the token is gone, for a voice socket that took it in between (a later join re-checks the
+ * device itself, as the event socket does).
  */
-suspend fun RelayDeps.signOutDevice(deviceId: String) {
+suspend fun RelayDeps.signOutDevice(deviceId: String, keepRow: Boolean = false) {
     val person = personOf(deviceId) // before the row goes
     val tracked = store.device(deviceId)?.let { it.kind != DeviceKind.GUEST } == true
     freeSeatOf(deviceId)
-    val blobs = store.removeDevice(deviceId)
+    val blobs = if (keepRow) emptyList<String>().also { store.markSignedOut(deviceId) } else store.removeDevice(deviceId)
     freeSeatOf(deviceId)
     val hadSocket = hub.isConnected(deviceId)
     hub.disconnect(deviceId, "signed_out")
@@ -103,6 +107,10 @@ suspend fun RelayDeps.signOutDevice(deviceId: String) {
     if (tracked && hadSocket) onDisconnected(person)
     if (blobs.isNotEmpty()) withContext(Dispatchers.IO) { blobs.forEach(files::delete) }
 }
+
+/** The bearer token of this call, if any. */
+private fun ApplicationCall.bearerToken(): String? =
+    (runCatching { request.parseAuthorizationHeader() }.getOrNull() as? HttpAuthHeader.Single)?.blob
 
 fun Route.accountRoutes(deps: RelayDeps) {
     val store = deps.store
@@ -157,6 +165,14 @@ fun Route.accountRoutes(deps: RelayDeps) {
                 return@post call.locked(until, now)
             }
             store.clearPinFailures(account.id)
+            // A device of this account signed out by an admin PIN reset, signing in with its revoked token, comes back as itself.
+            val revoked = call.bearerToken()?.let { store.deviceByRevokedTokenHash(sha256Hex(it)) }?.takeIf { it.accountId == account.id }
+            if (revoked != null) {
+                val token = newToken()
+                store.reattachDevice(revoked.id, sha256Hex(token))
+                store.rename(revoked.id, name)
+                return@post call.respond(SessionResponse(revoked.id, token, store.toAccount(account)))
+            }
             val legacy = call.legacyDevice(deps)
             if (legacy != null) {
                 adoptLegacyDevice(deps, legacy, account.id)
@@ -210,7 +226,7 @@ fun Route.accountRoutes(deps: RelayDeps) {
 
         get("/v1/accounts/me/devices") {
             val p = call.principal<DevicePrincipal>()!!
-            val devices = store.devicesOf(p.accountId!!).map {
+            val devices = store.devicesOf(p.accountId!!).filter { !it.signedOut }.map {
                 MyDevice(it.id, it.name, it.kind, store.lastSeen(it.id), current = it.id == p.deviceId)
             }
             call.respond(devices)

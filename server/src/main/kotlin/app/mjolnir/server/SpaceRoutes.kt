@@ -9,6 +9,8 @@ import app.mjolnir.protocol.PairingCodeResponse
 import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.RenameSpaceRequest
+import app.mjolnir.protocol.ResetPinRequest
+import app.mjolnir.protocol.SpaceNotice
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.SpaceRef
 import app.mjolnir.protocol.TransferAdminRequest
@@ -16,7 +18,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.principal
+import io.ktor.server.plugins.ratelimit.rateLimit
 import io.ktor.server.request.receive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
@@ -46,7 +51,18 @@ fun RelayDeps.spaceView(row: SpaceRow): Space {
             voiceRoomId = voiceRoomIn(row.id, it.id),
         )
     }
-    return Space(row.id, row.name, row.adminId, members, adminSilent(row.adminId))
+    return Space(row.id, row.name, row.adminId, members, adminSilent(row.adminId), pinResetNotices(row.id))
+}
+
+/** How long a space shows that its admin reset a member's PIN. */
+const val PIN_RESET_NOTICE_MS = 7L * 24 * 60 * 60_000
+
+/** The admin PIN resets in [spaceId] in the past [PIN_RESET_NOTICE_MS], with both people's current display names. */
+private fun RelayDeps.pinResetNotices(spaceId: String): List<SpaceNotice> {
+    fun name(id: String) = store.person(id)?.name ?: "?"
+    return store.pinResetsIn(spaceId, clock.nowMs() - PIN_RESET_NOTICE_MS + 1).map { (admin, person, at) ->
+        SpaceNotice(adminName = name(admin), personName = name(person), atEpochMs = at)
+    }
 }
 
 /** Trimmed name, or null when empty, too long or containing control characters (device names have no such rule; this one is stricter). */
@@ -147,6 +163,29 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             emitLeftSpace(deps, row.adminId, target, removal.chats)
             kickFromVoice(deps, row.id, target)
             call.respond(HttpStatusCode.NoContent)
+        }
+
+        // An admin sets a member's PIN; the member is signed out everywhere and must change it at next sign-in.
+        rateLimit(PinResetLimit) {
+            post("/v1/spaces/{id}/members/{personId}/reset-pin") {
+                val (row, me) = call.memberSpace() ?: return@post
+                val target = call.parameters["personId"]!!
+                when (store.canResetPin(me, target, row.id)) {
+                    ResetCheck.NOT_ADMIN -> return@post call.error(HttpStatusCode.Forbidden, "not_admin")
+                    ResetCheck.SELF -> return@post call.error(HttpStatusCode.BadRequest, "cannot_reset_self")
+                    ResetCheck.NOT_MEMBER -> return@post call.error(HttpStatusCode.NotFound, "not_found")
+                    ResetCheck.OK -> Unit
+                }
+                // A member id that is no account (a device from before accounts) has no PIN to reset.
+                if (store.account(target) == null) return@post call.error(HttpStatusCode.NotFound, "not_found")
+                val pin = call.receive<ResetPinRequest>().pin
+                if (!validPinFormat(pin) || weakPin(pin)) return@post call.error(HttpStatusCode.BadRequest, "weak_pin")
+                val hash = withContext(Dispatchers.IO) { deps.pins.hash(pin) }
+                val devices = store.resetPin(target, me, row.id, hash, deps.clock.nowMs())
+                devices.forEach { deps.signOutDevice(it, keepRow = true) }
+                emitSpaceChanged(deps, row.id) // the notice
+                call.respond(HttpStatusCode.NoContent)
+            }
         }
 
         post("/v1/spaces/{id}/admin") {

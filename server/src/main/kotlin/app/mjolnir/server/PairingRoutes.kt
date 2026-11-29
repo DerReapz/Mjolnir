@@ -144,7 +144,7 @@ fun Route.pairingRoutes(deps: RelayDeps) {
             val person = me.personId
             val username = me.accountId?.let { store.account(it)?.username }
             val mine = me.accountId?.let { id ->
-                store.devicesOf(id).filter { it.id != me.deviceId }.map { Peer(it.id, it.name, it.kind, username = username, accountId = id) }
+                store.devicesOf(id).filter { it.id != me.deviceId && !it.signedOut }.map { Peer(it.id, it.name, it.kind, username = username, accountId = id) }
             }.orEmpty()
             val people = store.peersOf(person).map { (d, name, s) -> Peer(d.id, d.name, d.kind, s.toRef(), username = name, accountId = d.accountId) }
             // A guest is listed only to its own room's owner (a device).
@@ -180,6 +180,12 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 synchronized(deps.presence.lockFor(person)) {
                     val first = hub.add(me.deviceId, sink)
                     if (first && tracked) deps.onConnected(person)
+                }
+                // A sign-out (or admin PIN reset) that ran after this socket was let in has already closed the device's
+                // sockets; this one, added after that, closes too.
+                if (store.device(me.deviceId)?.signedOut != false) {
+                    close(CloseReason(CloseReason.Codes.NORMAL, "signed_out"))
+                    return@webSocket
                 }
                 // An app older than this relay learns it once on connect; no header (the guest page) means nothing.
                 call.request.headers[APP_VERSION_HEADER]?.takeIf { Versions.isNewer(deps.version, it) }
