@@ -71,14 +71,24 @@ internal fun adoptLegacyDevice(deps: RelayDeps, device: DeviceRow, accountId: St
 /**
  * Signs [deviceId] out: its row and token go, waiting deliveries are dropped with their files, its event sockets close
  * and, if it holds its person's voice seat, its voice link closes with `removed` and the seat is freed at once (no
- * grace). Its person's presence follows: the freed seat reports through [onVoiceChanged], and each closed event socket
- * through [onDisconnected] as its handler ends (the hub drops the device at once), so the person goes offline only
- * if no other device of theirs is connected or seated.
+ * grace). Its person's presence changes exactly once: offline (after the presence grace) only if no other device of
+ * theirs is connected or seated.
+ *
+ * Order matters. The seat is freed while the device's event socket still counts as connected, so a person who stays
+ * reachable through it reports only "left voice", not offline. Then the socket closes and the usual grace starts at
+ * once, so member lists keep showing them online until the single offline report. The seat is checked once more after
+ * the token is gone, for a voice socket that took it in between (a later join re-checks the device itself).
  */
 suspend fun RelayDeps.signOutDevice(deviceId: String) {
-    val blobs = store.removeDevice(deviceId)
-    hub.disconnect(deviceId, "signed_out")
+    val person = personOf(deviceId) // before the row goes
+    val tracked = store.device(deviceId)?.let { it.kind != DeviceKind.GUEST } == true
     freeSeatOf(deviceId)
+    val blobs = store.removeDevice(deviceId)
+    freeSeatOf(deviceId)
+    val hadSocket = hub.isConnected(deviceId)
+    hub.disconnect(deviceId, "signed_out")
+    // The socket handler reports this too when it ends; starting the grace now leaves no gap in which it shows offline.
+    if (tracked && hadSocket) onDisconnected(person)
     if (blobs.isNotEmpty()) withContext(Dispatchers.IO) { blobs.forEach(files::delete) }
 }
 

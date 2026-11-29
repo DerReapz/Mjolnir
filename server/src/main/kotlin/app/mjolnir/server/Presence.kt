@@ -81,7 +81,7 @@ fun RelayDeps.onVoiceChanged(personId: String, spaceIds: Collection<String>, was
         val coMembers = coMembers(personId)
         val to = if (!eventOnline && inVoice != wasInVoice) coMembers
             else spaceIds.toSet().flatMapTo(HashSet()) { s -> memberDevices(s) }.filter { it in coMembers }
-        emitPresence(personId, online, if (online) null else store.personLastSeen(personId), to)
+        emitPresence(personId, online, if (online) null else store.personLastSeen(personId).takeIf { it > 0 }, to)
     }
 }
 
@@ -116,7 +116,7 @@ fun RelayDeps.onDisconnected(personId: String) {
                 if (!presentNow(personId)) {
                     presence.pending.remove(personId, job) // from here on a member list says offline too
                     presence.beforeOfflineReport(personId)
-                    emitPresence(personId, false, store.personLastSeen(personId))
+                    emitPresence(personId, false, store.personLastSeen(personId).takeIf { it > 0 })
                 }
             }
         } finally {

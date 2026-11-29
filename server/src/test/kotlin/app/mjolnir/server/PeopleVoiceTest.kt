@@ -164,6 +164,57 @@ class PeopleVoiceTest {
         }
     }
 
+    /** The usual reset case: the person's only device has both an event socket and the seat. One offline, after the grace. */
+    @Test fun signOutOfSocketAndSeatSendsOneOffline() = relayTest(voiceGraceMs = 60_000, presenceGraceMs = 1_000) {
+        val a = register("A"); val pc = register("PC", DeviceKind.PC)
+        val sid = spaceOf(a, pc)
+        val lounge = lounge(sid)
+        val person = accountOf(pc)
+        withEvents(a, presence = true) { val ea = this
+            withEvents(pc) {
+                val spc = voice(pc, lounge); spc.awaitRoster(person)
+                // Drain the online and in-voice reports.
+                while (ea.nextOrNull(300) != null) Unit
+                assertEquals(HttpStatusCode.NoContent, client.delete("/v1/accounts/me/devices/${pc.deviceId}") { bearerAuth(pc.token) }.status)
+                assertEquals(CloseReason(4000, "removed"), spc.closedWith())
+                assertNull(deps.voice.roomOf(person))
+                // Within the grace the person is still shown online.
+                val member = client.get("/v1/spaces") { bearerAuth(a.token) }.body<List<Space>>().single { it.id == sid }.members.single { it.deviceId == person }
+                assertTrue(member.online)
+            }
+            val seen = mutableListOf<RelayEvent.PresenceChanged>()
+            val until = System.currentTimeMillis() + 3_000
+            while (System.currentTimeMillis() < until) {
+                val e = ea.nextOrNull(until - System.currentTimeMillis()) ?: break
+                if (e is RelayEvent.PresenceChanged) seen += e
+            }
+            val offline = seen.filter { !it.online }
+            assertEquals(1, offline.size, "$seen")
+            assertEquals(person, offline.single().deviceId)
+            assertEquals(offline.single(), seen.last(), "nothing after the offline: $seen")
+            assertTrue(seen.dropLast(1).all { it.online && it.voiceRoomId == null }, "$seen")
+        }
+    }
+
+    /** A voice socket let in just before its device was signed out keeps no seat. */
+    @Test fun signOutDuringVoiceJoinKeepsNoSeat() = relayTest(voiceGraceMs = 60_000) {
+        val a = register("A")
+        val pc = register("PC", DeviceKind.PC); val phone = secondDevice(pc, "Phone", DeviceKind.PHONE)
+        val sid = spaceOf(a, pc)
+        val lounge = lounge(sid)
+        val pa = accountOf(a); val person = accountOf(pc)
+        val sa = voice(a, lounge); sa.awaitRoster(pa)
+        // The sign-out commits after the socket was authenticated and after its join.
+        deps.voice.afterJoin = { _, device -> if (device == pc.deviceId) store.removeDevice(device) }
+        val spc = voice(pc, lounge)
+        assertEquals(CloseReason(4000, "removed"), spc.closedWith())
+        assertNull(deps.voice.roomOf(person))
+        assertEquals(listOf(pa), deps.voice.participants(lounge))
+        // The person's other device still joins normally.
+        val sphone = voice(phone, lounge); sphone.awaitRoster(pa, person)
+        sa.close(); sphone.close()
+    }
+
     @Test fun leavingSpaceKicksThePersonsSeat() = relayTest(voiceGraceMs = 60_000) {
         val a = register("A")
         val pc = register("PC", DeviceKind.PC); val phone = secondDevice(pc, "Phone", DeviceKind.PHONE)
