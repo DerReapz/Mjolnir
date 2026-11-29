@@ -557,6 +557,15 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     }
 
     /**
+     * The relay owner's `--reset-pin`: the new [hash] with `must_change_pin`, and the lockout lifted entirely (failure
+     * count, lock and doubling level), so a person who locked themselves out can sign in with it at once.
+     */
+    @Synchronized
+    fun ownerResetPin(id: String, hash: String) {
+        update("UPDATE accounts SET pin_hash=?, must_change_pin=1, failed_pins=0, locked_until=0, lock_level=0 WHERE id=?", hash, id)
+    }
+
+    /**
      * The one rule for an admin PIN reset: [adminId] must be the admin of [spaceId] (else [ResetCheck.NOT_ADMIN], also
      * for a space that does not exist), [personId] must not be the admin themself ([ResetCheck.SELF]) and must be a
      * member of it ([ResetCheck.NOT_MEMBER]).

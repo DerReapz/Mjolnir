@@ -12,8 +12,8 @@ import kotlin.system.exitProcess
 private const val MIB = 1_048_576L
 
 /**
- * `--reset-pin <username> <pin>`: sets the PIN (which the person must change at next sign-in) without starting the
- * server. Returns the exit code: 0 on success, 1 for an unknown username, a bad PIN or bad usage.
+ * `--reset-pin <username> <pin>`: sets the PIN (which the person must change at next sign-in) and lifts any lockout,
+ * without starting the server. Returns the exit code: 0 on success, 1 for an unknown username, a bad PIN or bad usage.
  */
 fun resetPinCommand(args: List<String>, store: Store, pins: PinHasher, out: (String) -> Unit): Int {
     if (args.size != 3) { out("usage: --reset-pin <username> <pin>"); return 1 }
@@ -21,7 +21,7 @@ fun resetPinCommand(args: List<String>, store: Store, pins: PinHasher, out: (Str
     val pin = args[2]
     if (!validPinFormat(pin)) { out("The PIN must be exactly ${Limits.PIN_LENGTH} digits"); return 1 }
     if (weakPin(pin)) { out("That PIN is too easy to guess"); return 1 }
-    store.setPin(account.id, pins.hash(pin), mustChange = true)
+    store.ownerResetPin(account.id, pins.hash(pin))
     out("PIN reset for ${account.username}")
     return 0
 }

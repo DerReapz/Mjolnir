@@ -184,6 +184,12 @@ class AccountStoreTest {
 
     @Test fun resetPinCommandSetsMustChange() {
         acct("a1", "fred")
+        // Locked out (twice, so the doubling level is up too) and part-way to a third lock.
+        repeat(5) { store.recordPinFailure("a1", t0) }
+        repeat(5) { store.recordPinFailure("a1", t0 + 20 * min) }
+        repeat(2) { store.recordPinFailure("a1", t0 + 20 * min) }
+        assertTrue(store.account("a1")!!.lockedUntil > t0)
+        assertTrue(store.account("a1")!!.lockLevel > 0)
         val hasher = PinHasher(ByteArray(32) { 1 })
         val out = ArrayList<String>()
         assertEquals(0, resetPinCommand(listOf("--reset-pin", "Fred", "120943"), store, hasher) { out += it })
@@ -191,6 +197,10 @@ class AccountStoreTest {
         val a = store.account("a1")!!
         assertTrue(a.mustChangePin)
         assertTrue(hasher.verify("120943", a.pinHash))
+        // The owner's reset also lifts the lockout.
+        assertEquals(0, a.failedPins)
+        assertEquals(0L, a.lockedUntil)
+        assertEquals(0, a.lockLevel)
 
         out.clear()
         assertEquals(1, resetPinCommand(listOf("--reset-pin", "nobody", "120943"), store, hasher) { out += it })
