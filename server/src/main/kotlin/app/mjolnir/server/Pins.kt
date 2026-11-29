@@ -9,6 +9,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.Semaphore
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -19,13 +20,30 @@ private const val SALT_BYTES = 16
 private const val HASH_BYTES = 32
 private const val PREFIX = "argon2id\$v=19\$m=$MEMORY_KIB,t=$ITERATIONS,p=$PARALLELISM\$"
 
-/** Argon2id over `HMAC-SHA256(pepper, pin)`. A PIN is never logged. */
+/** Each derivation holds about 19 MiB; this many at once at most, so a burst of sign-ins cannot exhaust the heap. */
+const val MAX_CONCURRENT_ARGON2 = 2
+
+/**
+ * Argon2id over `HMAC-SHA256(pepper, pin)`. A PIN is never logged. At most [MAX_CONCURRENT_ARGON2] derivations run at
+ * once across [hash], [verify] and [verifyDummy]; further callers (already on `Dispatchers.IO`) wait their turn.
+ */
 open class PinHasher(private val pepper: ByteArray) {
     private val random = SecureRandom()
+    private val permits = Semaphore(MAX_CONCURRENT_ARGON2, true)
     private val b64 = Base64.getEncoder().withoutPadding()
     private val dummyHash: String by lazy { hash("000000") }
 
-    private fun derive(pin: String, salt: ByteArray): ByteArray {
+    private fun limitedDerive(pin: String, salt: ByteArray): ByteArray {
+        permits.acquire()
+        try {
+            return derive(pin, salt)
+        } finally {
+            permits.release()
+        }
+    }
+
+    /** One raw derivation; always called through [limitedDerive]. Open for tests. */
+    protected open fun derive(pin: String, salt: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(pepper, "HmacSHA256")) }
         val input = mac.doFinal(pin.toByteArray(Charsets.UTF_8))
         val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
@@ -39,7 +57,7 @@ open class PinHasher(private val pepper: ByteArray) {
 
     fun hash(pin: String): String {
         val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
-        return PREFIX + b64.encodeToString(salt) + "\$" + b64.encodeToString(derive(pin, salt))
+        return PREFIX + b64.encodeToString(salt) + "\$" + b64.encodeToString(limitedDerive(pin, salt))
     }
 
     fun verify(pin: String, stored: String): Boolean {
@@ -50,7 +68,7 @@ open class PinHasher(private val pepper: ByteArray) {
             val dec = Base64.getDecoder()
             val salt = dec.decode(parts[0])
             val expected = dec.decode(parts[1])
-            expected.size == HASH_BYTES && MessageDigest.isEqual(derive(pin, salt), expected)
+            expected.size == HASH_BYTES && MessageDigest.isEqual(limitedDerive(pin, salt), expected)
         } catch (e: IllegalArgumentException) {
             false
         }

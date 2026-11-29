@@ -8,6 +8,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class PinsTest {
     private val pepper = ByteArray(32) { it.toByte() }
@@ -63,4 +67,38 @@ class PinsTest {
     }
 
     @Test fun verifyDummyDoesNotThrow() = PinHasher(pepper).verifyDummy()
+
+    @Test fun atMostTwoDerivationsRunAtOnce() {
+        val running = AtomicInteger()
+        val peak = AtomicInteger()
+        val h = object : PinHasher(pepper) {
+            override fun derive(pin: String, salt: ByteArray): ByteArray {
+                val now = running.incrementAndGet()
+                peak.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                try {
+                    Thread.sleep(50)
+                    return super.derive(pin, salt)
+                } finally {
+                    running.decrementAndGet()
+                }
+            }
+        }
+        val stored = h.hash("120943")
+        val pool = Executors.newFixedThreadPool(12)
+        val start = CountDownLatch(1)
+        val jobs = (0 until 12).map { i ->
+            pool.submit {
+                start.await()
+                when (i % 3) {
+                    0 -> h.hash("120943")
+                    1 -> h.verify("120943", stored)
+                    else -> h.verifyDummy()
+                }
+            }
+        }
+        start.countDown()
+        jobs.forEach { it.get(60, TimeUnit.SECONDS) }
+        pool.shutdown()
+        assertEquals(2, peak.get(), "peak concurrent Argon2 derivations")
+    }
 }
