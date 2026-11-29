@@ -4,6 +4,7 @@ import app.mjolnir.protocol.ChatEvent
 import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.InviteState
+import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.MjolnirJson
 import app.mjolnir.protocol.RegisterResponse
 import app.mjolnir.protocol.RelayEvent
@@ -349,7 +350,7 @@ class MoveOverTest {
         store.addMember(space.id, old.id, clock.now)
         store.addMember(space.id, a, clock.now)
         val chat = store.createChat(space.id, b, "plans", clock.now)!!
-        // Bob invited both the old device and the account: one invite remains, for the account, the most advanced one.
+        // Bob invited both the old device and the account: one invite remains, for the account, the live one.
         val toOld = store.createInvite(chat.id, old.id, b, clock.now)!!
         val toA = store.createInvite(chat.id, a, b, clock.now)!!
         assertEquals(InviteState.APPROVED, toOld.state)
@@ -367,9 +368,85 @@ class MoveOverTest {
 
         val invites = store.inviteParties(chat.id)
         assertFalse(old.id in invites)
-        assertEquals(InviteState.DECLINED, store.chatInvite(toA.id)?.state ?: store.chatInvite(toOld.id)!!.state)
-        assertEquals(1, listOfNotNull(store.chatInvite(toA.id), store.chatInvite(toOld.id)).size)
+        // The live APPROVED invite beats the DECLINED one.
+        assertEquals(null, store.chatInvite(toA.id))
+        assertEquals(InviteState.APPROVED, store.chatInvite(toOld.id)!!.state)
+        assertEquals(a, store.chatInvite(toOld.id)!!.inviteeId)
+        assertEquals(listOf(toOld.id), store.invitesFor(a, clock.now).map { it.id })
         assertEquals(firstRead, store.messageReceipts(gen.id, rev).single { it.deviceId == a }.readAtEpochMs)
         assertTrue(store.messageReceipts(gen.id, rev).none { it.deviceId == old.id })
+    }
+
+    @Test fun mergeKeepsTheFinishedInviteOverAnExpiredOne() = relayTest {
+        val alice = createAccount("alice")
+        val a = alice.account.id
+        val b = accountOf(register("Bob"))
+        val (old, token) = legacy()
+        val space = store.createSpace(b, "Home", clock.now)
+        store.addMember(space.id, old.id, clock.now)
+        store.addMember(space.id, a, clock.now)
+        val chat = store.createChat(space.id, b, "plans", clock.now)!!
+        val toOld = store.createInvite(chat.id, old.id, b, clock.now)!! // APPROVED, then expires
+        clock.now += Limits.CHAT_INVITE_TTL_MS + 1
+        val toA = store.createInvite(chat.id, a, b, clock.now)!!
+        assertTrue(store.setInviteState(toA.id, InviteState.APPROVED, InviteState.DECLINED, clock.now))
+
+        moveOver("alice", old, token)
+
+        // Neither is live, so the more advanced state (DECLINED) is kept.
+        assertEquals(null, store.chatInvite(toOld.id))
+        assertEquals(InviteState.DECLINED, store.chatInvite(toA.id)!!.state)
+    }
+
+    private val dbFile = kotlin.io.path.createTempFile("moveover", ".db").toFile().also { it.deleteOnExit() }
+
+    @Test fun mergeCollapsesInvitesOfAThirdPerson() = relayTest(store = Store("jdbc:sqlite:${dbFile.absolutePath}")) {
+        val alice = createAccount("alice")
+        val a = alice.account.id
+        val b = accountOf(register("Bob"))
+        val c = accountOf(register("Carol"))
+        val (old, token) = legacy()
+        val space = store.createSpace(b, "Home", clock.now)
+        listOf(old.id, a, c).forEach { store.addMember(space.id, it, clock.now) }
+        val chat = store.createChat(space.id, b, "plans", clock.now)!!
+        store.addChatMember(chat.id, old.id, clock.now)
+        store.addChatMember(chat.id, a, clock.now)
+        // The old device invited Carol (pending, live). createInvite keeps one invite per invitee and chat, so the
+        // account's own (finished, newer) invite of her is written directly, as two people's invites would have been.
+        val byOld = store.createInvite(chat.id, c, old.id, clock.now)!!
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.prepareStatement("INSERT INTO chat_invites(id,chat_id,invitee_id,inviter_id,state,created_at) VALUES(?,?,?,?,?,?)").use {
+                it.setString(1, "by-account"); it.setString(2, chat.id); it.setString(3, c); it.setString(4, a)
+                it.setString(5, InviteState.DENIED.name); it.setLong(6, clock.now + 1000)
+                it.executeUpdate()
+            }
+        }
+
+        moveOver("alice", old, token)
+
+        // One invite of Carol remains: the live one (now the account's), over the newer, more advanced DENIED one.
+        assertEquals(null, store.chatInvite("by-account"))
+        val kept = store.chatInvite(byOld.id)!!
+        assertEquals(InviteState.PENDING_APPROVAL, kept.state)
+        assertEquals(a, kept.inviterId)
+        assertEquals(listOf(byOld.id), store.invitesFor(b, clock.now).map { it.id })
+    }
+
+    @Test fun wrongPinWithLegacyBearerMergesNothing() = relayTest {
+        val alice = createAccount("alice")
+        val a = alice.account.id
+        val (old, token) = legacy()
+        val space = store.createSpace(old.id, "Home", clock.now)
+        store.addMember(space.id, a, clock.now)
+        store.postMessage(general(space.id).id, old.id, "hi", clock.now)
+        val before = snapshot(old.id, space.id)
+
+        val r = signInResponse("alice", pin = "246801", bearer = token)
+        assertEquals(HttpStatusCode.Unauthorized, r.status)
+
+        assertEquals(null, store.device(old.id)!!.accountId)
+        assertEquals(before, snapshot(old.id, space.id))
+        assertEquals(old.id, store.space(space.id)!!.adminId)
+        assertEquals(setOf(old.id, a), store.members(space.id).map { it.id }.toSet())
     }
 }

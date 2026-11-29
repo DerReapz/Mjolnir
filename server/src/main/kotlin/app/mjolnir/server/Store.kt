@@ -702,8 +702,10 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         chats += ids("SELECT id FROM chats WHERE owner_id=?", d)
         update("UPDATE chats SET owner_id=? WHERE owner_id=?", a, d)
 
-        // Invites: rewritten; an invite of the person by themself, or to a chat they are now in, goes; of several for one
-        // chat the most advanced state is kept (then the newest).
+        // Invites: rewritten; an invite of the person by themself, or to a chat they are now in, goes. Where one invitee
+        // then holds several invites to one chat (both the device and the account invited, or invited the same third
+        // person), one is kept: a live one (pending or approved, unexpired) before a finished or expired one, then the
+        // most advanced state, then the newest.
         val inviteChats = ids("SELECT chat_id FROM chat_invites WHERE invitee_id=? OR inviter_id=?", d, d)
         update("UPDATE chat_invites SET invitee_id=? WHERE invitee_id=?", a, d)
         update("UPDATE chat_invites SET inviter_id=? WHERE inviter_id=?", a, d)
@@ -716,12 +718,17 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                    (inviter_id=invitee_id OR EXISTS (SELECT 1 FROM chat_members m WHERE m.chat_id=chat_invites.chat_id AND m.device_id=chat_invites.invitee_id))""",
                 chatId, a,
             )
-            val rows = conn.prepareStatement("SELECT * FROM chat_invites WHERE chat_id=? AND invitee_id=?").use { st ->
-                st.setString(1, chatId); st.setString(2, a)
+            val chat = chat(chatId) ?: continue
+            val rows = conn.prepareStatement("SELECT * FROM chat_invites WHERE chat_id=?").use { st ->
+                st.setString(1, chatId)
                 st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toInvite()) } }
             }
-            val keep = rows.maxWithOrNull(compareBy<ChatInviteRow>({ inviteRank(it.state) }, { it.createdAtMs }, { it.id }))
-            rows.filter { it != keep }.forEach { update("DELETE FROM chat_invites WHERE id=?", it.id) }
+            for (group in rows.groupBy { it.inviteeId }.values.filter { it.size > 1 }) {
+                val keep = group.maxWithOrNull(compareBy<ChatInviteRow>(
+                    { if (inviteLive(it, chat, nowMs)) 1 else 0 }, { inviteRank(it.state) }, { it.createdAtMs }, { it.id },
+                ))
+                group.filter { it != keep }.forEach { update("DELETE FROM chat_invites WHERE id=?", it.id) }
+            }
         }
         if (inviteChats.isNotEmpty()) parties += a
 
@@ -771,7 +778,11 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         MergeResult(spaces, chats.filterTo(LinkedHashSet()) { chat(it) != null }, parties)
     }
 
-    /** Lifecycle order of an invite's state, for keeping the most advanced of duplicates. */
+    /** A pending or approved invite that has not expired. */
+    private fun inviteLive(inv: ChatInviteRow, chat: ChatRow, nowMs: Long): Boolean =
+        (inv.state == InviteState.PENDING_APPROVAL || inv.state == InviteState.APPROVED) && !inviteExpired(inv, chat, nowMs)
+
+    /** Lifecycle order of an invite's state, for keeping the most advanced of duplicates in the same class (live or not). */
     private fun inviteRank(state: InviteState): Int = when (state) {
         InviteState.PENDING_APPROVAL -> 0
         InviteState.APPROVED -> 1
