@@ -91,11 +91,26 @@ The relay listens on port 8080. Settings are environment variables:
 | `MJOLNIR_MAX_MEMBERS` | `50` | Members per space (at least 2) |
 | `MJOLNIR_MAX_VOICE` | `8` | People per voice room (1 to 16) |
 | `MJOLNIR_GUEST_MAX_MB` | unset | Cap on the total size of one guest room (at least 1); never above the relay's total storage cap |
+| `MJOLNIR_PIN_PEPPER` | unset | Secret mixed into every PIN hash (at least 32 characters). Unset: the relay keeps one in the `pin-pepper` file in the data folder. See *Accounts on the relay* |
 | `GOOGLE_APPLICATION_CREDENTIALS` | unset | Path to a Firebase service-account JSON; enables push |
 
 Check it with `curl localhost:8080/health` (prints `ok`). Without Firebase credentials the log says `FCM disabled` and phones only get tabs while the app is open or on its periodic check.
 
 To build and run the fat jar: `./gradlew :server:buildFatJar` then `java -jar server/build/libs/server-all.jar`.
+
+## Accounts on the relay
+
+People sign in to the relay with an account: a username and a 6-digit PIN. A person's phone and PC are devices of the same account, so spaces, chats, presence and voice belong to the person, not to each device. The data folder below is the folder that holds the database (`MJOLNIR_DB`): `/data` in the image and on Fly.io.
+
+- **Usernames and PINs:** a username is 3 to 24 characters from `a-z`, `0-9`, `.`, `_` and `-` (not case-sensitive) and can never be changed; the display name can. The relay refuses easy PINs (all the same digit, or six digits in a row such as `123456` or `987654`). PINs are hashed with Argon2id plus a pepper, a secret the relay mixes into every hash, and are never logged.
+- **The pepper:** set `MJOLNIR_PIN_PEPPER` (at least 32 characters), or leave it unset and the relay creates a random one on first start in the `pin-pepper` file in the data folder, readable only by its owner. **Losing the pepper invalidates every PIN**: nobody can sign in with their old PIN again. Changing it does the same.
+- **Back up the pepper with the database.** A backup of `mjolnir.db` without the matching `pin-pepper` file (or `MJOLNIR_PIN_PEPPER` value) restores accounts nobody can sign in to.
+- **Recovery:** if someone forgets their PIN, or the pepper is lost, there are two ways back.
+  - The admin of a space can reset a member's PIN to a temporary one and tell the member what it is. The member is signed out on every device at once (open connections close and they leave voice), signs in with the temporary PIN and must choose their own PIN before doing anything else; each device that signs in again comes back as the same device. Everyone in that space sees that the admin reset the member's PIN, for 7 days. An admin can reset up to 10 PINs an hour, only for members of their own space, and never their own PIN.
+  - The relay owner can set a PIN directly by running the relay once with `--reset-pin <username> <pin>` against the data folder. It sets the PIN, which the person must change at their next sign-in, and exits without starting the server. Use the same `MJOLNIR_DB` and `MJOLNIR_PIN_PEPPER` settings as the running relay: `java -jar server-all.jar --reset-pin <username> <pin>`, or with the image `docker run --rm -v <host folder>:/data ghcr.io/derreapz/mjolnir-relay:latest java -jar /app/server-all.jar --reset-pin <username> <pin>` (on Fly.io: `fly ssh console -C "java -jar /app/server-all.jar --reset-pin <username> <pin>"`).
+- **Lockout:** 5 wrong PINs in a row lock sign-in to that account for 15 minutes. Each further lockout doubles the time (30 minutes, 1 hour and so on, up to 24 hours). A correct PIN clears the count of wrong ones, and the doubling starts over after 24 hours without a lockout. The relay tells the app how many minutes are left. Separately, one IP address can make at most 30 sign-in or create-account attempts in 15 minutes, and create at most 5 accounts an hour.
+- **Backup when you update:** the first time the accounts relay starts against an older database, it copies it to `mjolnir.pre-accounts.db` in the data folder before changing anything. That copy is the only way back: there is no other rollback. To go back, stop the relay, put `mjolnir.pre-accounts.db` back as `mjolnir.db`, and run the previous image tag (or the previous jar) instead of `:latest`. Anything done on the relay since the update is lost.
+- **Old and new apps:** once your relay host runs the accounts relay, apps from before accounts can no longer use it and show "Update the app". A new app on an older relay keeps working without accounts, as before, until the relay is updated. A device you already use keeps its spaces, chats and messages when it signs in to your account.
 
 ## Guest room
 
