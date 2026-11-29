@@ -115,6 +115,24 @@ class PinResetTest {
         assertEquals(HttpStatusCode.OK, client.get("/v1/spaces") { bearerAuth(alice.token) }.status)
     }
 
+    /** A download ticket minted before the reset dies with the device's sign-out (the row is kept, so the ticket must be refused). */
+    @Test fun resetRevokesDownloadTickets() = relayTest {
+        val alice = register("Alice")
+        val bob = register("Bob", DeviceKind.PC); val bobPhone = secondDevice(bob, "Phone", DeviceKind.PHONE)
+        val s = spaceOf(alice, bob)
+        val file = upload(bob, "a.txt", "aaa".toByteArray())
+        assertEquals(HttpStatusCode.Accepted, sendFiles(bob, bobPhone.deviceId, listOf(file.id)).status)
+        suspend fun mint() = client.post("/v1/guest/ticket") {
+            bearerAuth(bobPhone.token); contentType(ContentType.Application.Json); setBody(TicketRequest(fileId = file.id))
+        }
+        val before = mint().body<TicketResponse>().ticket
+        val stale = mint().body<TicketResponse>().ticket
+        // A ticket works before the reset.
+        assertEquals(HttpStatusCode.OK, client.get("/v1/files/${file.id}?t=$before").status)
+        assertEquals(HttpStatusCode.NoContent, reset(alice, s, accountOf(bob)).status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/v1/files/${file.id}?t=$stale").status)
+    }
+
     @Test fun signInAfterResetMustChangePinAndShowsWhoReset() = relayTest {
         val alice = register("Alice")
         val bob = register("Bob", DeviceKind.PC); val bobPhone = secondDevice(bob, "Phone", DeviceKind.PHONE)
@@ -216,7 +234,7 @@ class PinResetTest {
             val ws = events(bob)
             val sa = client.webSocketSession("/v1/voice/$lounge") { bearerAuth(alice.token) }
             val sb = client.webSocketSession("/v1/voice/$lounge") { bearerAuth(bob.token) }
-            withTimeout(5_000) { while (deps.voice.participants(lounge) != listOf(pa, person)) delay(10) }
+            withTimeout(5_000) { while (deps.voice.participants(lounge).toSet() != setOf(pa, person)) delay(10) }
             while (ea.nextOrNull(300) != null) Unit
             assertEquals(HttpStatusCode.NoContent, reset(alice, s, person).status)
             assertEquals(CloseReason(4000, "removed"), sb.closedWith())

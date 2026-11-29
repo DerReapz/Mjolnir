@@ -31,9 +31,13 @@ private val GUEST_ROUTES: List<Pair<HttpMethod, Regex>> = listOf(
 internal fun guestRouteAllowed(method: HttpMethod, path: String): Boolean =
     GUEST_ROUTES.any { (m, p) -> m == method && p.matches(path) }
 
-/** True for a device that may act now: any non-guest, or a guest whose room is still open. */
+/**
+ * True for a device that may act now: any non-guest that is not signed out (an admin PIN reset keeps the row; its
+ * download tickets must die with it), or a guest whose room is still open.
+ */
 fun RelayDeps.deviceActive(device: DeviceRow): Boolean =
-    device.kind != DeviceKind.GUEST || store.roomOfGuest(device.id)?.let { it.expiresAtMs > clock.nowMs() } == true
+    !device.signedOut &&
+        (device.kind != DeviceKind.GUEST || store.roomOfGuest(device.id)?.let { it.expiresAtMs > clock.nowMs() } == true)
 
 class GuestGuardConfig {
     lateinit var deps: RelayDeps
