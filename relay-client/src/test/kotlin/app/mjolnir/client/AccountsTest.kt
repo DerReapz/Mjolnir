@@ -267,6 +267,23 @@ class AccountsTest {
         assertEquals(1, dropped)
     }
 
+    // Every move into SignedOut is counted, so an app's cleanup can't be skipped by StateFlow conflation (two equal SignedOut).
+    @Test fun signOutsCountEveryMoveIntoSignedOut() = runTest {
+        val fake = accountsFake()
+        val c = AccountController(fake, MemoryTokenStore("legacy", "dev-1"), this)
+        assertEquals(SignOutTransition(0, fromDeviceMode = false), c.signOuts.value)
+        c.onAuthError(AUTH_SIGN_IN_REQUIRED) // device mode: the relay updated
+        assertEquals(SignOutTransition(1, fromDeviceMode = true), c.signOuts.value)
+        c.onAuthError(AUTH_SIGN_IN_REQUIRED) // already there: not counted
+        assertEquals(1, c.signOuts.value.count)
+        c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE)
+        c.onAuthError(AUTH_UNAUTHORIZED)
+        assertEquals(SignOutTransition(2, fromDeviceMode = false), c.signOuts.value)
+        c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE)
+        c.signOut()
+        assertEquals(SignOutTransition(3, fromDeviceMode = false), c.signOuts.value)
+    }
+
     // A refresh that started on the old relay and ends after a relay change can't put the old account back.
     @Test fun aLateRefreshFromTheOldRelayCannotRestoreTheOldAccount() = runTest {
         val fake = accountsFake().apply { account = Account("acct-1", "sam", "Sam") }

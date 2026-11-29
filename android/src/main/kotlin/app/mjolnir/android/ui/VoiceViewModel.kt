@@ -65,6 +65,8 @@ class VoiceViewModel(
     /** Why the service ended a session (it could not run in the foreground). */
     private val serviceNotices: Flow<String> = emptyFlow(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Each move into SignedOut (a reset, Sign out): Welcome shows, and no voice notice waits for the next sign-in. */
+    private val signedOut: Flow<Unit> = emptyFlow(),
 ) : ViewModel() {
     private val spaces = MutableStateFlow<List<Space>>(emptyList())
     /** This phone's device id, read from disk off the main thread (at start and with each spaces load), never per update. */
@@ -87,6 +89,7 @@ class VoiceViewModel(
     init {
         viewModelScope.launch { controller.notices.collect { notice.value = it } }
         viewModelScope.launch { serviceNotices.collect { notice.value = it } }
+        viewModelScope.launch { signedOut.collect { notice.value = null } }
         readSelf()
     }
 

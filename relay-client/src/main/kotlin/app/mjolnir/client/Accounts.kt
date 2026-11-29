@@ -79,6 +79,12 @@ sealed interface AccountState {
     data class SignedIn(val account: Account) : AccountState
 }
 
+/**
+ * The [count]th move into [AccountState.SignedOut] (from any cause: Sign out, a revoke, a relay that now wants accounts),
+ * and whether it came from device mode (where the device's spaces and chats move to the account it signs in to).
+ */
+data class SignOutTransition(val count: Int, val fromDeviceMode: Boolean)
+
 /** The relay's field rules, mirrored for instant hints (the relay remains the judge). */
 object AccountRules {
     /** A username as typed: trimmed and lower-cased. */
@@ -170,8 +176,19 @@ class AccountController(
         is AccountState.SignedIn -> s.account.id
     }
 
+    private val _signOuts = MutableStateFlow(SignOutTransition(0, fromDeviceMode = false))
+    /**
+     * Counts every move into SignedOut, so an app runs its sign-out cleanup for each one: two SignedOut states in a row
+     * (signed in briefly between them) would look like one to a collector of [state].
+     */
+    val signOuts: StateFlow<SignOutTransition> = _signOuts.asStateFlow()
+
     /** Shows [s] and remembers it ([SavedSession.mode] and [SavedSession.account]; the previous token is left alone). */
     private fun set(s: AccountState) = synchronized(lock) {
+        val before = _state.value
+        if (s is AccountState.SignedOut && before !is AccountState.SignedOut) {
+            _signOuts.value = SignOutTransition(_signOuts.value.count + 1, fromDeviceMode = before == AccountState.DeviceMode)
+        }
         _state.value = s
         _selfId.value = selfOf(s)
         val saved = tokenStore.session()

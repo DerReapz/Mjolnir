@@ -63,6 +63,7 @@ class VoiceViewModelTest {
     private class Env(
         val fake: FakeRelayApi, val controller: VoiceController, val vm: VoiceViewModel, val started: MutableList<VoiceRoom>,
         val selfReads: java.util.concurrent.atomic.AtomicInteger, val serviceNotices: MutableSharedFlow<String>,
+        val signedOut: MutableSharedFlow<Unit>,
     )
 
     private fun test(mic: () -> Boolean = { true }, serviceStarts: Boolean = true, block: suspend Env.() -> Unit) = runBlocking {
@@ -73,6 +74,7 @@ class VoiceViewModelTest {
         val started = java.util.Collections.synchronizedList(mutableListOf<VoiceRoom>())
         val selfReads = java.util.concurrent.atomic.AtomicInteger()
         val serviceNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+        val signedOut = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         // The view model reads its own id on this thread (its io), asynchronously as in the app, and the test waits for
         // it with eventually. A read left running after the test would post to Dispatchers.Main once the rule has reset
         // it: an uncaught exception that kotlinx-coroutines-test reports in whichever runTest comes next (this is what
@@ -85,10 +87,11 @@ class VoiceViewModelTest {
             override fun <T : ViewModel> create(modelClass: Class<T>): T = VoiceViewModel(
                 controller, selfId = { selfReads.incrementAndGet(); fake.me.deviceId }, hasMicPermission = mic,
                 startService = { started += it; serviceStarts }, serviceNotices = serviceNotices, io = ioThread.asCoroutineDispatcher(),
+                signedOut = signedOut,
             ) as T
         })[VoiceViewModel::class.java]
         try {
-            withTimeout(20_000) { Env(fake, controller, vm, started, selfReads, serviceNotices).block() }
+            withTimeout(20_000) { Env(fake, controller, vm, started, selfReads, serviceNotices, signedOut).block() }
         } finally {
             store.clear()
             ioThread.shutdown()
@@ -227,6 +230,15 @@ class VoiceViewModelTest {
     @Test fun theServiceReportsWhyVoiceEnded() = test {
         serviceNotices.emit(Messages.VOICE_AUDIO_ERROR)
         eventually("shown") { vm.ui.value.notice == Messages.VOICE_AUDIO_ERROR }
+    }
+
+    // M5: a reset or a sign-out while in voice ends the call with the relay's "removed"; Welcome follows, and that notice
+    // must not be waiting when the person signs in again.
+    @Test fun signingOutDropsTheVoiceNotice() = test {
+        serviceNotices.emit(Messages.voiceEnded("removed", "Lounge")!!)
+        eventually("shown") { vm.ui.value.notice == "You were removed from Lounge" }
+        signedOut.emit(Unit)
+        eventually("gone") { vm.ui.value.notice == null }
     }
 
     @Test fun noChatsHintHidesWhenASpaceHasVoiceRooms() {

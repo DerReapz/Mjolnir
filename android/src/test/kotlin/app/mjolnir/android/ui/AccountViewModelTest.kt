@@ -3,6 +3,8 @@ package app.mjolnir.android.ui
 import app.mjolnir.android.MainDispatcherRule
 import app.mjolnir.android.data.PhoneConfig
 import app.mjolnir.android.session.PhoneSession
+import app.mjolnir.client.AUTH_SIGN_IN_REQUIRED
+import app.mjolnir.client.AUTH_UNAUTHORIZED
 import app.mjolnir.client.AccountState
 import app.mjolnir.client.FakeRelayApi
 import app.mjolnir.client.JsonFileStore
@@ -34,6 +36,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
@@ -238,22 +241,35 @@ class AccountViewModelTest {
         assertTrue(vm.devices.value.isEmpty())
     }
 
-    /** A voice room joined and a chat listed (on their own fake relay), and the app's sign-out cleanup over them. */
-    private class Joined(val voice: app.mjolnir.client.voice.VoiceController, val chats: app.mjolnir.client.ChatController, val exportDir: File) {
+    /**
+     * A voice room joined, a chat listed and a send with a file queued (its upload refused while [Joined.offline]), all on
+     * their own fake relay, and the app's sign-out cleanup over them.
+     */
+    private class Joined(
+        val other: FakeRelayApi, val voice: app.mjolnir.client.voice.VoiceController, val chats: app.mjolnir.client.ChatController,
+        val outbox: app.mjolnir.client.ChatOutbox, val exportDir: File,
+    ) {
         val cleanup = app.mjolnir.android.session.signedOutCleanup(voice, chats, exportDir)
+        fun online() { other.failUploadsWith = null }
     }
 
     private suspend fun joinedVoiceAndChats(): Joined {
         val other = FakeRelayApi()
         val space = other.createSpace("Crew")
-        other.createChat(space.id, "General")
+        val chat = other.createChat(space.id, "General")
         val voice = app.mjolnir.android.voice.phoneVoiceController(other, scope, SilentAudio(), selfId = { other.me.deviceId }, audioDispatcher = Dispatchers.IO)
-        val chats = app.mjolnir.client.ChatController({ other }, app.mjolnir.client.ChatStore(tmp.newFolder("chats")), scope) { other.me.deviceId }
+        val outbox = app.mjolnir.client.ChatOutbox(tmp.newFolder("chat-outbox"))
+        val chats = app.mjolnir.client.ChatController(
+            { other }, app.mjolnir.client.ChatStore(tmp.newFolder("chats")), scope, outbox = outbox,
+        ) { other.me.deviceId }
         chats.refresh()
+        other.failUploadsWith = RelayException(RelayErrorKind.NETWORK, "down")
+        chats.send(chat.id, "hi", listOf(File(tmp.root, "a.txt").apply { writeText("hello") }), app.mjolnir.client.ImageIoThumbnailer)
+        eventually("queued") { chats.pendingSends.value.size == 1 && outbox.pending().size == 1 }
         voice.join(other.addVoiceRoom(space.id, "Lounge"))
         eventually("in voice") { voice.active.value != null }
         assertEquals(listOf("General"), chats.chats.value.map { it.name })
-        return Joined(voice, chats, tmp.newFolder("chat-export").also { File(it, "a.jpg").writeText("x") })
+        return Joined(other, voice, chats, outbox, tmp.newFolder("chat-export").also { File(it, "a.jpg").writeText("x") })
     }
 
     private fun refusingClient(config: JsonFileStore<PhoneConfig>, status: HttpStatusCode, error: String, session: () -> PhoneSession) = RelayClient(
@@ -281,27 +297,119 @@ class AccountViewModelTest {
             eventually("chats cleared") { joined.chats.chats.value.isEmpty() }
             eventually("staged files gone") { !joined.exportDir.exists() }
             assertEquals("tok-acct", config.read().session.previousToken)
+            assertEquals(1, joined.chats.pendingSends.value.size, "the queued send stays (ruling R-F-A1)")
+            assertEquals(1, joined.outbox.pending().size)
         } finally { joined.voice.leave() }
     }
 
-    @Test fun signInRequiredLeavesVoiceAndClearsChats() = runBlocking {
+    @Test fun signInRequiredLeavesVoiceAndKeepsChatsAndQueue() = runBlocking {
         // A phone from before accounts, in a voice room; the relay updates and answers 403 sign_in_required.
         val config = config(PhoneConfig("https://relay.example", "dev-1", "legacy-tok", "Pixel 8"))
         val joined = joinedVoiceAndChats()
         lateinit var session: PhoneSession
         val client = refusingClient(config, HttpStatusCode.Forbidden, "sign_in_required") { session }
         var cleanups = 0
-        session = PhoneSession(client, config, scope = scope, onSignOut = { cleanups++; joined.cleanup() })
+        session = PhoneSession(client, config, scope = scope, onSignOut = { cleanups++; joined.cleanup(it) })
         try {
             assertEquals(AccountState.DeviceMode, session.account.state.value)
             runCatching { client.spaces() }
             runCatching { client.spaces() } // a second refusal: still one cleanup
             assertEquals(AccountGate.WELCOME, accountGate(session.account.state.value))
             eventually("voice left") { joined.voice.active.value == null }
-            eventually("chats cleared") { joined.chats.chats.value.isEmpty() }
             assertEquals(1, cleanups)
+            // The chats and the queue move to the account the device signs in to.
+            assertEquals(listOf("General"), joined.chats.chats.value.map { it.name })
+            assertEquals(1, joined.outbox.pending().size)
             assertEquals("legacy-tok", config.read().token, "the token is kept so the data moves over")
         } finally { joined.voice.leave() }
+    }
+
+    private fun signedInConfig() = config(
+        PhoneConfig(
+            "https://relay.example", "dev-9", "tok-acct", "Pixel 8",
+            session = SavedSession(RelayMode.ACCOUNTS, Account("acct-1", "sam", "Sam"), lastAccountId = "acct-1"),
+        ),
+    )
+
+    // C1 / ruling R-F-A1: a queued chat send survives a 401 and a 403 sign_in_required, and goes once the same account is back.
+    @Test fun aQueuedChatSendSurvivesForcedSignOutsAndGoesForTheSameAccount() = runBlocking {
+        val config = signedInConfig()
+        val joined = joinedVoiceAndChats()
+        val session = PhoneSession(
+            api, config, scope = scope, onSignOut = joined.cleanup,
+            onDropQueue = { joined.chats.dropQueuedSends() },
+        )
+        try {
+            session.account.onAuthError(AUTH_UNAUTHORIZED) // revoked: a reset, or a sign-out from another device
+            eventually("chats cleared") { joined.chats.chats.value.isEmpty() }
+            assertEquals(1, joined.outbox.pending().size, "kept through the 401")
+            assertTrue(session.account.signIn("sam", "135792", "Pixel 8", DeviceKind.PHONE).isSuccess)
+            joined.chats.refresh()
+            session.account.onAuthError(AUTH_SIGN_IN_REQUIRED)
+            eventually("chats cleared again") { joined.chats.chats.value.isEmpty() }
+            assertEquals(1, joined.outbox.pending().size, "kept through sign_in_required")
+            assertEquals(1, joined.chats.pendingSends.value.size, "and still shown")
+            assertTrue(session.account.signIn("sam", "135792", "Pixel 8", DeviceKind.PHONE).isSuccess)
+            joined.online()
+            joined.chats.resumeSends().join()
+            eventually("sent") { joined.other.postCalls == 1 && joined.chats.pendingSends.value.isEmpty() }
+            assertTrue(joined.outbox.pending().isEmpty())
+        } finally { joined.voice.leave() }
+    }
+
+    // Ruling R-F-A1: a different account signing in on this phone drops the queue.
+    @Test fun aDifferentAccountSigningInDropsTheQueue() = runBlocking {
+        val config = signedInConfig()
+        val joined = joinedVoiceAndChats()
+        val session = PhoneSession(
+            api, config, scope = scope, onSignOut = joined.cleanup,
+            onDropQueue = { joined.chats.dropQueuedSends() },
+        )
+        try {
+            session.account.onAuthError(AUTH_UNAUTHORIZED)
+            eventually("chats cleared") { joined.chats.chats.value.isEmpty() }
+            assertEquals(1, joined.outbox.pending().size)
+            api.accountOnSignIn = Account("acct-2", "ann", "Ann")
+            assertTrue(session.account.signIn("ann", "135792", "Pixel 8", DeviceKind.PHONE).isSuccess)
+            assertTrue(joined.outbox.pending().isEmpty(), "Sam's send never goes out as Ann")
+            assertTrue(joined.chats.pendingSends.value.isEmpty())
+        } finally { joined.voice.leave() }
+    }
+
+    // M5 and R-F-A1: Sign out of this device leaves voice before the relay hears of it, and drops the queue.
+    @Test fun signOutLeavesVoiceFirstAndDropsTheQueue() = runBlocking {
+        val config = signedInConfig()
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recording = object : RelayApi by api {
+            override suspend fun signOutDevice(deviceId: String) { order += "relay"; api.signOutDevice(deviceId) }
+        }
+        api.account = Account("acct-1", "sam", "Sam")
+        val session = PhoneSession(
+            recording, config, scope = scope, beforeSignOut = { order += "leave voice" },
+            onDropQueue = { order += "drop queue" }, onSignOut = { order += "cleanup" },
+        )
+        session.signOut()
+        assertEquals(listOf("leave voice", "drop queue", "relay", "cleanup"), order.toList())
+        assertNull(config.read().session.lastAccountId)
+    }
+
+    // M1: a refresh that started on the old relay can't put the old account back after the relay changed.
+    @Test fun aLateRefreshFromTheOldRelayCannotRestoreTheOldAccount() = runBlocking {
+        val config = signedInConfig()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        api.account = Account("acct-1", "sam", "Sam")
+        val slow = object : RelayApi by api {
+            override suspend fun account(): Account { asked.complete(Unit); gate.await(); return api.account() }
+        }
+        val session = PhoneSession(slow, config, scope = scope)
+        assertTrue(session.account.state.value is AccountState.SignedIn)
+        val late = scope.launch { session.refresh() }
+        asked.await()
+        assertTrue(session.moveToRelay("https://other.example") != null)
+        gate.complete(Unit); late.join()
+        assertFalse(session.account.state.value is AccountState.SignedIn, "the old account is not shown again")
+        assertNull(config.read().session.account)
     }
 
     @Test fun relayChangeNeverSendsTheOldTokenToTheNewRelay() = runBlocking {

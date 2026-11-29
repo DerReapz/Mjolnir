@@ -172,7 +172,9 @@ class AppContainer(context: Context) {
      */
     val session = PhoneSession(
         api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); chatExportDir.deleteRecursively() },
-        nicknames = nicknames, onSignOut = { signedOutCleanup(voice, chatController, chatExportDir)() },
+        nicknames = nicknames, onSignOut = { fromDeviceMode -> signedOutCleanup(voice, chatController, chatExportDir)(fromDeviceMode) },
+        beforeSignOut = { voice.leave() },
+        onDropQueue = { chatController.dropQueuedSends(); outbox.clear() },
     )
 
     /** Who "me" is: the account when signed in, this phone's device id in device mode (see [PhoneSession.selfId]). */

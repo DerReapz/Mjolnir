@@ -10,6 +10,7 @@ import app.mjolnir.client.JsonFileStore
 import app.mjolnir.client.Nicknames
 import app.mjolnir.client.RelayApi
 import app.mjolnir.client.SavedSession
+import app.mjolnir.client.SignOutTransition
 import app.mjolnir.client.TokenStore
 import app.mjolnir.protocol.DeviceKind
 import kotlinx.coroutines.CoroutineDispatcher
@@ -72,11 +73,14 @@ class PhoneTokenStore(private val config: JsonFileStore<PhoneConfig>) : TokenSto
 
 /**
  * What the app forgets when the account signs out (from any cause): it leaves the voice room (the VoiceService stops
- * with it, its notification too) and drops the cached chats and the files staged for sharing. Safe to run twice.
+ * with it, its notification too) and drops the cached chats and the files staged for sharing. Queued sends stay (ruling
+ * R-F-A1): they go once the same account signs in again; [PhoneSession] drops them on *Sign out of this device* or when
+ * a different account signs in. [fromDeviceMode] (a relay that now wants accounts): the chats stay too, they move to
+ * the account this phone signs in to. Safe to run twice.
  */
-fun signedOutCleanup(voice: VoiceController, chats: ChatController, exportDir: File): () -> Unit = {
+fun signedOutCleanup(voice: VoiceController, chats: ChatController, exportDir: File): (fromDeviceMode: Boolean) -> Unit = { fromDeviceMode ->
     voice.leave()
-    chats.clear()
+    if (!fromDeviceMode) chats.clear(keepQueue = true)
     exportDir.deleteRecursively()
 }
 
@@ -95,32 +99,35 @@ class PhoneSession(
     nicknames: Nicknames? = null,
     /**
      * Runs once each time the account moves into SignedOut, whatever the cause: Sign out here, a token the relay revoked
-     * (signed out from another device, an admin's PIN reset), or a relay that now wants accounts. What the last person
-     * had (a voice room and its service, the chats) goes; see [signedOutCleanup].
+     * (signed out from another device, an admin's PIN reset), or a relay that now wants accounts (`fromDeviceMode`).
+     * What the last person had (a voice room and its service, the chats) goes, the queued sends stay; see
+     * [signedOutCleanup].
      */
-    private val onSignOut: () -> Unit = {},
+    private val onSignOut: (fromDeviceMode: Boolean) -> Unit = {},
+    /** Runs first on *Sign out of this device*: leaves voice, so the relay's seat removal isn't shown as "You were removed". */
+    private val beforeSignOut: () -> Unit = {},
+    /** Drops the queued sends: *Sign out of this device*, or a different account signed in on this phone (ruling R-F-A1). */
+    private val onDropQueue: () -> Unit = {},
 ) {
     private val lock = Mutex()
 
     val tokens = PhoneTokenStore(config)
 
     /** Accounts: the relay's mode, Welcome or signed in, and who "me" is. */
-    val account = AccountController({ api }, tokens, scope, nicknames)
+    val account = AccountController({ api }, tokens, scope, nicknames, onOtherAccount = onDropQueue)
 
     private val cleanupLock = Any()
-    /** True once [onSignOut] ran for the current SignedOut; false again as soon as the state leaves it. */
-    private var cleanedUp = account.state.value is AccountState.SignedOut
+    /** The [AccountController.signOuts] count [onSignOut] last ran for. */
+    private var cleanedUp = account.signOuts.value.count
 
     init {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            account.state.collect { s -> if (s is AccountState.SignedOut) cleanUpOnce() else synchronized(cleanupLock) { cleanedUp = false } }
-        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { account.signOuts.collect(::cleanUpOnce) }
     }
 
-    /** [onSignOut], once per SignedOut (the button and the state change both ask for it). */
-    private fun cleanUpOnce() {
-        val run = synchronized(cleanupLock) { if (cleanedUp) false else { cleanedUp = true; true } }
-        if (run) onSignOut()
+    /** [onSignOut], once per move into SignedOut (the button and the state change both ask for it). */
+    private fun cleanUpOnce(t: SignOutTransition) {
+        val run = synchronized(cleanupLock) { if (t.count <= cleanedUp) false else { cleanedUp = t.count; true } }
+        if (run) onSignOut(t.fromDeviceMode)
     }
 
     /** True while the relay is one from before accounts (the app as it has always been: registration and pairing). */
@@ -154,6 +161,7 @@ class PhoneSession(
                 it.copy(relayUrl = url, deviceId = null, token = null, targetPcId = null, targetSpaceId = null, session = SavedSession())
             }
         }
+        if (moved) account.forget() // a refresh still running against the old relay can't bring its account back
         after.takeIf { moved }
     }
 
@@ -196,15 +204,21 @@ class PhoneSession(
         withContext(io) {
             config.update { it.copy(deviceId = null, token = null, targetPcId = null, targetSpaceId = null, session = SavedSession()) }
         }
+        account.forget()
         onReset()
         refresh()
         if (deviceMode) registerLocked() else withContext(io) { config.read() }
     }
 
-    /** Signs this phone out of the account (best effort on the relay) and shows Welcome. */
+    /**
+     * *Sign out of this device*: leaves voice first, drops the queued sends (ruling R-F-A1: someone else may sign in
+     * next), signs out (best effort on the relay) and shows Welcome.
+     */
     suspend fun signOut() = withContext(io) {
+        beforeSignOut()
+        onDropQueue()
         account.signOut()
-        cleanUpOnce() // at once, rather than when the state collector gets to it
+        cleanUpOnce(account.signOuts.value) // at once, rather than when the collector gets to it
     }
 
     private suspend fun registerLocked(): PhoneConfig {

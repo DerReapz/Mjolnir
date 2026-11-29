@@ -75,6 +75,7 @@ import app.mjolnir.android.ui.accountGate
 import app.mjolnir.client.AccountState
 import androidx.compose.runtime.remember
 import app.mjolnir.android.ui.VoiceSettingsViewModel
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import app.mjolnir.android.ui.SpacesViewModel
 import app.mjolnir.android.ui.ThrowScreen
@@ -149,6 +150,7 @@ class MainActivity : ComponentActivity() {
                         c.voice, selfId = c::selfId,
                         hasMicPermission = { appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
                         startService = { room -> startVoiceService(appContext, room.name) }, serviceNotices = c.voiceServiceNotices,
+                        signedOut = c.session.account.signOuts.drop(1).map { },
                     )
                 }
                 VoiceSettingsViewModel::class.java -> {
