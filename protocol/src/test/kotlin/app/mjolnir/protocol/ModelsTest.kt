@@ -44,7 +44,7 @@ class GuestRoomModelsTest {
         assertEquals("\"GUEST\"", MjolnirJson.encodeToString(DeviceKind.serializer(), DeviceKind.GUEST))
         val guest = Peer("g", "Guest", DeviceKind.GUEST)
         assertEquals(
-            """{"type":"guest_joined","roomId":"r","guest":{"deviceId":"g","name":"Guest","kind":"GUEST","space":null,"online":false,"lastSeenMs":null,"voiceRoomId":null}}""",
+            """{"type":"guest_joined","roomId":"r","guest":{"deviceId":"g","name":"Guest","kind":"GUEST","space":null,"online":false,"lastSeenMs":null,"voiceRoomId":null,"username":null,"accountId":null}}""",
             MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.GuestJoined("r", guest)),
         )
         assertEquals("""{"type":"room_ended","roomId":"r"}""", MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.RoomEnded("r")))

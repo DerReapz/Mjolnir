@@ -20,7 +20,7 @@ private const val HASH_BYTES = 32
 private const val PREFIX = "argon2id\$v=19\$m=$MEMORY_KIB,t=$ITERATIONS,p=$PARALLELISM\$"
 
 /** Argon2id over `HMAC-SHA256(pepper, pin)`. A PIN is never logged. */
-class PinHasher(private val pepper: ByteArray) {
+open class PinHasher(private val pepper: ByteArray) {
     private val random = SecureRandom()
     private val b64 = Base64.getEncoder().withoutPadding()
     private val dummyHash: String by lazy { hash("000000") }
@@ -57,7 +57,7 @@ class PinHasher(private val pepper: ByteArray) {
     }
 
     /** Costs one verify, for a sign-in with an unknown username, so the timing matches. */
-    fun verifyDummy() {
+    open fun verifyDummy() {
         verify("000000", dummyHash)
     }
 }

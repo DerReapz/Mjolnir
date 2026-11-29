@@ -31,6 +31,8 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.pingPeriod
 import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.RELAY_VERSION_HEADER
+import app.mjolnir.protocol.PROTOCOL_VERSION
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.ContentType
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.ApplicationStopping
@@ -57,6 +59,8 @@ object SystemClock : Clock { override fun nowMs(): Long = System.currentTimeMill
 
 data class RelayLimits(
     val registrationsPerHourPerIp: Int = 5,
+    /** Sign-in and create-account attempts per IP per 15 minutes. */
+    val signInsPer15MinPerIp: Int = 30,
     val claimsPerMinute: Int = 10,
     val sendsPerMinute: Int = 60,
     val maxSpacesPerDevice: Int = 50,
@@ -118,9 +122,13 @@ internal fun isSocketUpgrade(call: ApplicationCall): Boolean =
 internal fun isSocketUpgrade(method: HttpMethod, path: String, upgrade: String?): Boolean =
     method == HttpMethod.Get && (path == "/v1/ws" || path.startsWith("/v1/voice/")) && upgrade.equals("websocket", ignoreCase = true)
 
-data class DevicePrincipal(val deviceId: String, val name: String, val kind: DeviceKind)
+/** [accountId] is null for a guest or a device from before accounts; [guest] is a guest-room browser. */
+data class DevicePrincipal(val deviceId: String, val name: String, val kind: DeviceKind, val accountId: String?, val guest: Boolean)
+
+fun DeviceRow.toPrincipal(): DevicePrincipal = DevicePrincipal(id, name, kind, accountId, kind == DeviceKind.GUEST)
 
 val RegisterLimit = RateLimitName("register")
+val SignInLimit = RateLimitName("sign-in")
 val ClaimLimit = RateLimitName("claim")
 val SendLimit = RateLimitName("send")
 val ChatMessageLimit = RateLimitName("chat-message")
@@ -159,6 +167,10 @@ fun Application.relayModule(deps: RelayDeps) {
         exception<IllegalArgumentException> { call, e ->
             call.respond(HttpStatusCode.BadRequest, ErrorResponse(e.message ?: "bad_request"))
         }
+        // The rate limiter answers a bare 429; give it a body. A 429 that has one (`locked`, `too_many_tickets`) is kept.
+        status(HttpStatusCode.TooManyRequests) { _: HttpStatusCode ->
+            if (content is OutgoingContent.NoContent) call.respond(HttpStatusCode.TooManyRequests, ErrorResponse("rate_limited"))
+        }
     }
     install(Authentication) {
         bearer("device") {
@@ -166,13 +178,17 @@ fun Application.relayModule(deps: RelayDeps) {
                 deps.store.deviceByTokenHash(sha256Hex(cred.token))
                     ?.takeIf { deps.deviceActive(it) } // a guest token dies with its room
                     ?.also { deps.store.touchLastSeen(it.id, deps.clock.nowMs()) }
-                    ?.let { DevicePrincipal(it.id, it.name, it.kind) }
+                    ?.toPrincipal()
             }
         }
     }
     install(RateLimit) {
         register(RegisterLimit) {
             rateLimiter(limit = deps.limits.registrationsPerHourPerIp, refillPeriod = 1.hours)
+            requestKey { call -> clientIp(call) }
+        }
+        register(SignInLimit) {
+            rateLimiter(limit = deps.limits.signInsPer15MinPerIp, refillPeriod = 15.minutes)
             requestKey { call -> clientIp(call) }
         }
         register(ClaimLimit) {
@@ -227,8 +243,12 @@ fun Application.relayModule(deps: RelayDeps) {
     }
     monitor.subscribe(ApplicationStopping) { purgeScope.cancel(); deps.asyncScope.cancel() }
     routing {
+        install(ProtocolGate) { this.deps = deps }
         get("/health") { call.respondText("ok") }
-        get("/version") { call.respondText("""{"version":"${deps.version}"}""", ContentType.Application.Json) }
+        get("/version") {
+            call.respondText("""{"version":"${deps.version}","protocol":$PROTOCOL_VERSION}""", ContentType.Application.Json)
+        }
+        accountRoutes(deps)
         deviceRoutes(deps)
         pairingRoutes(deps)
         spaceRoutes(deps)

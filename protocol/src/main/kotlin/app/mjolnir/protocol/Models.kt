@@ -36,7 +36,32 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val online: Boolean = false,
     val lastSeenMs: Long? = null,
     val voiceRoomId: String? = null,
+    val username: String? = null,
+    val accountId: String? = null,
 )
+@Serializable data class CreateAccountRequest(
+    val username: String,
+    val displayName: String? = null,
+    val pin: String,
+    val deviceName: String,
+    val kind: DeviceKind,
+)
+@Serializable data class SignInRequest(val username: String, val pin: String, val deviceName: String, val kind: DeviceKind)
+/** [pinResetBy] is the display name of the admin who reset the PIN. */
+@Serializable data class Account(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val mustChangePin: Boolean = false,
+    val pinResetBy: String? = null,
+)
+/** [token] is null when the device keeps the token it already has (a device from before accounts that moved over). */
+@Serializable data class SessionResponse(val deviceId: String, val token: String?, val account: Account)
+/** [currentPin] is required unless the account must change its PIN. */
+@Serializable data class ChangePinRequest(val currentPin: String? = null, val newPin: String)
+@Serializable data class RenameAccountRequest(val displayName: String)
+@Serializable data class MyDevice(val deviceId: String, val name: String, val kind: DeviceKind, val lastSeenEpochMs: Long, val current: Boolean)
+@Serializable data class LockedResponse(val error: String = "locked", val retryAfterMinutes: Int)
 @Serializable data class RegisterRequest(val name: String, val kind: DeviceKind)
 @Serializable data class RegisterResponse(val deviceId: String, val token: String)
 @Serializable data class RenameRequest(val name: String)

@@ -23,7 +23,8 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
 
-data class DeviceRow(val id: String, val name: String, val kind: DeviceKind, val pushToken: String?)
+/** [accountId] is null for a guest, or a device from before accounts that has not signed in yet. */
+data class DeviceRow(val id: String, val name: String, val kind: DeviceKind, val pushToken: String?, val accountId: String? = null)
 
 data class AccountRow(
     val id: String,
@@ -409,7 +410,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     private fun ResultSet.toSpace() = SpaceRow(getString("id"), getString("name"), getString("admin_id"), getLong("created_at"))
 
     private fun ResultSet.toDevice() =
-        DeviceRow(getString("id"), getString("name"), DeviceKind.valueOf(getString("kind")), getString("push_token"))
+        DeviceRow(getString("id"), getString("name"), DeviceKind.valueOf(getString("kind")), getString("push_token"), getString("account_id"))
 
     private fun ResultSet.toAccount() = AccountRow(
         getString("id"), getString("username"), getString("display_name"), getString("pin_hash"),
@@ -471,12 +472,21 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
     }
 
+    /** Sets the PIN. Without [mustChange] it is the person's own choice, so a pending admin reset is cleared too. */
     @Synchronized
     fun setPin(id: String, hash: String, mustChange: Boolean) {
-        conn.prepareStatement("UPDATE accounts SET pin_hash=?, must_change_pin=? WHERE id=?").use {
-            it.setString(1, hash); it.setInt(2, if (mustChange) 1 else 0); it.setString(3, id)
+        val sql = if (mustChange) "UPDATE accounts SET pin_hash=?, must_change_pin=1 WHERE id=?"
+        else "UPDATE accounts SET pin_hash=?, must_change_pin=0, pin_reset_by=NULL, pin_reset_at=NULL WHERE id=?"
+        conn.prepareStatement(sql).use {
+            it.setString(1, hash); it.setString(2, id)
             it.executeUpdate()
         }
+    }
+
+    /** Records who reset the PIN of [id] (an admin's account id), where and when. */
+    @Synchronized
+    fun setPinReset(id: String, byAccount: String, spaceId: String, nowMs: Long) {
+        update("UPDATE accounts SET pin_reset_by=?, pin_reset_at=?, pin_reset_space=? WHERE id=?", byAccount, nowMs, spaceId, id)
     }
 
     /**
@@ -1391,6 +1401,24 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(4, spaceId); it.setString(5, toId)
             it.executeUpdate() > 0
         }
+
+    /**
+     * Signs a device out: deletes its row (so its token stops working), the deliveries still waiting for it with their
+     * files, and its open uploads. Returns the blob ids to delete. Memberships are left as for [deleteDevice].
+     */
+    @Synchronized
+    fun removeDevice(id: String): List<String> = transaction {
+        fun ids(sql: String): List<String> = conn.prepareStatement(sql).use {
+            it.setString(1, id)
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
+        val blobs = ids("SELECT id FROM uploads WHERE owner_id=?") + ids("SELECT id FROM files WHERE sent_to=? AND acked_at IS NULL")
+        update("DELETE FROM uploads WHERE owner_id=?", id)
+        update("DELETE FROM files WHERE sent_to=?", id)
+        update("DELETE FROM deliveries WHERE to_id=?", id)
+        update("DELETE FROM devices WHERE id=?", id)
+        blobs
+    }
 
     /** Removes a device row; its pairings and memberships are left to the purge and the guards above. */
     internal fun deleteDevice(id: String) {

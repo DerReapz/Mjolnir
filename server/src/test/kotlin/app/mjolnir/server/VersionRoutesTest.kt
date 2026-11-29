@@ -25,7 +25,7 @@ class VersionRoutesTest {
 
     @Test fun versionEndpoint() = relayTest(version = "1.0.7") {
         val r = client.get("/version")
-        assertEquals("""{"version":"1.0.7"}""", r.bodyAsText())
+        assertEquals("""{"version":"1.0.7","protocol":2}""", r.bodyAsText())
         assertEquals("1.0.7", r.headers[RELAY_VERSION_HEADER])
     }
 

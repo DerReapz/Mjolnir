@@ -557,7 +557,7 @@ class VoiceSocketTest {
         assertFalse(isSocketUpgrade(HttpMethod.Get, "/v1/spaces", "websocket"))
         assertFalse(isSocketUpgrade(HttpMethod.Get, "/v1/ws", null))
         // And a large JSON body without it is still refused.
-        val r = client.post("/v1/devices") {
+        val r = client.post("/v1/accounts") {
             contentType(io.ktor.http.ContentType.Application.Json)
             setBody(ByteArray(Limits.MAX_BODY_BYTES.toInt() + 1024) { ' '.code.toByte() })
         }

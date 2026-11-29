@@ -547,6 +547,8 @@ class SpaceRoutesTest {
         val file = kotlin.io.path.createTempDirectory().resolve("pre.db").toString()
         val st = Store("jdbc:sqlite:$file")
         val a = st.createDevice("A", DeviceKind.PC, sha256Hex("tok-a"), 1000L)
+        st.createAccount("acct-a", "alice", "Alice", "unused", 1000L)
+        st.setDeviceAccount(a.id, "acct-a")
         // A space from before open channels: no chats, default channel not made yet.
         java.sql.DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
             c.createStatement().use {

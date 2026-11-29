@@ -6,6 +6,12 @@ const val APP_VERSION_HEADER = "Mjolnir-App-Version"
 /** Carried by every relay response. */
 const val RELAY_VERSION_HEADER = "Mjolnir-Relay-Version"
 
+/** Sent by every app request (sockets included); a relay with accounts answers 426 `update_required` without it. */
+const val PROTOCOL_HEADER = "Mjolnir-Protocol"
+
+/** The protocol this build speaks: 2 is username + PIN accounts. Also reported by the relay's `/version`. */
+const val PROTOCOL_VERSION = 2
+
 object Limits {
     const val MAX_TABS_PER_SEND = 100
     const val MAX_URL_LENGTH = 8192

@@ -1,6 +1,18 @@
 package app.mjolnir.client
 
+import app.mjolnir.protocol.CreateAccountRequest
 import app.mjolnir.protocol.DeviceKind
+import app.mjolnir.protocol.PROTOCOL_HEADER
+import app.mjolnir.protocol.PROTOCOL_VERSION
+import app.mjolnir.protocol.SessionResponse
+import io.ktor.client.call.body
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import app.mjolnir.server.RelayDeps
 import app.mjolnir.server.Store
 import app.mjolnir.server.relayModule
@@ -21,6 +33,8 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.assertEquals
 import kotlin.test.fail
 
+const val TEST_PIN = "135790"
+
 class TestDevice(val id: String, val api: RelayClient)
 
 class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: RelayDeps, scope: CoroutineScope) : CoroutineScope by scope {
@@ -34,9 +48,26 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
 
     fun apiWithToken(token: String): RelayClient = client { token }
 
+    private var accounts = 0
+
+    /**
+     * Creates an account on the relay (username `u<n>`, zero-padded to the 3-character minimum, PIN [TEST_PIN], display
+     * name and device name [name]) and returns its new device. The relay client itself has no account calls yet.
+     */
+    suspend fun createAccount(name: String, kind: DeviceKind): SessionResponse {
+        val r = http().post("http://localhost/v1/accounts") {
+            header(PROTOCOL_HEADER, PROTOCOL_VERSION.toString())
+            contentType(ContentType.Application.Json)
+            setBody(CreateAccountRequest("u%03d".format(++accounts), name, TEST_PIN, name, kind))
+        }
+        check(r.status == HttpStatusCode.Created) { "create account failed: ${r.status} ${r.bodyAsText()}" }
+        return r.body()
+    }
+
     suspend fun newDevice(name: String, kind: DeviceKind): TestDevice {
-        val reg = anonymousApi.register(name, kind)
-        return TestDevice(reg.deviceId, client { reg.token })
+        val s = createAccount(name, kind)
+        val token = s.token!!
+        return TestDevice(s.deviceId, client { token })
     }
 }
 

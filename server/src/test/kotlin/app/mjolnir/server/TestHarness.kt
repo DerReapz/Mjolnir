@@ -45,7 +45,14 @@ import app.mjolnir.protocol.UploadStatus
 import io.ktor.client.request.header
 import io.ktor.client.request.put
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
+import app.mjolnir.protocol.CreateAccountRequest
+import app.mjolnir.protocol.PROTOCOL_HEADER
+import app.mjolnir.protocol.PROTOCOL_VERSION
+import app.mjolnir.protocol.SessionResponse
+import app.mjolnir.protocol.SignInRequest
+import io.ktor.client.plugins.defaultRequest
 import java.security.MessageDigest
 import kotlin.io.path.createTempDirectory
 
@@ -72,19 +79,62 @@ class EventReader(private val incoming: kotlinx.coroutines.channels.ReceiveChann
     }
 }
 
+/** The PIN of every account [RelayTestScope.register] creates. */
+const val TEST_PIN = "135790"
+
 class RelayTestScope(
+    /** Sends `Mjolnir-Protocol: 2` on every request, as the apps do. */
     val client: HttpClient,
     val deps: RelayDeps,
     val clock: FakeClock,
     val application: Application,
+    /** Sends no protocol header (an old app, or the guest browser page). */
+    val rawClient: HttpClient,
 ) {
     val store: Store get() = deps.store
+    private var accounts = 0
 
-    suspend fun register(name: String = "Pixel 8", kind: DeviceKind = DeviceKind.PHONE): RegisterResponse =
-        client.post("/v1/devices") {
+    suspend fun createAccountResponse(
+        username: String, pin: String = TEST_PIN, displayName: String? = null,
+        deviceName: String = "Pixel 8", kind: DeviceKind = DeviceKind.PHONE, bearer: String? = null,
+    ): HttpResponse =
+        client.post("/v1/accounts") {
+            bearer?.let { bearerAuth(it) }
             contentType(ContentType.Application.Json)
-            setBody(RegisterRequest(name, kind))
-        }.body()
+            setBody(CreateAccountRequest(username, displayName, pin, deviceName, kind))
+        }
+
+    suspend fun createAccount(
+        username: String, pin: String = TEST_PIN, displayName: String? = null,
+        deviceName: String = "Pixel 8", kind: DeviceKind = DeviceKind.PHONE,
+    ): SessionResponse {
+        val r = createAccountResponse(username, pin, displayName, deviceName, kind)
+        check(r.status == HttpStatusCode.Created) { "create account failed: ${r.status} ${r.bodyAsText()}" }
+        return r.body()
+    }
+
+    suspend fun signInResponse(
+        username: String, pin: String = TEST_PIN, deviceName: String = "PC", kind: DeviceKind = DeviceKind.PC,
+        bearer: String? = null, ip: String? = null,
+    ): HttpResponse =
+        client.post("/v1/accounts/sign-in") {
+            bearer?.let { bearerAuth(it) }
+            ip?.let { header("Fly-Client-IP", it) }
+            contentType(ContentType.Application.Json)
+            setBody(SignInRequest(username, pin, deviceName, kind))
+        }
+
+    /**
+     * A new device on a new account: username `u<n>` (zero-padded to the 3-character minimum: `u001`), PIN [TEST_PIN], display name and device name [name]. The account
+     * id differs from the device id.
+     */
+    suspend fun register(name: String = "Pixel 8", kind: DeviceKind = DeviceKind.PHONE): RegisterResponse {
+        val s = createAccount("u%03d".format(++accounts), displayName = name, deviceName = name, kind = kind)
+        return RegisterResponse(s.deviceId, s.token!!)
+    }
+
+    /** The account id of [device]. */
+    fun accountOf(device: RegisterResponse): String = store.device(device.deviceId)!!.accountId!!
 
     suspend fun createCode(owner: RegisterResponse): String =
         client.post("/v1/pairings") { bearerAuth(owner.token) }.body<PairingCodeResponse>().code
@@ -226,10 +276,11 @@ fun relayTest(
     voiceGraceMs: Long = 10_000,
     voicePingMs: Long = 5_000,
     store: Store = Store("jdbc:sqlite::memory:"),
+    pins: PinHasher = PinHasher(ByteArray(32) { it.toByte() }),
     block: suspend RelayTestScope.() -> Unit,
 ) = testApplication {
     val deps = RelayDeps(
-        store = store, clock = clock, limits = limits, files = files, push = push,
+        store = store, clock = clock, limits = limits, files = files, push = push, pins = pins,
         heartbeatMs = heartbeatMs, roomSweepMs = roomSweepMs, version = version, presenceGraceMs = presenceGraceMs,
         voiceGraceMs = voiceGraceMs, voicePingMs = voicePingMs,
     )
@@ -239,6 +290,11 @@ fun relayTest(
     val client = createClient {
         install(ContentNegotiation) { json(MjolnirJson) }
         install(WebSockets)
+        defaultRequest { header(PROTOCOL_HEADER, PROTOCOL_VERSION.toString()) }
     }
-    RelayTestScope(client, deps, clock, app!!).block()
+    val rawClient = createClient {
+        install(ContentNegotiation) { json(MjolnirJson) }
+        install(WebSockets)
+    }
+    RelayTestScope(client, deps, clock, app!!, rawClient).block()
 }

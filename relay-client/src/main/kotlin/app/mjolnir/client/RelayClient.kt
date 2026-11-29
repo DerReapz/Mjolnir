@@ -80,6 +80,8 @@ import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.HttpRequestPipeline
 import app.mjolnir.protocol.APP_VERSION_HEADER
+import app.mjolnir.protocol.PROTOCOL_HEADER
+import app.mjolnir.protocol.PROTOCOL_VERSION
 import app.mjolnir.protocol.RELAY_VERSION_HEADER
 import app.mjolnir.protocol.Versions
 import io.ktor.client.plugins.HttpSend
@@ -218,11 +220,15 @@ class RelayClient(
     }
 
     /**
-     * What every request of this client carries and reads, on whichever HttpClient sends it: the app's version header
-     * out, the relay's version back. The bearer is added per request by `auth()`.
+     * What every request of this client carries and reads, on whichever HttpClient sends it: the app's version and
+     * protocol headers out (the event and voice socket upgrades included), the relay's version back. The bearer is
+     * added per request by `auth()`.
      */
     private fun installRelayInterceptors(client: HttpClient) {
-        client.requestPipeline.intercept(HttpRequestPipeline.State) { context.headers[APP_VERSION_HEADER] = appVersion }
+        client.requestPipeline.intercept(HttpRequestPipeline.State) {
+            context.headers[APP_VERSION_HEADER] = appVersion
+            context.headers[PROTOCOL_HEADER] = PROTOCOL_VERSION.toString()
+        }
         client.plugin(HttpSend).intercept { request ->
             execute(request).also { call ->
                 call.response.headers[RELAY_VERSION_HEADER]?.let { _relayVersion.value = it }
@@ -699,7 +705,7 @@ class RelayClient(
 
     /** The headers this client's own requests carry: the app's version and, with a token, the bearer. */
     override fun chatFileRequest(fileId: String): FileRequest =
-        FileRequest("$base/v1/files/$fileId", mapOf(APP_VERSION_HEADER to appVersion) + token()?.let { mapOf(HttpHeaders.Authorization to "Bearer $it") }.orEmpty())
+        FileRequest("$base/v1/files/$fileId", mapOf(APP_VERSION_HEADER to appVersion, PROTOCOL_HEADER to PROTOCOL_VERSION.toString()) + token()?.let { mapOf(HttpHeaders.Authorization to "Bearer $it") }.orEmpty())
 
     override fun events(): Flow<RelayEvent> = channelFlow {
         val inner = launch { connectLoop().collect { send(it) } }

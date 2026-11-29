@@ -235,7 +235,7 @@ private fun ApplicationCall.downloader(deps: RelayDeps, fileId: String?, deliver
     val grant = deps.tickets.redeem(ticket, deps.clock.nowMs()) ?: return null
     if (grant.fileId != fileId || grant.deliveryId != deliveryId || grant.folder != folder) return null
     val device = deps.store.device(grant.deviceId)?.takeIf { deps.deviceActive(it) } ?: return null
-    return DevicePrincipal(device.id, device.name, device.kind)
+    return device.toPrincipal()
 }
 
 /** For a guest recipient: marks [fileIds] of [delivery] downloaded and tells the sender about the newly marked ones. */
