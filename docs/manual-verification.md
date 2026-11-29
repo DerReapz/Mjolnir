@@ -187,10 +187,12 @@ Needs the repository's phone signing secrets set (README → *One-time phone sig
 
 ## Accounts and update checks
 Needs the accounts relay, a Windows PC and a phone on the new version.
-- **Update order:** update the relay first: an old app says "Update the app"; a new app against the not-yet-updated relay still works without accounts.
+- **Update order:** update the relay first: an old app says "This relay needs a newer Mjolnir. Install the update."; a new app against the not-yet-updated relay still works without accounts.
 - **One account, two devices:** create an account on the PC and sign in on the phone: one member, and the same spaces and chats appear on both.
 - **Lockout:** five wrong PINs show the lockout message.
 - **Admin reset:** a space admin resets your PIN: both devices are signed out, and the notice appears at sign-in.
+- **Queued sends across sign-outs:** queue a chat send with a file and a throw while offline, then have a space admin reset your PIN: Welcome shows, both sends stay and go once you sign in again. Queue them again and sign in as a different account instead: they are gone. After *Sign out of this device* they are gone too. Same on the PC and the phone.
+- **Signed out in voice:** in a voice room, have an admin reset your PIN (or use *Sign out of this device*): the device leaves the room and shows Welcome, with no "You were removed" message.
 - **Voice handover:** joining voice on the phone moves you off the PC ("Moved to your other device").
 - **Presence:** dots stay green while either device is open.
 - **Check for updates:** on the PC (Settings and the tray menu) and on the phone (Settings), it reports up to date or finds the newer version.

@@ -116,15 +116,14 @@ People sign in to the relay with an account: a username and a 6-digit PIN. A per
     - On Fly.io, inside the running machine: `fly ssh console -C "env MJOLNIR_DB=/data/mjolnir.db java -jar /app/server-all.jar --reset-pin <username> <pin>"`. If you set `MJOLNIR_PIN_PEPPER` as a Fly secret, the console already has it.
 - **Lockout:** 5 wrong PINs in a row lock sign-in to that account for 15 minutes. Each further lockout doubles the time (30 minutes, 1 hour and so on, up to 24 hours). A correct PIN clears the count of wrong ones, and the doubling starts over after 24 hours without a lockout. The relay tells the app how many minutes are left. Separately, one IP address can make at most 30 sign-in or create-account attempts in 15 minutes, and create at most 5 accounts an hour.
 - **Backup when you update:** the first time the accounts relay starts against an older database, it copies it to `mjolnir.pre-accounts.db` in the data folder before changing anything. That copy is the only way back: there is no other rollback. To go back, stop the relay, put `mjolnir.pre-accounts.db` back as `mjolnir.db`, and run the previous image tag (or the previous jar) instead of `:latest`. Anything done on the relay since the update is lost.
-- **Old and new apps:** once your relay host runs the accounts relay, apps from before accounts can no longer use it and show "Update the app". A new app on an older relay keeps working without accounts, as before, until the relay is updated. A device you already use keeps its spaces, chats and messages when it signs in to your account.
+- **Old and new apps:** once your relay host runs the accounts relay, apps from before accounts can no longer use it and show "This relay needs a newer Mjolnir. Install the update." A new app on an older relay keeps working without accounts, as before, until the relay is updated. A device you already use keeps its spaces, chats and messages when it signs in to your account.
 
 ### Using an account
 
 - **Create an account or sign in:** on first start (and after signing out) both apps ask for the relay address, then a username and PIN. Choose *Create account* the first time; on your other devices choose *Sign in* with the same username and PIN. Each device you sign in on joins *My devices*, so your spaces, chats and online status look the same on the phone and the PC.
 - **Forgotten PIN:** ask an admin of one of your spaces to reset it; they give you a temporary PIN and you choose a new one at sign-in. If you are not in a space with an admin, ask whoever runs your relay host, who can set one directly (see *Recovery* above).
-- **Signing out:** *Sign out* in Settings signs out that device only. Your account, spaces and chats stay on the relay.
+- **Signing out:** *Sign out of this device* in Settings signs out that device only. Your account, spaces and chats stay on the relay. Sends still waiting on that device are dropped, since someone else may sign in next. If the device is signed out for you instead (an admin reset your PIN, or you signed it out from another device), its waiting sends stay and go once you sign in again; they are dropped if a different account signs in on it.
 - **My devices:** lists every device signed in to your account, so you can see which are online and sign one out.
-- **Old and new apps:** an app updated before your relay host keeps working without accounts until the relay updates. Once it does, apps from before accounts show "Update the app".
 
 ## Guest room
 
