@@ -125,6 +125,18 @@ People sign in to the relay with an account: a username and a 6-digit PIN. A per
 - **Signing out:** *Sign out of this device* in Settings signs out that device only. Your account, spaces and chats stay on the relay. Sends still waiting on that device are dropped, since someone else may sign in next. If the device is signed out for you instead (an admin reset your PIN, or you signed it out from another device), its waiting sends stay and go once you sign in again; they are dropped if a different account signs in on it.
 - **My devices:** lists every device signed in to your account, so you can see which are online and sign one out.
 
+### Servers on the relay (protocol 3)
+
+These notes are for whoever runs the relay host. The relay now speaks protocol 3 (servers: categories, roles, invite links and Away); `/version` reports `"protocol":3`, and apps that send an older protocol get "update required" until they are updated.
+
+- **Backup when you update:** the first time this relay starts against a database from before servers, it copies it to `mjolnir.pre-servers.db` in the data folder before changing anything, the same way as `mjolnir.pre-accounts.db` above. To go back, stop the relay, put `mjolnir.pre-servers.db` back as `mjolnir.db`, and run the previous image tag (or jar). Anything done since the update is lost. The update gives every space a *General* category holding its chats and voice rooms, an *Admin* role and an *@everyone* role.
+- **Invite links replace join codes:** a space is joined with a link `https://<your relay>/i/<code>` or its 8-character code; there is no admin approval step any more. Join codes made before the update stop working (the relay answers "invite expired").
+  - Anyone whose roles include *Create invites* can make one. *@everyone* has it at first; the admin can take it away. An invite lasts 30 minutes, 1 hour, 6 hours, 1 day, 7 days (the default) or forever, for 1, 5, 10, 25, 100 or unlimited uses (the default).
+  - Expired, used-up and revoked invites, and those of someone who has left the space, answer "invite expired". The creator, anyone with *Manage channels* and the admin can revoke one; the same people (the creator only their own) see the list.
+  - Limits: 50 working invites per space, 20 new invites an hour per person, and 20 join attempts per 15 minutes per IP address.
+  - Opening a link in a browser shows a small page with the server's name and the code, and nothing else about the server. An unknown or dead code shows "This invite has expired". The relay must be reachable over HTTPS for links to work from elsewhere, as for guest rooms.
+- **Away:** each app tells the relay when its device is idle (a PC after 10 minutes without input; a phone in the background, or with its screen off for 10 minutes). A person shows as away when every device they have connected is idle and they are not in a voice room, so a phone in a pocket never makes someone away while they use their PC. Members see when the person was last active. Idle state is kept in memory only.
+
 ## Guest room
 
 A guest room lets someone with no Mjolnir exchange files, folders and links with you through a web page. It needs nothing installed on their side.

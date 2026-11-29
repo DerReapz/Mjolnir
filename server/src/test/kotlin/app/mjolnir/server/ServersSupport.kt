@@ -115,3 +115,30 @@ suspend fun assertError(r: HttpResponse, status: HttpStatusCode, code: String, w
     assertEquals(status, r.status, "$what: status")
     assertEquals(code, r.body<ErrorResponse>().error, "$what: code")
 }
+
+// ---- Invites ----
+
+/** POSTs a new invite to [spaceId] as [d]; [body] null sends no body (the defaults). */
+suspend fun RelayTestScope.createInvite(d: RegisterResponse, spaceId: String, body: String? = null): HttpResponse =
+    jsonCall(d, "POST", "/v1/spaces/$spaceId/invites", body)
+
+suspend fun RelayTestScope.newInvite(d: RegisterResponse, spaceId: String, body: String? = null): Invite {
+    val r = createInvite(d, spaceId, body)
+    check(r.status == HttpStatusCode.Created) { "create invite ${r.status}" }
+    return r.body()
+}
+
+/** Joins with [code] (a code or a link) as [d], from [ip] when given. */
+suspend fun RelayTestScope.joinInvite(d: RegisterResponse, code: String, ip: String? = null): HttpResponse =
+    client.post("/v1/invites/join") {
+        bearerAuth(d.token)
+        ip?.let { header("Fly-Client-IP", it) }
+        contentType(ContentType.Application.Json)
+        setBody(MjolnirJson.encodeToString(JoinInviteRequest.serializer(), JoinInviteRequest(code)))
+    }
+
+/** [admin] invites [joiner] into [spaceId] and [joiner] joins (the way people join a space now). */
+suspend fun RelayTestScope.joinSpace(admin: RegisterResponse, spaceId: String, joiner: RegisterResponse) {
+    val r = joinInvite(joiner, newInvite(admin, spaceId).code)
+    check(r.status == HttpStatusCode.OK) { "join ${r.status}" }
+}

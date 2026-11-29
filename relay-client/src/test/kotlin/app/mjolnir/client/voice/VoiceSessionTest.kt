@@ -1,9 +1,9 @@
 package app.mjolnir.client.voice
 
 import app.mjolnir.client.ClientTestScope
+import app.mjolnir.client.joinSpace
 import app.mjolnir.client.TestDevice
 import app.mjolnir.client.clientTest
-import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.server.RelayDeps
 import app.mjolnir.server.RelayLimits
@@ -50,8 +50,7 @@ class VoiceSessionTest {
     private suspend fun ClientTestScope.room(): Triple<TestDevice, TestDevice, String> {
         val a = newDevice("A", DeviceKind.PC); val b = newDevice("B", DeviceKind.PHONE)
         val space = a.api.createSpace("Friends")
-        val claim = b.api.claimPairingCode(a.api.createInvite(space.id).code, CodeKind.SPACE_INVITE)
-        a.api.acceptPairing(claim.pairingId)
+        joinSpace(a, space.id, b)
         return Triple(a, b, a.api.voiceRooms(space.id).single { it.name == "Lounge" }.id)
     }
 

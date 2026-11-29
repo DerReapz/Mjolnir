@@ -2,9 +2,7 @@ package app.mjolnir.client
 
 import app.mjolnir.protocol.Account
 import app.mjolnir.protocol.ChangePinRequest
-import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
-import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.Space
@@ -37,11 +35,7 @@ class AccountsTest {
         myDeviceId = "dev-9"
     }
 
-    private suspend fun ClientTestScope.join(admin: TestDevice, spaceId: String, guest: TestDevice) {
-        val claim = guest.api.claimPairingCode(admin.api.createInvite(spaceId).code, CodeKind.SPACE_INVITE)
-        admin.api.acceptPairing(claim.pairingId)
-        assertEquals(PairingState.ACCEPTED, guest.api.pairingStatus(claim.pairingId).state)
-    }
+    private suspend fun ClientTestScope.join(admin: TestDevice, spaceId: String, guest: TestDevice) = joinSpace(admin, spaceId, guest)
 
     @Test fun createSavesTokenAndSignsIn() = clientTest {
         val tokens = MemoryTokenStore()

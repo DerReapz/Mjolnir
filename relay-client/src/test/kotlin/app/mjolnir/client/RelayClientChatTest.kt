@@ -4,7 +4,6 @@ import app.mjolnir.protocol.Attachment
 import app.mjolnir.protocol.AttachmentKind
 import app.mjolnir.protocol.ChatEvent
 import app.mjolnir.protocol.ChatKind
-import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.InviteState
 import io.ktor.server.testing.testApplication
@@ -19,10 +18,7 @@ import kotlin.test.assertTrue
 class RelayClientChatTest {
     private class Crew(val admin: TestDevice, val ann: TestDevice, val bob: TestDevice, val spaceId: String)
 
-    private suspend fun ClientTestScope.join(admin: TestDevice, spaceId: String, guest: TestDevice) {
-        val claim = guest.api.claimPairingCode(admin.api.createInvite(spaceId).code, CodeKind.SPACE_INVITE)
-        admin.api.acceptPairing(claim.pairingId)
-    }
+    private suspend fun ClientTestScope.join(admin: TestDevice, spaceId: String, guest: TestDevice) = joinSpace(admin, spaceId, guest)
 
     /** Admin's space "Crew" with members Ann and Bob. */
     private suspend fun ClientTestScope.crew(): Crew {

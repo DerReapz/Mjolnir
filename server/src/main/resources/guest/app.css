@@ -186,3 +186,19 @@ a:hover { color: var(--accent-hover); }
 @media (prefers-reduced-motion: reduce) {
   .bar-fill { transition: none; }
 }
+
+/* Invite page (/i/{code}): the code, large and easy to copy. */
+.invite-code {
+  margin: 0 var(--gutter) 16px;
+  padding: 14px;
+  border: 1px dashed var(--dash);
+  border-radius: 12px;
+  background: var(--surface);
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  text-align: center;
+  user-select: all;
+}
+.invite-hint { text-align: center; color: var(--muted); }

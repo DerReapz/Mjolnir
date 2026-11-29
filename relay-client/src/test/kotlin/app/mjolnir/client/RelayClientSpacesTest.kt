@@ -2,7 +2,6 @@ package app.mjolnir.client
 
 import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
-import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.Tab
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,13 +9,7 @@ import kotlin.test.assertTrue
 
 /** Each space call against the real relay routes: paths, bodies and error mapping. */
 class RelayClientSpacesTest {
-    private suspend fun ClientTestScope.join(admin: TestDevice, spaceId: String, guest: TestDevice) {
-        val code = admin.api.createInvite(spaceId).code
-        val claim = guest.api.claimPairingCode(code, CodeKind.SPACE_INVITE)
-        assertEquals(CodeKind.SPACE_INVITE, claim.kind)
-        admin.api.acceptPairing(claim.pairingId)
-        assertEquals(PairingState.ACCEPTED, guest.api.pairingStatus(claim.pairingId).state)
-    }
+    private suspend fun ClientTestScope.join(admin: TestDevice, spaceId: String, guest: TestDevice) = joinSpace(admin, spaceId, guest)
 
     @Test fun createListRenameDelete() = clientTest {
         val admin = newDevice("Admin", DeviceKind.PC)
@@ -47,21 +40,25 @@ class RelayClientSpacesTest {
         assertKind(RelayErrorKind.NOT_PAIRED) { guest.api.send(admin.id, listOf(Tab("https://a.com"))) }
     }
 
-    @Test fun wrongKindClaimIsInvalidWithRelayCode() = clientTest {
-        val admin = newDevice("Admin", DeviceKind.PC); val guest = newDevice("Sam", DeviceKind.PHONE)
-        val space = admin.api.createSpace("Friends")
-        val e = runCatching { guest.api.claimPairingCode(admin.api.createInvite(space.id).code) }.exceptionOrNull() as RelayException
-        assertEquals(RelayErrorKind.INVALID, e.kind); assertEquals("wrong_kind_space", e.message)
+    @Test fun claimingAnyCodeIsInvalidWithInviteExpired() = clientTest {
+        val guest = newDevice("Sam", DeviceKind.PHONE)
+        for (expect in CodeKind.entries) {
+            val e = runCatching { guest.api.claimPairingCode("ABC234", expect) }.exceptionOrNull() as RelayException
+            assertEquals(RelayErrorKind.INVALID, e.kind); assertEquals("invite_expired", e.message)
+        }
+        // The old join flow ends at once, as a code that is not found or expired.
+        assertEquals(ClaimOutcome.Failed("Code not found or expired. Get a new code on the other device."),
+            claimAndAwait(guest.api, "ABC234", {}, expect = CodeKind.SPACE_INVITE))
     }
 
-    @Test fun alreadyMemberCarriesSpaceName() = clientTest {
-        val admin = newDevice("Admin", DeviceKind.PC); val guest = newDevice("Sam", DeviceKind.PHONE)
+    @Test fun createInviteReadsTheInviteLink() = clientTest {
+        val admin = newDevice("Admin", DeviceKind.PC)
         val space = admin.api.createSpace("Friends")
-        join(admin, space.id, guest)
-        val e = runCatching { guest.api.claimPairingCode(admin.api.createInvite(space.id).code, CodeKind.SPACE_INVITE) }.exceptionOrNull() as RelayException
-        assertEquals("already_member", e.message); assertEquals("Friends", e.detail)
-        assertEquals(ClaimOutcome.Failed("This device is already in Friends."),
-            claimAndAwait(guest.api, admin.api.createInvite(space.id).code, {}, expect = CodeKind.SPACE_INVITE))
+        val before = System.currentTimeMillis()
+        val inv = admin.api.createInvite(space.id)
+        val after = System.currentTimeMillis()
+        assertEquals(8, inv.code.length)
+        assertTrue(inv.expiresAtEpochMs in (before + 10_080 * 60_000L)..(after + 10_080 * 60_000L), "7 days by default")
     }
 
     @Test fun removeMemberLeaveAndAdminRules() = clientTest {

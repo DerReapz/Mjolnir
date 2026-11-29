@@ -7,7 +7,7 @@ import app.mjolnir.protocol.CreateSpaceRequest
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Limits
-import app.mjolnir.protocol.PairingCodeResponse
+import app.mjolnir.protocol.Invite
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.RoomStatus
@@ -330,17 +330,15 @@ class RoomRoutesTest {
         assertEquals(0, store.rowCount("spaces"))
 
         val space = client.post("/v1/spaces") { bearerAuth(admin.token); contentType(ContentType.Application.Json); setBody(CreateSpaceRequest("Friends")) }.body<Space>()
-        val code = client.post("/v1/spaces/${space.id}/invites") { bearerAuth(admin.token) }.body<PairingCodeResponse>().code
+        val code = client.post("/v1/spaces/${space.id}/invites") { bearerAuth(admin.token) }.body<Invite>().code
+        val join = joinInvite(guest, code)
+        assertEquals(HttpStatusCode.Forbidden, join.status); assertEquals("guest", join.error())
         val claim = client.post("/v1/pairings/claim") {
             bearerAuth(guest.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code, CodeKind.SPACE_INVITE))
         }
         assertEquals(HttpStatusCode.Forbidden, claim.status); assertEquals("guest", claim.error())
-
-        // Even a claim that slipped past the route is refused at accept.
-        val row = assertNotNull(store.claimPairing(code, guest.deviceId, clock.now))
-        val accept = client.post("/v1/pairings/${row.id}/accept") { bearerAuth(admin.token) }
-        assertEquals(HttpStatusCode.Forbidden, accept.status); assertEquals("guest", accept.error())
         assertEquals(1, store.members(space.id).size)
+        assertEquals(0, store.spaceInvite(code)!!.uses)
 
         // And no other code makes a guest anyone's peer: device pairing is gone.
         assertEquals(HttpStatusCode.Gone, client.post("/v1/pairings") { bearerAuth(admin.token) }.status)

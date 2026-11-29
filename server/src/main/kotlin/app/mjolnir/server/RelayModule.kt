@@ -79,6 +79,10 @@ data class RelayLimits(
     val maxVoicePerRoom: Int = 8,
     /** Admin PIN resets per admin per hour. */
     val pinResetsPerHourPerAdmin: Int = 10,
+    /** New invite links per person per hour. */
+    val invitesPerHourPerPerson: Int = 20,
+    /** Attempts to join with an invite per IP per 15 minutes, whatever their outcome. */
+    val inviteJoinsPer15MinPerIp: Int = 20,
 )
 
 data class RelayDeps(
@@ -235,6 +239,14 @@ fun Application.relayModule(deps: RelayDeps) {
             rateLimiter(limit = deps.limits.pinResetsPerHourPerAdmin, refillPeriod = 1.hours)
             requestKey { call -> call.principal<DevicePrincipal>()?.personId ?: call.request.origin.remoteHost }
         }
+        register(InviteCreateLimit) {
+            rateLimiter(limit = deps.limits.invitesPerHourPerPerson, refillPeriod = 1.hours)
+            requestKey { call -> call.principal<DevicePrincipal>()?.personId ?: call.request.origin.remoteHost }
+        }
+        register(InviteJoinLimit) {
+            rateLimiter(limit = deps.limits.inviteJoinsPer15MinPerIp, refillPeriod = 15.minutes)
+            requestKey { call -> clientIp(call) }
+        }
         register(SendLimit) {
             rateLimiter(limit = deps.limits.sendsPerMinute, refillPeriod = 1.minutes)
             requestKey { call -> call.principal<DevicePrincipal>()?.deviceId ?: call.request.origin.remoteHost }
@@ -281,6 +293,7 @@ fun Application.relayModule(deps: RelayDeps) {
         pairingRoutes(deps)
         spaceRoutes(deps)
         serverRoutes(deps)
+        inviteRoutes(deps)
         voiceRoutes(deps)
         chatRoutes(deps)
         sendRoutes(deps)

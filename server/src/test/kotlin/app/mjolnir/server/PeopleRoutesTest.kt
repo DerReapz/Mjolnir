@@ -3,7 +3,6 @@ package app.mjolnir.server
 import app.mjolnir.protocol.*
 import io.ktor.client.call.body
 import io.ktor.client.request.*
-import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
@@ -24,25 +23,7 @@ class PeopleRoutesTest {
     private suspend fun RelayTestScope.spaces(d: RegisterResponse): List<Space> =
         client.get("/v1/spaces") { bearerAuth(d.token) }.body()
 
-    private suspend fun RelayTestScope.inviteCode(admin: RegisterResponse, spaceId: String): String {
-        val r = client.post("/v1/spaces/$spaceId/invites") { bearerAuth(admin.token) }
-        check(r.status == HttpStatusCode.Created) { "invite failed ${r.status}" }
-        return r.body<PairingCodeResponse>().code
-    }
-
-    private suspend fun RelayTestScope.claimInvite(d: RegisterResponse, code: String): HttpResponse =
-        client.post("/v1/pairings/claim") {
-            bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code, CodeKind.SPACE_INVITE))
-        }
-
-    private suspend fun RelayTestScope.accept(owner: RegisterResponse, pairingId: String) =
-        client.post("/v1/pairings/$pairingId/accept") { bearerAuth(owner.token) }.status
-
-    private suspend fun RelayTestScope.join(admin: RegisterResponse, space: Space, joiner: RegisterResponse) {
-        val claim = claimInvite(joiner, inviteCode(admin, space.id))
-        check(claim.status == HttpStatusCode.Accepted) { "claim failed ${claim.status}" }
-        check(accept(admin, claim.body<ClaimResponse>().pairingId) == HttpStatusCode.NoContent)
-    }
+    private suspend fun RelayTestScope.join(admin: RegisterResponse, space: Space, joiner: RegisterResponse) = joinSpace(admin, space.id, joiner)
 
     private suspend fun RelayTestScope.chats(d: RegisterResponse, spaceId: String): List<ChatSummary> =
         client.get("/v1/spaces/$spaceId/chats") { bearerAuth(d.token) }.body()
@@ -165,20 +146,20 @@ class PeopleRoutesTest {
         assertEquals("pairing_removed", r.body<ErrorResponse>().error)
     }
 
-    @Test fun spaceInviteJoinShowsPerson() = relayTest {
+    @Test fun inviteJoinShowsPerson() = relayTest {
         val a = register("A")
         val bob = createAccount("bob", displayName = "Bobby", deviceName = "Bob's phone")
         val b = RegisterResponse(bob.deviceId, bob.token!!)
         val s = createSpace(a)
-        val code = inviteCode(a, s.id)
+        val inv = newInvite(a, s.id)
+        assertEquals(accountOf(a), inv.createdBy.deviceId); assertEquals(usernameOf(a), inv.createdBy.username); assertEquals("A", inv.createdBy.name)
         withEvents(a) {
-            val claim = claimInvite(b, code)
-            assertEquals(HttpStatusCode.Accepted, claim.status)
-            val owner = claim.body<ClaimResponse>().owner
-            assertEquals(accountOf(a), owner.deviceId); assertEquals(usernameOf(a), owner.username); assertEquals("A", owner.name)
-            val from = assertIs<RelayEvent.PairRequested>(next()).from
-            assertEquals(bob.account.id, from.deviceId); assertEquals(bob.account.id, from.accountId)
-            assertEquals("Bobby", from.name); assertEquals("bob", from.username)
+            val r = joinInvite(b, inv.code)
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals(RelayEvent.SpaceChanged(s.id), next())
+            val person = r.body<Space>().members.single { it.deviceId != accountOf(a) }
+            assertEquals(bob.account.id, person.deviceId); assertEquals(bob.account.id, person.accountId)
+            assertEquals("Bobby", person.name); assertEquals("bob", person.username)
         }
     }
 
@@ -203,7 +184,7 @@ class PeopleRoutesTest {
         val s = createSpace(a)
         join(a, s, b) // two people, three devices
         assertEquals(2, spaces(a2).single().members.size)
-        val r = claimInvite(c, inviteCode(a, s.id))
+        val r = joinInvite(c, newInvite(a, s.id).code)
         assertEquals(HttpStatusCode.Conflict, r.status)
         assertEquals("member_limit", r.body<ErrorResponse>().error)
     }
@@ -241,18 +222,15 @@ class PeopleRoutesTest {
         assertEquals(listOf("ta1"), push.pinged.toList())
     } }
 
-    @Test fun spaceInviteReachesAllMyDevices() = relayTest {
+    @Test fun joiningAndChatInvitesReachAllMyDevices() = relayTest {
         val a = register("A"); val a2 = secondDevice(a); val b = register("B"); val b2 = secondDevice(b)
         val s = createSpace(a)
-        val code = inviteCode(a, s.id)
-        val pairingId = withEvents(a) { val e1 = this; withEvents(a2) { val e2 = this
-            val claim = claimInvite(b, code).body<ClaimResponse>()
-            assertIs<RelayEvent.PairRequested>(e1.next())
-            assertIs<RelayEvent.PairRequested>(e2.next())
-            claim.pairingId
+        val code = newInvite(a, s.id).code
+        withEvents(a) { val e1 = this; withEvents(a2) { val e2 = this
+            assertEquals(HttpStatusCode.OK, joinInvite(b, code).status)
+            assertEquals(RelayEvent.SpaceChanged(s.id), e1.next())
+            assertEquals(RelayEvent.SpaceChanged(s.id), e2.next())
         } }
-        // Either device of the admin may approve.
-        assertEquals(HttpStatusCode.NoContent, accept(a2, pairingId))
         val chat = client.post("/v1/spaces/${s.id}/chats") { bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(CreateChatRequest("Trip")) }.body<ChatSummary>()
         withEvents(b) { val e1 = this; withEvents(b2) { val e2 = this
             val r = client.post("/v1/chats/${chat.id}/invites") { bearerAuth(a2.token); contentType(ContentType.Application.Json); setBody(InviteRequest(accountOf(b))) }

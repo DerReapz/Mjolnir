@@ -27,26 +27,10 @@ class SpaceRoutesTest {
     private suspend fun RelayTestScope.spaces(d: RegisterResponse): List<Space> =
         client.get("/v1/spaces") { bearerAuth(d.token) }.body()
 
-    private suspend fun RelayTestScope.inviteCode(admin: RegisterResponse, spaceId: String): String {
-        val r = client.post("/v1/spaces/$spaceId/invites") { bearerAuth(admin.token) }
-        check(r.status == HttpStatusCode.Created) { "invite failed ${r.status}" }
-        return r.body<PairingCodeResponse>().code
-    }
+    private suspend fun RelayTestScope.inviteCode(admin: RegisterResponse, spaceId: String): String = newInvite(admin, spaceId).code
 
-    private suspend fun RelayTestScope.claimInvite(d: RegisterResponse, code: String): HttpResponse =
-        client.post("/v1/pairings/claim") {
-            bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code, CodeKind.SPACE_INVITE))
-        }
-
-    private suspend fun RelayTestScope.accept(owner: RegisterResponse, pairingId: String) =
-        client.post("/v1/pairings/$pairingId/accept") { bearerAuth(owner.token) }.status
-
-    /** Admin invites [joiner]; claim and accept. */
-    private suspend fun RelayTestScope.join(admin: RegisterResponse, space: Space, joiner: RegisterResponse) {
-        val claim = claimInvite(joiner, inviteCode(admin, space.id))
-        check(claim.status == HttpStatusCode.Accepted) { "claim failed ${claim.status}" }
-        check(accept(admin, claim.body<ClaimResponse>().pairingId) == HttpStatusCode.NoContent)
-    }
+    /** [admin] invites [joiner], who joins. */
+    private suspend fun RelayTestScope.join(admin: RegisterResponse, space: Space, joiner: RegisterResponse) = joinSpace(admin, space.id, joiner)
 
     private suspend fun RelayTestScope.sendIn(from: RegisterResponse, to: String, spaceId: String?, url: String = "https://a.com"): HttpResponse =
         client.post("/v1/send") {
@@ -64,10 +48,11 @@ class SpaceRoutesTest {
         assertEquals(listOf(s), spaces(a))
     }
 
-    @Test fun nonAdminCannotInviteRemoveRenameDeleteTransfer() = relayTest {
+    @Test fun nonAdminCannotRemoveRenameDeleteTransfer() = relayTest {
         val a = register("A"); val b = register("B"); val c = register("C")
         val s = createSpace(a); join(a, s, b); join(a, s, c)
-        assertEquals(HttpStatusCode.Forbidden, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(b.token) }.status)
+        // Inviting is no longer the admin's alone: @everyone has Create invites.
+        assertEquals(HttpStatusCode.Created, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(b.token) }.status)
         assertEquals(HttpStatusCode.Forbidden, client.delete("/v1/spaces/${s.id}/members/${accountOf(c)}") { bearerAuth(b.token) }.status)
         assertEquals(HttpStatusCode.Forbidden, client.patch("/v1/spaces/${s.id}") {
             bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(RenameSpaceRequest("Mine"))
@@ -124,15 +109,9 @@ class SpaceRoutesTest {
         val s = createSpace(a); join(a, s, b)
         val code = inviteCode(a, s.id)
         withEvents(a) { val ea = this; withEvents(b) { val eb = this; withEvents(c) { val ec = this
-            val claim = claimInvite(c, code)
-            assertEquals(HttpStatusCode.Accepted, claim.status)
-            val body = claim.body<ClaimResponse>()
-            assertEquals(CodeKind.SPACE_INVITE, body.kind); assertEquals(SpaceRef(s.id, "Friends"), body.space)
-            val req = assertIs<RelayEvent.PairRequested>(ea.next())
-            assertEquals(SpaceRef(s.id, "Friends"), req.space); assertEquals("C", req.from.name)
-            // Not a member until the admin accepts.
-            assertTrue(spaces(c).isEmpty())
-            assertEquals(HttpStatusCode.NoContent, accept(a, body.pairingId))
+            val r = joinInvite(c, code)
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals(s.id, r.body<Space>().id)
             assertEquals(RelayEvent.SpaceChanged(s.id), ea.next())
             assertEquals(RelayEvent.SpaceChanged(s.id), eb.next())
             assertEquals(RelayEvent.SpaceChanged(s.id), ec.next())
@@ -142,49 +121,14 @@ class SpaceRoutesTest {
         assertFalse(store.areLinked(a.deviceId, c.deviceId))
     }
 
-    @Test fun rejectedInviteAddsNobody() = relayTest {
-        val a = register("A"); val b = register("B")
-        val s = createSpace(a)
-        val claim = claimInvite(b, inviteCode(a, s.id)).body<ClaimResponse>()
-        assertEquals(HttpStatusCode.NoContent, client.post("/v1/pairings/${claim.pairingId}/reject") { bearerAuth(a.token) }.status)
-        assertTrue(spaces(b).isEmpty())
-    }
-
-    @Test fun joinerSeesSpaceInPairingStatus() = relayTest {
-        val a = register("A"); val b = register("B")
-        val s = createSpace(a)
-        val claim = claimInvite(b, inviteCode(a, s.id)).body<ClaimResponse>()
-        accept(a, claim.pairingId)
-        val st = status(b, claim.pairingId)
-        assertEquals(PairingState.ACCEPTED, st.state); assertEquals(SpaceRef(s.id, "Friends"), st.space)
-    }
-
-    @Test fun wrongKindErrors() = relayTest {
-        val a = register("A"); val b = register("B")
-        val s = createSpace(a)
-        val invite = inviteCode(a, s.id)
-        // An app still asking for a device pairing code (the default expect) is told it is a space invite.
-        val r = client.post("/v1/pairings/claim") {
-            bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(invite))
-        }
-        assertEquals(HttpStatusCode.BadRequest, r.status); assertEquals("wrong_kind_space", r.body<ErrorResponse>().error)
-        // A wrong-kind attempt must not consume the code.
-        assertEquals(HttpStatusCode.Accepted, claimInvite(b, invite).status)
-    }
-
     @Test fun alreadyMember() = relayTest {
         val a = register("A"); val b = register("B")
         val s = createSpace(a); join(a, s, b)
-        val r = claimInvite(b, inviteCode(a, s.id))
-        assertEquals(HttpStatusCode.Conflict, r.status); val body = r.body<ErrorResponse>()
-        assertEquals("already_member", body.error); assertEquals(s.name, body.detail)
-    }
-
-    @Test fun adminClaimingOwnInviteIsOwnCode() = relayTest {
-        val a = register("A")
-        val s = createSpace(a)
-        val r = claimInvite(a, inviteCode(a, s.id))
-        assertEquals(HttpStatusCode.BadRequest, r.status); assertEquals("own_code", r.body<ErrorResponse>().error)
+        val r = joinInvite(b, inviteCode(a, s.id))
+        assertEquals(HttpStatusCode.OK, r.status); assertEquals(s.id, r.body<Space>().id)
+        // The admin with their own invite is a member too.
+        assertEquals(HttpStatusCode.OK, joinInvite(a, inviteCode(a, s.id)).status)
+        assertEquals(2, spaces(a).single().members.size)
     }
 
     @Test fun inviteForDeletedSpaceIsNotFound() = relayTest {
@@ -192,31 +136,19 @@ class SpaceRoutesTest {
         val s = createSpace(a)
         val code = inviteCode(a, s.id)
         assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}") { bearerAuth(a.token) }.status)
-        assertEquals(HttpStatusCode.NotFound, claimInvite(b, code).status)
+        assertEquals(HttpStatusCode.NotFound, joinInvite(b, code).status)
     }
 
-    @Test fun claimWaitingForDeletedSpaceCannotBeAccepted() = relayTest {
-        val a = register("A"); val b = register("B")
-        val s = createSpace(a)
-        val claim = claimInvite(b, inviteCode(a, s.id)).body<ClaimResponse>()
-        client.delete("/v1/spaces/${s.id}") { bearerAuth(a.token) }
-        assertEquals(HttpStatusCode.NotFound, accept(a, claim.pairingId))
-        assertTrue(spaces(b).isEmpty())
-    }
-
-    @Test fun oldAdminsInviteDiesWhenAdminChanges() = relayTest {
-        val a = register("A"); val b = register("B"); val c = register("C")
+    @Test fun invitesSurviveAdminHandOver() = relayTest {
+        val a = register("A"); val b = register("B"); val d = register("D")
         val s = createSpace(a); join(a, s, b)
         val code = inviteCode(a, s.id)
-        val pending = claimInvite(c, code).body<ClaimResponse>()
-        val d = register("D")
-        val code2 = inviteCode(a, s.id)
         assertEquals(HttpStatusCode.OK, client.post("/v1/spaces/${s.id}/admin") {
             bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(accountOf(b)))
         }.status)
-        assertEquals(HttpStatusCode.NotFound, claimInvite(d, code2).status)
-        assertEquals(HttpStatusCode.NotFound, accept(a, pending.pairingId))
-        assertTrue(spaces(c).isEmpty())
+        // A is still a member, so their invite still works.
+        assertEquals(HttpStatusCode.OK, joinInvite(d, code).status)
+        assertEquals(3, spaces(d).single().members.size)
     }
 
     @Test fun peersListsEachDeviceOnceUnderItsFirstSpaceByName() = relayTest {
@@ -379,7 +311,9 @@ class SpaceRoutesTest {
         val ok = client.post("/v1/spaces/${s.id}/takeover") { bearerAuth(b.token) }
         assertEquals(HttpStatusCode.OK, ok.status); assertEquals(accountOf(b), ok.body<Space>().adminId)
         // The deposed admin is an ordinary member now.
-        assertEquals(HttpStatusCode.Forbidden, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(a.token) }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.patch("/v1/spaces/${s.id}") {
+            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(RenameSpaceRequest("Mine"))
+        }.status)
     }
 
     @Test fun adminCannotTakeOverItself() = relayTest {
@@ -425,20 +359,11 @@ class SpaceRoutesTest {
     @Test fun memberLimit() = relayTest(limits = RelayLimits(maxMembersPerSpace = 2)) {
         val a = register("A"); val b = register("B"); val c = register("C")
         val s = createSpace(a); join(a, s, b)
-        val r = claimInvite(c, inviteCode(a, s.id))
+        val code = inviteCode(a, s.id)
+        val r = joinInvite(c, code)
         assertEquals(HttpStatusCode.Conflict, r.status); assertEquals("member_limit", r.body<ErrorResponse>().error)
         assertEquals(2, spaces(a).single().members.size)
-    }
-
-    @Test fun memberLimitAlsoHoldsAtAccept() = relayTest(limits = RelayLimits(maxMembersPerSpace = 2)) {
-        val a = register("A"); val b = register("B"); val c = register("C")
-        val s = createSpace(a)
-        val first = claimInvite(b, inviteCode(a, s.id)).body<ClaimResponse>()
-        val code2 = inviteCode(a, s.id) // does not replace the claimed invite
-        val second = claimInvite(c, code2).body<ClaimResponse>()
-        assertEquals(HttpStatusCode.NoContent, accept(a, first.pairingId))
-        assertEquals(HttpStatusCode.Conflict, accept(a, second.pairingId))
-        assertEquals(2, spaces(a).single().members.size)
+        assertEquals(0, store.spaceInvite(code)!!.uses) // a refused join takes no use
     }
 
     @Test fun spaceLimit() = relayTest(limits = RelayLimits(maxSpacesPerAccount = 2)) {
@@ -448,8 +373,8 @@ class SpaceRoutesTest {
         assertEquals(HttpStatusCode.Conflict, r.status); assertEquals("space_limit", r.body<ErrorResponse>().error)
         // Joining counts too.
         val s1 = createSpace(b, "b1"); createSpace(b, "b2")
-        val claim = claimInvite(a, inviteCode(b, s1.id))
-        assertEquals(HttpStatusCode.Conflict, claim.status); assertEquals("space_limit", claim.body<ErrorResponse>().error)
+        val join = joinInvite(a, inviteCode(b, s1.id))
+        assertEquals(HttpStatusCode.Conflict, join.status); assertEquals("space_limit", join.body<ErrorResponse>().error)
     }
 
     @Test fun deleteNotifiesMembers() = relayTest {
@@ -486,27 +411,14 @@ class SpaceRoutesTest {
         } }
     }
 
-    @Test fun joinerSpaceLimitHoldsAtAccept() = relayTest(limits = RelayLimits(maxSpacesPerAccount = 2)) {
+    @Test fun joinerSpaceLimitCountsJoinedSpaces() = relayTest(limits = RelayLimits(maxSpacesPerAccount = 2)) {
         val a = register("A"); val b = register("B"); val j = register("J")
         val s1 = createSpace(a, "1"); val s2 = createSpace(a, "2"); val s3 = createSpace(b, "3")
-        val c1 = claimInvite(j, inviteCode(a, s1.id)).body<ClaimResponse>()
-        val c2 = claimInvite(j, inviteCode(a, s2.id)).body<ClaimResponse>()
-        val c3 = claimInvite(j, inviteCode(b, s3.id)).body<ClaimResponse>()
-        assertEquals(HttpStatusCode.NoContent, accept(a, c1.pairingId))
-        assertEquals(HttpStatusCode.NoContent, accept(a, c2.pairingId))
-        val r = client.post("/v1/pairings/${c3.pairingId}/accept") { bearerAuth(b.token) }
+        assertEquals(HttpStatusCode.OK, joinInvite(j, inviteCode(a, s1.id)).status)
+        assertEquals(HttpStatusCode.OK, joinInvite(j, inviteCode(a, s2.id)).status)
+        val r = joinInvite(j, inviteCode(b, s3.id))
         assertEquals(HttpStatusCode.Conflict, r.status); assertEquals("space_limit", r.body<ErrorResponse>().error)
         assertEquals(2, spaces(j).size)
-    }
-
-    @Test fun acceptInviteOfVanishedClaimerIsNotFound() = relayTest {
-        val a = register("A")
-        val s = createSpace(a)
-        val code = inviteCode(a, s.id)
-        // A claim by someone who is neither an account nor a device any more.
-        val row = assertNotNull(store.claimPairing(code, "gone", clock.now))
-        assertEquals(HttpStatusCode.NotFound, accept(a, row.id))
-        assertEquals(1, spaces(a).single().members.size)
     }
 
     @Test fun spaceNamesRejectControlCharacters() = relayTest {
@@ -530,7 +442,6 @@ class SpaceRoutesTest {
             val rev = store.chat(general.id)!!.rev
             assertEquals(RelayEvent.SpaceChanged(s.id), eb.next())
             assertEquals(RelayEvent.ChatChanged(general.id, rev), eb.next())
-            assertIs<RelayEvent.PairRequested>(ea.next())
             assertEquals(RelayEvent.SpaceChanged(s.id), ea.next())
             assertEquals(RelayEvent.ChatChanged(general.id, rev), ea.next())
         } }

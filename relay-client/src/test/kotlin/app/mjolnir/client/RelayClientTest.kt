@@ -23,7 +23,10 @@ class RelayClientTest {
         val phone = newDevice("P", DeviceKind.PHONE); val pc = newDevice("C", DeviceKind.PC)
         assertKind(RelayErrorKind.UNAUTHORIZED) { anonymousApi.me() }
         assertKind(RelayErrorKind.NOT_PAIRED) { phone.api.send(pc.id, listOf(Tab("https://a.com"))) }
-        assertKind(RelayErrorKind.NOT_FOUND) { phone.api.claimPairingCode("ZZZZZZ") }
+        assertKind(RelayErrorKind.NOT_FOUND) { phone.api.renameSpace("nope", "X") }
+        // Codes are claimed no more: every claim is expired (410 reads as INVALID, with the relay's code).
+        val e = runCatching { phone.api.claimPairingCode("ZZZZZZ") }.exceptionOrNull() as RelayException
+        assertEquals(RelayErrorKind.INVALID, e.kind); assertEquals("invite_expired", e.message)
     }
 
     @Test fun chatFileRequestPointsAtTheRelayWithTheBearer() {
@@ -31,12 +34,12 @@ class RelayClientTest {
         val client = RelayClient.create("https://relay.example/", "1.0.0") { token }
         client.use {
             assertEquals(
-                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "2", "Authorization" to "Bearer tok-9")),
+                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "3", "Authorization" to "Bearer tok-9")),
                 it.chatFileRequest("f1"),
             )
             token = null // read live: no token, no bearer; the app's version and protocol still go
             assertEquals(
-                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "2")),
+                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "3")),
                 it.chatFileRequest("f1"),
             )
         }

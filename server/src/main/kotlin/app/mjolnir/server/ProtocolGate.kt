@@ -39,11 +39,11 @@ private fun List<Pair<HttpMethod, Regex>>.allows(call: ApplicationCall): Boolean
 
 /**
  * Requests that need no protocol header: the relay's health and version (old apps learn of the update there), the guest
- * page and its assets, a guest joining its room, and plain browser downloads by single-use ticket (`?t=`, minted only
- * by `/v1/guest/ticket`).
+ * page and its assets, an invite link's page (`/i/`, opened in a browser), a guest joining its room, and plain browser
+ * downloads by single-use ticket (`?t=`, minted only by `/v1/guest/ticket`).
  */
 internal fun protocolExempt(method: HttpMethod, path: String, hasTicket: Boolean): Boolean =
-    path == "/health" || path == "/version" || path.startsWith("/g/") || path.startsWith("/guest/") ||
+    path == "/health" || path == "/version" || path.startsWith("/g/") || path.startsWith("/guest/") || path.startsWith("/i/") ||
         (method == HttpMethod.Post && path == "/v1/guest/join") ||
         (method == HttpMethod.Get && hasTicket && path.startsWith("/v1/files/"))
 
@@ -63,7 +63,7 @@ class ProtocolGateConfig {
 
 /**
  * Installed on the routing root, so it runs for every matched route, WebSocket upgrades included, in this order:
- * 1. Before authentication: a request without `Mjolnir-Protocol: 2` gets 426 `update_required` unless [protocolExempt]
+ * 1. Before authentication: a request without `Mjolnir-Protocol: 3` (or later) gets 426 `update_required` unless [protocolExempt]
  *    or it carries a guest token (guest traffic is already confined by [GuestGuard]).
  * 2. Authentication runs.
  * 3. After it: a non-guest device with no account may only use [SIGN_IN_ROUTES] (403 `sign_in_required`); one whose

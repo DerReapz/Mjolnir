@@ -7,9 +7,6 @@ import app.mjolnir.protocol.Role
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Limits
-import app.mjolnir.protocol.PairingCode
-import app.mjolnir.protocol.PairingCodeResponse
-import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.RenameSpaceRequest
 import app.mjolnir.protocol.ResetPinRequest
@@ -43,7 +40,8 @@ fun RelayDeps.adminSilent(adminId: String): Boolean =
 
 /**
  * The wire view of [row] for person [viewerId]: its members (people) with their presence (online while any of their
- * devices is connected or in voice, and until the grace ends; last seen the latest of their devices) and voice room in
+ * devices is connected or in voice, and until the grace ends; last seen the latest of their devices; away and since
+ * when) and voice room in
  * it (only a room the viewer may see), whether its admin is silent, the categories the viewer sees, every role, the
  * viewer's permissions and who holds which role.
  */
@@ -53,6 +51,8 @@ fun RelayDeps.spaceView(row: SpaceRow, viewerId: String): Space {
             online = isOnline(it.id),
             lastSeenMs = store.personLastSeen(it.id).takeIf { ms -> ms > 0 },
             voiceRoomId = voiceRoomIn(row.id, it.id, viewerId),
+            away = isAway(it.id),
+            activeAtMs = awayAt(it.id),
         )
     }
     val roles = store.rolesIn(row.id)
@@ -169,11 +169,7 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             call.respond(HttpStatusCode.NoContent)
         }
 
-        post("/v1/spaces/{id}/invites") {
-            val (row, me) = call.adminSpace() ?: return@post
-            val made = store.createPairing(me, PairingCode.generate(), deps.clock.nowMs(), CodeKind.SPACE_INVITE, row.id)
-            call.respond(HttpStatusCode.Created, PairingCodeResponse(made.code, made.expiresAtMs))
-        }
+        // `/v1/spaces/{id}/invites` (invite links) is in InviteRoutes; the admin's 5-minute join codes are gone.
 
         // `{deviceId}` names a person (the member's account id), as every member id in a space does. Leaving needs
         // nothing; removing someone else needs Kick members and a target whose highest role is below the caller's.

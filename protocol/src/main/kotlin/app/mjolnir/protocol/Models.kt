@@ -42,6 +42,10 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val voiceRoomId: String? = null,
     val username: String? = null,
     val accountId: String? = null,
+    /** Set only in [Space.members]: online, but every connected device idle and not in voice. */
+    val away: Boolean = false,
+    /** While [away]: when the last of their devices became idle. */
+    val activeAtMs: Long? = null,
 )
 @Serializable data class CreateAccountRequest(
     val username: String,
@@ -160,6 +164,26 @@ object PermissionSetSerializer : KSerializer<Set<Permission>> {
     @Serializable(with = PermissionSetSerializer::class) val permissions: Set<Permission>,
     val builtIn: String? = null,
 )
+
+/**
+ * An invite link to [spaceId] (see [InviteCode]). [maxUses] null is unlimited; [expiresAtMs] null never expires.
+ * [createdBy] is the person who made it.
+ */
+@Serializable data class Invite(
+    val code: String,
+    val spaceId: String,
+    val createdBy: Peer,
+    val uses: Int,
+    val maxUses: Int?,
+    val expiresAtMs: Long?,
+    val createdAtMs: Long,
+)
+/** [expiresInMinutes] and [maxUses] take only the values in [InviteCode.EXPIRY_MINUTES] and [InviteCode.MAX_USES]; null is never / unlimited. */
+@Serializable data class CreateInviteRequest(val expiresInMinutes: Int? = InviteCode.DEFAULT_EXPIRY_MINUTES, val maxUses: Int? = null)
+/** [code] is a bare invite code or a full link; the relay extracts the code ([InviteCode.extract]). */
+@Serializable data class JoinInviteRequest(val code: String)
+/** One device saying it is idle (or in use again): no input for 10 minutes on a PC; backgrounded, or the screen off 10 minutes, on a phone. */
+@Serializable data class IdleRequest(val idle: Boolean)
 
 /** The colour tokens a role may take (the theme's swatches). */
 val ROLE_COLORS: List<String> = listOf("amber", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink")
@@ -419,7 +443,16 @@ sealed interface RelayEvent {
      * Sent to the devices sharing a space with [deviceId] when it connects ([online]) or, after a grace period with no
      * connection left, goes offline; [lastSeenMs] is then when it was last seen.
      */
-    @Serializable @SerialName("presence") data class PresenceChanged(val deviceId: String, val online: Boolean, val lastSeenMs: Long? = null, val voiceRoomId: String? = null) : RelayEvent
+    @Serializable @SerialName("presence") data class PresenceChanged(
+        val deviceId: String,
+        val online: Boolean,
+        val lastSeenMs: Long? = null,
+        val voiceRoomId: String? = null,
+        /** Online, but every connected device idle and not in voice. */
+        val away: Boolean = false,
+        /** While [away]: when the last of their devices became idle. */
+        val activeAtMs: Long? = null,
+    ) : RelayEvent
 
     /**
      * A link from before accounts went when its devices moved onto accounts (they belong to different people now); [name]

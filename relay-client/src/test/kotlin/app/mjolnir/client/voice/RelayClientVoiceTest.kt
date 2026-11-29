@@ -1,13 +1,13 @@
 package app.mjolnir.client.voice
 
 import app.mjolnir.client.ClientTestScope
+import app.mjolnir.client.joinSpace
 import app.mjolnir.client.RelayClient
 import app.mjolnir.client.RelayErrorKind
 import app.mjolnir.client.TestDevice
 import app.mjolnir.client.assertKind
 import app.mjolnir.client.clientTest
 import app.mjolnir.client.installMjolnirDefaults
-import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.server.RelayDeps
 import app.mjolnir.server.RelayLimits
@@ -48,8 +48,7 @@ class RelayClientVoiceTest {
     private suspend fun ClientTestScope.space(): Triple<TestDevice, TestDevice, String> {
         val a = newDevice("A", DeviceKind.PC); val b = newDevice("B", DeviceKind.PHONE)
         val space = a.api.createSpace("Friends")
-        val claim = b.api.claimPairingCode(a.api.createInvite(space.id).code, CodeKind.SPACE_INVITE)
-        a.api.acceptPairing(claim.pairingId)
+        joinSpace(a, space.id, b)
         return Triple(a, b, space.id)
     }
 

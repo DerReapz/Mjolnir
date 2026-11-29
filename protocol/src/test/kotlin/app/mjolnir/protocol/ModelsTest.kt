@@ -44,7 +44,7 @@ class GuestRoomModelsTest {
         assertEquals("\"GUEST\"", MjolnirJson.encodeToString(DeviceKind.serializer(), DeviceKind.GUEST))
         val guest = Peer("g", "Guest", DeviceKind.GUEST)
         assertEquals(
-            """{"type":"guest_joined","roomId":"r","guest":{"deviceId":"g","name":"Guest","kind":"GUEST","space":null,"online":false,"lastSeenMs":null,"voiceRoomId":null,"username":null,"accountId":null}}""",
+            """{"type":"guest_joined","roomId":"r","guest":{"deviceId":"g","name":"Guest","kind":"GUEST","space":null,"online":false,"lastSeenMs":null,"voiceRoomId":null,"username":null,"accountId":null,"away":false,"activeAtMs":null}}""",
             MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.GuestJoined("r", guest)),
         )
         assertEquals("""{"type":"room_ended","roomId":"r"}""", MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.RoomEnded("r")))
@@ -145,7 +145,7 @@ class OpenChannelModelsTest {
 
     @Test fun presenceEventUsesItsSerialName() {
         val e = RelayEvent.PresenceChanged("d", false, 7)
-        assertEquals("""{"type":"presence","deviceId":"d","online":false,"lastSeenMs":7,"voiceRoomId":null}""", MjolnirJson.encodeToString(RelayEvent.serializer(), e))
+        assertEquals("""{"type":"presence","deviceId":"d","online":false,"lastSeenMs":7,"voiceRoomId":null,"away":false,"activeAtMs":null}""", MjolnirJson.encodeToString(RelayEvent.serializer(), e))
         assertEquals(e, MjolnirJson.decodeFromString(RelayEvent.serializer(), """{"type":"presence","deviceId":"d","online":false,"lastSeenMs":7}"""))
         assertEquals(RelayEvent.PresenceChanged("d", true), MjolnirJson.decodeFromString(RelayEvent.serializer(), """{"type":"presence","deviceId":"d","online":true}"""))
     }

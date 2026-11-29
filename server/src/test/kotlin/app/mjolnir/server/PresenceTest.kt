@@ -4,7 +4,6 @@ import app.mjolnir.protocol.*
 import io.ktor.client.call.body
 import io.ktor.client.request.*
 import io.ktor.http.ContentType
-import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -18,13 +17,7 @@ class PresenceTest {
         val s = client.post("/v1/spaces") {
             bearerAuth(admin.token); contentType(ContentType.Application.Json); setBody(CreateSpaceRequest("Friends"))
         }.body<Space>()
-        for (j in joiners) {
-            val code = client.post("/v1/spaces/${s.id}/invites") { bearerAuth(admin.token) }.body<PairingCodeResponse>().code
-            val claim = client.post("/v1/pairings/claim") {
-                bearerAuth(j.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code, CodeKind.SPACE_INVITE))
-            }.body<ClaimResponse>()
-            check(client.post("/v1/pairings/${claim.pairingId}/accept") { bearerAuth(admin.token) }.status == HttpStatusCode.NoContent)
-        }
+        for (j in joiners) joinSpace(admin, s.id, j)
         return s
     }
 

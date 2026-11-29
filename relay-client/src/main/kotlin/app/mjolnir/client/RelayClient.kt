@@ -673,7 +673,11 @@ class RelayClient(
 
     override suspend fun endRoom(id: String) { call { http.delete("$base/v1/rooms/$id") { auth() } } }
 
-    override suspend fun createInvite(spaceId: String): PairingCodeResponse = callBody { http.post("$base/v1/spaces/$spaceId/invites") { auth() } }
+    // The relay answers with an invite link now (7 days, unlimited uses by default); until the apps show invite links it
+    // is read into the old code shape, an invite that never expires reading as the far future.
+    override suspend fun createInvite(spaceId: String): PairingCodeResponse =
+        callBody<app.mjolnir.protocol.Invite> { http.post("$base/v1/spaces/$spaceId/invites") { auth() } }
+            .let { PairingCodeResponse(it.code, it.expiresAtMs ?: Long.MAX_VALUE) }
 
     override suspend fun removeMember(spaceId: String, deviceId: String) {
         call { http.delete("$base/v1/spaces/$spaceId/members/$deviceId") { auth() } }

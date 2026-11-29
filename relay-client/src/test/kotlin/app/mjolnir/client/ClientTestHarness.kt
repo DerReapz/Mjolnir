@@ -6,6 +6,9 @@ import app.mjolnir.protocol.PROTOCOL_HEADER
 import app.mjolnir.protocol.PROTOCOL_VERSION
 import app.mjolnir.protocol.SessionResponse
 import app.mjolnir.protocol.SignInRequest
+import app.mjolnir.protocol.JoinInviteRequest
+import app.mjolnir.protocol.MjolnirJson
+import io.ktor.http.HttpHeaders
 import io.ktor.client.call.body
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -37,10 +40,10 @@ import kotlin.test.fail
 const val TEST_PIN = "135790"
 
 /** [id] is the device; [accountId] its person, the id spaces and chats know it by; [username] signs in more devices. */
-class TestDevice(val id: String, val api: RelayClient, val accountId: String, val username: String)
+class TestDevice(val id: String, val api: RelayClient, val accountId: String, val username: String, val token: String)
 
 class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: RelayDeps, scope: CoroutineScope) : CoroutineScope by scope {
-    private fun http(): HttpClient = builder.createClient { installMjolnirDefaults() }
+    internal fun http(): HttpClient = builder.createClient { installMjolnirDefaults() }
 
     // No transfer socket timeout here: Ktor 3.3.0's test host races on it (its socket-timeout watchdog reads a
     // closed response channel and fails the test with ClosedWriteChannelException). Production keeps the timeout.
@@ -71,7 +74,7 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
     suspend fun newDevice(name: String, kind: DeviceKind): TestDevice {
         val s = createAccount(name, kind)
         val token = s.token!!
-        return TestDevice(s.deviceId, client { token }, s.account.id, s.account.username)
+        return TestDevice(s.deviceId, client { token }, s.account.id, s.account.username, token)
     }
 
     /** A new device signed in to [of]'s account: another device of the same person. */
@@ -84,8 +87,22 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
         check(r.status == HttpStatusCode.OK) { "sign-in failed: ${r.status} ${r.bodyAsText()}" }
         val s = r.body<SessionResponse>()
         val token = s.token!!
-        return TestDevice(s.deviceId, client { token }, s.account.id, s.account.username)
+        return TestDevice(s.deviceId, client { token }, s.account.id, s.account.username, token)
     }
+}
+
+/**
+ * [admin] makes an invite link to [spaceId] and [joiner] joins with it (joining by invite link has no client call yet:
+ * it is posted here directly).
+ */
+suspend fun ClientTestScope.joinSpace(admin: TestDevice, spaceId: String, joiner: TestDevice) {
+    val r = http().post("http://localhost/v1/invites/join") {
+        header(PROTOCOL_HEADER, PROTOCOL_VERSION.toString())
+        header(HttpHeaders.Authorization, "Bearer ${joiner.token}")
+        contentType(ContentType.Application.Json)
+        setBody(MjolnirJson.encodeToString(JoinInviteRequest.serializer(), JoinInviteRequest(admin.api.createInvite(spaceId).code)))
+    }
+    check(r.status == HttpStatusCode.OK) { "join failed: ${r.status} ${r.bodyAsText()}" }
 }
 
 /** A PC and a phone of one person, so they may send to each other (device pairing went with accounts): (pc, phone). */

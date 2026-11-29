@@ -22,13 +22,7 @@ class ChatFilesTest {
         val space = client.post("/v1/spaces") {
             bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(CreateSpaceRequest("Friends"))
         }.body<Space>()
-        for (j in listOf(b, c, d)) {
-            val code = client.post("/v1/spaces/${space.id}/invites") { bearerAuth(a.token) }.body<PairingCodeResponse>().code
-            val claim = client.post("/v1/pairings/claim") {
-                bearerAuth(j.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code, CodeKind.SPACE_INVITE))
-            }.body<ClaimResponse>()
-            check(client.post("/v1/pairings/${claim.pairingId}/accept") { bearerAuth(a.token) }.status == HttpStatusCode.NoContent)
-        }
+        for (j in listOf(b, c, d)) joinSpace(a, space.id, j)
         val chat = client.post("/v1/spaces/${space.id}/chats") {
             bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(CreateChatRequest("Trip"))
         }.body<ChatSummary>()

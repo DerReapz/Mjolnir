@@ -40,11 +40,48 @@ private object GuestPageResources {
     val assets: Map<String, ByteArray> by lazy { GUEST_ASSETS.keys.associateWith(::guestResource) }
 }
 
-private fun ApplicationCall.guestHeaders() {
+internal fun ApplicationCall.guestHeaders() {
     response.header("Content-Security-Policy", GUEST_CSP)
     response.header("Referrer-Policy", "no-referrer") // the page URL holds the invite secret
     response.header("X-Content-Type-Options", "nosniff")
 }
+
+/** [s] safe inside HTML text and attribute values. */
+internal fun htmlEscape(s: String): String = buildString {
+    for (c in s) when (c) {
+        '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;"); '"' -> append("&quot;"); '\'' -> append("&#39;")
+        else -> append(c)
+    }
+}
+
+/**
+ * A static page in the guest page's look (its stylesheet, fonts and header), with no script: [titleHtml] and [bodyHtml]
+ * are already escaped HTML. Served with [guestHeaders], whose policy it keeps (no inline style or script).
+ */
+internal fun guestStyledPage(titleHtml: String, bodyHtml: String): String = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#141414">
+<title>$titleHtml</title>
+<link rel="icon" href="/guest/hammer-white.png">
+<link rel="stylesheet" href="/guest/app.css">
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <img src="/guest/hammer-white.png" alt="" width="28" height="28">
+    <span class="brand">MJOLNIR</span>
+  </header>
+  $bodyHtml
+</div>
+</body>
+</html>
+"""
 
 fun Route.guestPageRoutes() {
     // The same page for any secret: the page itself redeems it, so a wrong or old link learns nothing here.

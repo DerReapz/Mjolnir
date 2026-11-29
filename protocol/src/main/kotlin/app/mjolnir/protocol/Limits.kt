@@ -9,8 +9,11 @@ const val RELAY_VERSION_HEADER = "Mjolnir-Relay-Version"
 /** Sent by every app request (sockets included); a relay with accounts answers 426 `update_required` without it. */
 const val PROTOCOL_HEADER = "Mjolnir-Protocol"
 
-/** The protocol this build speaks: 2 is username + PIN accounts. Also reported by the relay's `/version`. */
-const val PROTOCOL_VERSION = 2
+/**
+ * The protocol this build speaks: 2 is username + PIN accounts, 3 is servers (categories, roles, invite links, away).
+ * Also reported by the relay's `/version`.
+ */
+const val PROTOCOL_VERSION = 3
 
 object Limits {
     const val MAX_TABS_PER_SEND = 100
@@ -22,6 +25,8 @@ object Limits {
     const val MAX_ROLE_NAME_LENGTH = 32
     /** Roles per space, the Admin role and @everyone included. */
     const val MAX_ROLES_PER_SPACE = 25
+    /** Invites per space that still work (not expired, used up or revoked). */
+    const val MAX_ACTIVE_INVITES_PER_SPACE = 50
     const val MIN_USERNAME_LENGTH = 3
     const val MAX_USERNAME_LENGTH = 24
     const val MAX_DISPLAY_NAME_LENGTH = 40

@@ -10,14 +10,10 @@ import app.mjolnir.protocol.Versions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import app.mjolnir.protocol.ClaimRequest
+import app.mjolnir.protocol.IdleRequest
 import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.Peer
-import app.mjolnir.protocol.SpaceRef
-import app.mjolnir.protocol.ClaimResponse
 import app.mjolnir.protocol.ErrorResponse
-import app.mjolnir.protocol.Limits
-import app.mjolnir.protocol.PairingCode
 import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.PairingStatus
 import app.mjolnir.protocol.RelayEvent
@@ -51,44 +47,12 @@ fun Route.pairingRoutes(deps: RelayDeps) {
         }
 
         rateLimit(ClaimLimit) {
+            // Space join codes went with invite links: any code claimed here (a join code from before, or a device
+            // pairing code from before accounts) is expired.
             post("/v1/pairings/claim") {
                 val me = call.me()
                 if (me.kind == DeviceKind.GUEST) return@post call.respond(HttpStatusCode.Forbidden, ErrorResponse("guest"))
-                val req = call.receive<ClaimRequest>()
-                val code = PairingCode.normalize(req.code) ?: return@post call.notFound()
-                val now = deps.clock.nowMs()
-                // Only space invites are left; a pairing code from before accounts is dead.
-                val open = store.openPairingByCode(code, now)?.takeIf { it.kind == CodeKind.SPACE_INVITE } ?: return@post call.notFound()
-                val person = me.personId
-                if (open.ownerId == person) {
-                    return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("own_code"))
-                }
-                if (req.expect != open.kind) {
-                    val error = if (open.kind == CodeKind.SPACE_INVITE) "wrong_kind_space" else "wrong_kind_pairing"
-                    return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error))
-                }
-                var space: SpaceRef? = null
-                if (open.kind == CodeKind.SPACE_INVITE) {
-                    // The inviter must still administer the space: a transferred or deleted space voids its old invites.
-                    val s = open.spaceId?.let { store.space(it) }
-                    if (s == null || s.adminId != open.ownerId) return@post call.notFound()
-                    space = s.toRef()
-                    if (store.members(s.id).any { it.id == person }) {
-                        return@post call.respond(HttpStatusCode.Conflict, ErrorResponse("already_member", s.name))
-                    }
-                    if (store.spacesOf(person).size >= deps.limits.maxSpacesPerAccount) {
-                        return@post call.respond(HttpStatusCode.Conflict, ErrorResponse("space_limit"))
-                    }
-                    if (store.members(s.id).size >= deps.limits.maxMembersPerSpace) {
-                        return@post call.respond(HttpStatusCode.Conflict, ErrorResponse("member_limit"))
-                    }
-                }
-                // Claimer and owner of a space invite are people: the request shows the person, on every device of the admin.
-                val row = store.claimPairing(code, person, now) ?: return@post call.notFound()
-                val owner = store.person(row.ownerId) ?: return@post call.notFound()
-                val from = store.person(person)?.toPeer() ?: DeviceRow(me.deviceId, me.name, me.kind, null).toPeer()
-                deps.emitToPeople(listOf(row.ownerId), RelayEvent.PairRequested(row.id, from, space))
-                call.respond(HttpStatusCode.Accepted, ClaimResponse(row.id, owner.toPeer(), row.kind, space))
+                call.respond(HttpStatusCode.Gone, ErrorResponse("invite_expired"))
             }
         }
 
@@ -103,29 +67,12 @@ fun Route.pairingRoutes(deps: RelayDeps) {
             call.respond(PairingStatus(state, peer, space))
         }
 
+        // A join request left from before invite links can no longer be accepted: the code is expired.
         post("/v1/pairings/{id}/accept") {
-            val me = call.me()
-            val id = call.parameters["id"]!!
-            val result = store.resolvePairing(id, me.personId, accept = true, nowMs = deps.clock.nowMs(), maxMembers = deps.limits.maxMembersPerSpace, maxSpaces = deps.limits.maxSpacesPerAccount)
-            when (result) {
-                Store.Resolved.NOT_FOUND -> call.notFound()
-                Store.Resolved.FULL -> call.respond(HttpStatusCode.Conflict, ErrorResponse("member_limit"))
-                Store.Resolved.SPACE_LIMIT -> call.respond(HttpStatusCode.Conflict, ErrorResponse("space_limit"))
-                Store.Resolved.FORBIDDEN -> call.respond(HttpStatusCode.Forbidden, ErrorResponse("forbidden"))
-                Store.Resolved.GUEST -> call.respond(HttpStatusCode.Forbidden, ErrorResponse("guest"))
-                Store.Resolved.ALREADY_ACCEPTED -> call.respond(HttpStatusCode.NoContent)
-                Store.Resolved.WON -> {
-                    val row = store.pairing(id)!! // WON is only ever a space invite
-                    emitSpaceChanged(deps, row.spaceId!!)
-                    // The joiner is now in every open chat; the MemberJoined entry moved each one's rev for all its members
-                    // (those its lock lets see it).
-                    for (chat in store.openChatsIn(row.spaceId)) {
-                        val rev = store.chat(chat.id)?.rev ?: continue
-                        deps.emitToPeople(deps.access.audience(chat.id), RelayEvent.ChatChanged(chat.id, rev))
-                    }
-                    call.respond(HttpStatusCode.NoContent)
-                }
-            }
+            val me = call.me().personId
+            val row = store.pairing(call.parameters["id"]!!)
+            if (row == null || (row.ownerId != me && row.claimerId != me)) return@post call.notFound()
+            call.respond(HttpStatusCode.Gone, ErrorResponse("invite_expired"))
         }
 
         post("/v1/pairings/{id}/reject") {
@@ -165,6 +112,15 @@ fun Route.pairingRoutes(deps: RelayDeps) {
             }
             store.unlink(me.deviceId, other)
             hub.emit(other, RelayEvent.Unpaired(me.deviceId))
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        // Away: each device says when it is idle (and in use again); an app re-sends its state after each (re)connect,
+        // since a device whose event socket closed counts as in use when it is back.
+        post("/v1/presence/idle") {
+            val me = call.me()
+            val idle = call.receive<IdleRequest>().idle
+            if (me.kind != DeviceKind.GUEST) deps.onIdleChanged(me.personId, me.deviceId, idle)
             call.respond(HttpStatusCode.NoContent)
         }
 
@@ -210,6 +166,7 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 // Written before the removal, so once the hub no longer has the device its last-seen time is final.
                 if (tracked) store.setLastSeen(me.deviceId, deps.clock.nowMs())
                 hub.remove(me.deviceId, sink)
+                if (tracked && !hub.isConnected(me.deviceId)) deps.presence.idleSince.remove(me.deviceId)
                 if (tracked) deps.onDisconnected(person)
             }
         }

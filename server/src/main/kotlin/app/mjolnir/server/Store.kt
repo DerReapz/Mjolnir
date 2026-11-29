@@ -14,6 +14,7 @@ import app.mjolnir.protocol.MessageReceipt
 import app.mjolnir.protocol.Receipt
 import app.mjolnir.protocol.InviteState
 import app.mjolnir.protocol.Limits
+import app.mjolnir.protocol.InviteCode
 import app.mjolnir.protocol.MjolnirJson
 import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.Peer
@@ -164,6 +165,28 @@ const val DEFAULT_CATEGORY = "General"
 
 /** What [Store.deleteCategory] did. */
 enum class CategoryDelete { DELETED, NOT_EMPTY, NOT_FOUND }
+
+/**
+ * An invite link to a space. [uses] counts joins; [maxUses] null is unlimited; [expiresAtMs] null never expires;
+ * [endedAtMs] is when it was revoked or used up (kept a while so its code answers "expired", then purged).
+ */
+data class SpaceInviteRow(
+    val code: String,
+    val spaceId: String,
+    val createdBy: String,
+    val uses: Int,
+    val maxUses: Int?,
+    val expiresAtMs: Long?,
+    val revoked: Boolean,
+    val createdAtMs: Long,
+    val endedAtMs: Long?,
+) {
+    /** Not revoked, used up or expired (the inviter still being a member is checked by the store). */
+    fun open(nowMs: Long): Boolean = !revoked && (maxUses == null || uses < maxUses) && (expiresAtMs == null || nowMs < expiresAtMs)
+}
+
+/** Dead invite rows (revoked, used up or expired) are kept this long, answering "expired", then purged. */
+const val DEAD_INVITE_KEEP_MS = 30L * 24 * 60 * 60_000
 
 private fun permissionsText(p: Set<Permission>): String = Permission.entries.filter { it in p }.joinToString(",") { it.name }
 private fun permissionsOf(text: String?): Set<Permission> =
@@ -554,6 +577,22 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                     role_id TEXT NOT NULL,
                     PRIMARY KEY(space_id, person_id, role_id))"""
             )
+        }
+        conn.createStatement().use {
+            // Invite links. uses only ever grows, by one guarded UPDATE per join (never past max_uses).
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS space_invites(
+                    code TEXT PRIMARY KEY,
+                    space_id TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    uses INTEGER NOT NULL DEFAULT 0,
+                    max_uses INTEGER NULL,
+                    expires_at INTEGER NULL,
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    ended_at INTEGER NULL)"""
+            )
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS space_invites_space ON space_invites(space_id)")
         }
         for (t in listOf("chats", "voice_rooms")) {
             addColumnIfMissing(t, "category_id", "TEXT NULL")
@@ -1457,6 +1496,8 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(1, spaceId); it.setString(2, deviceId); it.executeUpdate() > 0
         }
         update("DELETE FROM member_roles WHERE space_id=? AND person_id=?", spaceId, deviceId)
+        // Their invites go with them, and stay gone should they come back.
+        if (removed) update("UPDATE space_invites SET revoked=1, ended_at=COALESCE(ended_at, ?) WHERE space_id=? AND created_by=?", nowMs, spaceId, deviceId)
         if (removed) SpaceRemoval(Removed.REMOVED, onLeftSpace(spaceId, deviceId, nowMs, actingId)) else SpaceRemoval(Removed.NOT_MEMBER)
     }
 
@@ -1477,6 +1518,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         update("DELETE FROM voice_rooms WHERE space_id=?", id)
         conn.prepareStatement("DELETE FROM space_members WHERE space_id=?").use { it.setString(1, id); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pairings WHERE space_id=?").use { it.setString(1, id); it.executeUpdate() }
+        update("DELETE FROM space_invites WHERE space_id=?", id)
         update("DELETE FROM categories WHERE space_id=?", id)
         update("DELETE FROM roles WHERE space_id=?", id)
         update("DELETE FROM member_roles WHERE space_id=?", id)
@@ -1484,6 +1526,91 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         DeletedSpace(ids, chats, invites)
     }
 
+
+    // ---- Invite links ----
+
+    private fun ResultSet.toSpaceInvite() = SpaceInviteRow(
+        getString("code"), getString("space_id"), getString("created_by"), getInt("uses"),
+        getInt("max_uses").takeIf { !wasNull() }, getLong("expires_at").takeIf { !wasNull() },
+        getInt("revoked") != 0, getLong("created_at"), getLong("ended_at").takeIf { !wasNull() },
+    )
+
+    private fun inviteRows(where: String, vararg args: Any?): List<SpaceInviteRow> =
+        conn.prepareStatement("SELECT * FROM space_invites WHERE $where ORDER BY created_at DESC, code").use { st ->
+            args.forEachIndexed { i, a -> st.setObject(i + 1, a) }
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toSpaceInvite()) } }
+        }
+
+    /** True while [row] lets people in: open, and its inviter still a member of the space. */
+    private fun inviteUsable(row: SpaceInviteRow, nowMs: Long): Boolean = row.open(nowMs) && isSpaceMember(row.spaceId, row.createdBy)
+
+    @Synchronized
+    fun spaceInvite(code: String): SpaceInviteRow? = inviteRows("code=?", code).firstOrNull()
+
+    /** [code]'s invite while it still lets people in, else null (unknown, revoked, used up, expired, or its inviter left). */
+    @Synchronized
+    fun usableSpaceInvite(code: String, nowMs: Long): SpaceInviteRow? = spaceInvite(code)?.takeIf { inviteUsable(it, nowMs) }
+
+    /** The invites of [spaceId] that still let people in, newest first. */
+    @Synchronized
+    fun spaceInvitesIn(spaceId: String, nowMs: Long): List<SpaceInviteRow> = inviteRows("space_id=?", spaceId).filter { inviteUsable(it, nowMs) }
+
+    /** A new invite with a fresh code; no limit applies (see [createSpaceInviteWithin]). */
+    @Synchronized
+    fun createSpaceInvite(spaceId: String, createdBy: String, nowMs: Long, expiresAtMs: Long?, maxUses: Int?): SpaceInviteRow = transaction {
+        val code = generateSequence { InviteCode.generate() }.first { spaceInvite(it) == null }
+        update(
+            "INSERT INTO space_invites(code,space_id,created_by,uses,max_uses,expires_at,revoked,created_at,ended_at) VALUES(?,?,?,0,?,?,0,?,NULL)",
+            code, spaceId, createdBy, maxUses, expiresAtMs, nowMs,
+        )
+        SpaceInviteRow(code, spaceId, createdBy, 0, maxUses, expiresAtMs, false, nowMs, null)
+    }
+
+    /** Like [createSpaceInvite], but null when [spaceId] already has [maxActive] invites that let people in (counted and written under one lock). */
+    @Synchronized
+    fun createSpaceInviteWithin(spaceId: String, createdBy: String, nowMs: Long, expiresAtMs: Long?, maxUses: Int?, maxActive: Int): SpaceInviteRow? = transaction {
+        if (spaceInvitesIn(spaceId, nowMs).size >= maxActive) null
+        else createSpaceInvite(spaceId, createdBy, nowMs, expiresAtMs, maxUses)
+    }
+
+    /** Revokes [code] (it keeps answering "expired" until purged); false when there is no such invite. Idempotent. */
+    @Synchronized
+    fun revokeSpaceInvite(code: String, nowMs: Long): Boolean =
+        update("UPDATE space_invites SET revoked=1, ended_at=COALESCE(ended_at, ?) WHERE code=?", nowMs, code) > 0
+
+    /** What joining with an invite came to. */
+    sealed interface InviteJoin {
+        data object NotFound : InviteJoin
+        data object Expired : InviteJoin
+        data object SpaceLimit : InviteJoin
+        data object MemberLimit : InviteJoin
+        data class AlreadyMember(val space: SpaceRow) : InviteJoin
+        /** [chats] are the open chats the person was added to. */
+        data class Joined(val space: SpaceRow, val chats: List<String>) : InviteJoin
+    }
+
+    /**
+     * Person [personId] joins with invite [code], in one transaction: someone already in the space is told so (no use is
+     * taken); otherwise the invite must still let people in and the limits allow it, and one use is taken by a single
+     * `UPDATE … WHERE uses < max_uses` before the person is added. Two people on the last use: exactly one gets in.
+     */
+    @Synchronized
+    fun joinSpaceInvite(code: String, personId: String, nowMs: Long, maxMembers: Int, maxSpaces: Int): InviteJoin = transaction {
+        val row = spaceInvite(code) ?: return@transaction InviteJoin.NotFound
+        val space = space(row.spaceId) ?: return@transaction InviteJoin.NotFound
+        if (isSpaceMember(space.id, personId)) return@transaction InviteJoin.AlreadyMember(space)
+        if (!inviteUsable(row, nowMs)) return@transaction InviteJoin.Expired
+        if (spacesOf(personId).size >= maxSpaces) return@transaction InviteJoin.SpaceLimit
+        if (members(space.id).size >= maxMembers) return@transaction InviteJoin.MemberLimit
+        val taken = update(
+            """UPDATE space_invites SET uses=uses+1,
+                   ended_at=CASE WHEN max_uses IS NOT NULL AND uses+1>=max_uses THEN ? ELSE ended_at END
+               WHERE code=? AND revoked=0 AND (max_uses IS NULL OR uses<max_uses) AND (expires_at IS NULL OR expires_at>?)""",
+            nowMs, code, nowMs,
+        )
+        if (taken == 0) return@transaction InviteJoin.Expired
+        InviteJoin.Joined(space, addMember(space.id, personId, nowMs))
+    }
 
     // ---- Servers: categories, roles, placement and locks ----
 
@@ -2544,6 +2671,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         exec("DELETE FROM files WHERE delivery_id IN (SELECT id FROM deliveries WHERE sent_at<=?)", deliveryCutoff)
         exec("DELETE FROM deliveries WHERE sent_at<=?", deliveryCutoff)
         exec("DELETE FROM pairings WHERE state<>'ACCEPTED' AND expires_at<?", nowMs - STALE_PAIRING_MS)
+        exec("DELETE FROM space_invites WHERE COALESCE(ended_at, expires_at) < ?", nowMs - DEAD_INVITE_KEEP_MS)
         out
     }
 
@@ -2732,7 +2860,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     /** Row count of one of the relay's tables; for tests and diagnostics. */
     @Synchronized
     fun rowCount(table: String): Int {
-        require(table in setOf("accounts", "devices", "pairings", "links", "deliveries", "uploads", "files", "spaces", "space_members", "rooms", "chats", "chat_members", "chat_invites", "chat_messages", "chat_receipt_marks", "notices")) { "unknown table" }
+        require(table in setOf("accounts", "devices", "pairings", "links", "deliveries", "uploads", "files", "spaces", "space_members", "rooms", "chats", "chat_members", "chat_invites", "chat_messages", "chat_receipt_marks", "notices", "space_invites")) { "unknown table" }
         return conn.createStatement().use { st -> st.executeQuery("SELECT COUNT(*) FROM $table").use { rs -> rs.next(); rs.getInt(1) } }
     }
 
