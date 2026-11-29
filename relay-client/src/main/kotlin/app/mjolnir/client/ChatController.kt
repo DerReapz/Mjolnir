@@ -403,8 +403,22 @@ class ChatController(
         recountUnread()
     }
 
-    /** Forgets everything: lists, messages, cache files and the open chat (this device was re-registered or moved to another relay). */
-    fun clear() {
+    /**
+     * Drops every queued send with files (and its thumbnails): *Sign out of this device*, or a different account signed in
+     * on this device (ruling R-F-A1).
+     */
+    fun dropQueuedSends() {
+        generation++ // a drain in progress stops before it posts anything more
+        outbox?.clear()
+        _pendingSends.value = emptyList()
+    }
+
+    /**
+     * Forgets everything: lists, messages, cache files and the open chat (this device was re-registered or moved to another
+     * relay, or the account signed out). With [keepQueue] (a forced sign-out: a revoked token, a relay that now wants accounts; ruling R-F-A1) the queued
+     * sends stay, on screen and in the outbox, and go once the same account signs in again ([resumeSends]).
+     */
+    fun clear(keepQueue: Boolean = false) {
         generation++
         store.clearAll()
         live.values.forEach { it.messages.value = emptyList(); it.members.value = emptyList(); it.receipts.value = emptyList() }
@@ -417,9 +431,11 @@ class ChatController(
         openChat.value = null
         listed = false
         presenceTracker.clear()
-        outbox?.clear()
         media?.clear()
-        _pendingSends.value = emptyList()
+        if (!keepQueue) {
+            outbox?.clear()
+            _pendingSends.value = emptyList()
+        }
     }
 
     private fun upsert(summary: ChatSummary) {

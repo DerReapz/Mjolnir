@@ -46,6 +46,12 @@ data class SavedSession(
      * sign-in, which sends it as the bearer so this device comes back as itself.
      */
     val previousToken: String? = null,
+    /**
+     * The account last signed in on this device, kept through forced sign-outs (a revoke, a relay that wants a sign-in)
+     * and forgotten by *Sign out of this device*. Queued sends are this account's: a different account signing in drops
+     * them ([AccountController] calls its `onOtherAccount`); the same one, or the first from device mode, sends them.
+     */
+    val lastAccountId: String? = null,
 )
 
 /** Where an app keeps this device's session (its settings file). Every write must be persisted before it returns. */
@@ -102,8 +108,9 @@ object AccountRules {
  *
  * The apps call [refresh] at start (it probes the relay's mode), pass [onEvent] the relay events (a reconnect probes
  * again; a [RelayEvent.LinkRemoved] becomes a [notices] entry) and give [onAuthError] to their [RelayClient], so a
- * refusal anywhere moves the state: Welcome rather than a can't-reach-relay loop. Queued sends are never touched here;
- * the outboxes keep what the relay refused with [needsSignIn] for after signing in.
+ * refusal anywhere moves the state: Welcome rather than a can't-reach-relay loop. Queued sends are not touched here:
+ * the outboxes keep what the relay refused with [needsSignIn] or as unauthorized for after signing in, and only a
+ * different account signing in ([SavedSession.lastAccountId]) asks the app to drop them.
  */
 class AccountController(
     private val api: () -> RelayApi?,
@@ -111,9 +118,15 @@ class AccountController(
     private val scope: CoroutineScope,
     /** Re-keyed by person at the first sign-in ([Nicknames.keyByPeople]). */
     private val nicknames: Nicknames? = null,
+    /**
+     * Runs when an account other than [SavedSession.lastAccountId] signs in, before its state is shown: the app drops the
+     * queued sends (ruling R-F-A1). A failure fails the sign-in here, so the previous person's sends never go out as the
+     * new one.
+     */
+    private val onOtherAccount: () -> Unit = {},
 ) {
-    constructor(api: RelayApi, tokenStore: TokenStore, scope: CoroutineScope, nicknames: Nicknames? = null) :
-        this({ api }, tokenStore, scope, nicknames)
+    constructor(api: RelayApi, tokenStore: TokenStore, scope: CoroutineScope, nicknames: Nicknames? = null, onOtherAccount: () -> Unit = {}) :
+        this({ api }, tokenStore, scope, nicknames, onOtherAccount)
 
     private val lock = Any()
     /** This device's own id: what [selfId] is in device mode. */
@@ -232,11 +245,15 @@ class AccountController(
         val r = call(a, tokenStore.session().previousToken)
         // Nicknames are a convenience: a failure to re-key them must not fail a sign-in the relay already made.
         quietly { nicknames?.keyByPeople() }
+        val last = tokenStore.session().lastAccountId
+        if (last != null && last != r.account.id) onOtherAccount()
         synchronized(lock) {
             generation++
             tokenStore.save(r.deviceId, r.token)
             deviceId = r.deviceId
-            tokenStore.session().let { if (it.previousToken != null) tokenStore.saveSession(it.copy(previousToken = null)) }
+            tokenStore.session().let {
+                if (it.previousToken != null || it.lastAccountId != r.account.id) tokenStore.saveSession(it.copy(previousToken = null, lastAccountId = r.account.id))
+            }
             set(r.account.toState())
         }
     }
@@ -261,9 +278,22 @@ class AccountController(
         synchronized(lock) {
             generation++
             tokenStore.clear()
-            tokenStore.saveSession(tokenStore.session().copy(previousToken = null))
+            tokenStore.saveSession(tokenStore.session().copy(previousToken = null, lastAccountId = null))
             set(AccountState.SignedOut())
         }
+    }
+
+    /**
+     * The relay address changed: the app has forgotten the session in its store ([SavedSession] and token); this forgets
+     * what is kept in memory (this device's id, the notices) and shows the saved state again (normally DeviceMode, until
+     * the new relay is asked). A [refresh] or [applyMode] that started on the old relay can't overwrite it.
+     */
+    fun forget() = synchronized(lock) {
+        generation++
+        deviceId = tokenStore.deviceId()
+        shownNotices.clear()
+        _notices.value = emptyList()
+        set(savedState())
     }
 
     /**

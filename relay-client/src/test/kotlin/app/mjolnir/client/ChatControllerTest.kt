@@ -771,6 +771,36 @@ class ChatControllerTest {
         }
     }
 
+    // Ruling R-F-A1: a forced sign-out clears what the account had here but keeps its queued sends for the next sign-in.
+    @Test fun clearKeepingTheQueueKeepsQueuedSends() = runTest {
+        val (fake, chat) = fakeWithChat()
+        val c = mediaController(FlakyUploads(fake, failChunk = 1))
+        c.refresh()
+        c.send(chat, "look", listOf(pick("notes.txt", 10)), ImageIoThumbnailer)
+        c.awaitSendsIdle()
+        assertEquals(1, c.pendingSends.value.size)
+        c.clear(keepQueue = true)
+        assertTrue(c.chats.value.isEmpty(), "the chats leave")
+        assertEquals(listOf("look"), c.pendingSends.value.map { it.text }, "the send stays on screen")
+        assertEquals(1, ChatOutbox(File(mediaDir, "outbox")).pending().size, "and in the queue")
+        c.resumeSends().join(); c.awaitSendsIdle()
+        assertEquals(1, fake.postCalls, "sent once signed in again")
+        assertTrue(c.pendingSends.value.isEmpty())
+    }
+
+    // Ruling R-F-A1: Sign out of this device, or a different account signing in, drops the queue.
+    @Test fun dropQueuedSendsDropsThem() = runTest {
+        val (fake, chat) = fakeWithChat()
+        val c = mediaController(FlakyUploads(fake, failChunk = 1))
+        c.send(chat, "look", listOf(pick("notes.txt", 10)), ImageIoThumbnailer)
+        c.awaitSendsIdle()
+        c.dropQueuedSends()
+        assertTrue(c.pendingSends.value.isEmpty())
+        assertTrue(ChatOutbox(File(mediaDir, "outbox")).pending().isEmpty())
+        c.resumeSends().join(); c.awaitSendsIdle()
+        assertEquals(0, fake.postCalls)
+    }
+
     @Test fun messagePostedOnlyAfterAllUploads() = runTest {
         val (fake, chat) = fakeWithChat()
         var finishedAtPost: Int? = null

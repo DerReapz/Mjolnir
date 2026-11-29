@@ -20,7 +20,10 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -236,6 +239,55 @@ class AccountsTest {
         assertEquals(listOf(null, "tok-acct", "tok-acct"), fake.sessionBearers)
         assertNull(tokens.session().previousToken)
         assertEquals("tok-new", tokens.token())
+    }
+
+    // Ruling R-F-A1: queued sends belong to the account last signed in here; only a different account drops them.
+    @Test fun onlyADifferentAccountSigningInDropsTheQueue() = runTest {
+        val fake = accountsFake()
+        val tokens = MemoryTokenStore("legacy", "dev-1") // a device from before accounts: its queue moves to the account
+        var dropped = 0
+        val c = AccountController({ fake }, tokens, this, onOtherAccount = { dropped++ })
+        c.refresh()
+        assertTrue(c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE).isSuccess)
+        assertEquals(0, dropped, "device mode to the account it moves into")
+        assertEquals("acct-1", tokens.session().lastAccountId)
+        c.onAuthError(AUTH_UNAUTHORIZED) // revoked
+        assertEquals("acct-1", tokens.session().lastAccountId, "kept through a forced sign-out")
+        assertTrue(c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE).isSuccess)
+        assertEquals(0, dropped, "the same account again")
+        c.onAuthError(AUTH_SIGN_IN_REQUIRED)
+        fake.accountOnSignIn = Account("acct-2", "ann", "Ann")
+        assertTrue(c.signIn("ann", TEST_PIN, "Pixel 8", DeviceKind.PHONE).isSuccess)
+        assertEquals(1, dropped, "a different account")
+        assertEquals("acct-2", tokens.session().lastAccountId)
+        c.signOut() // the app drops the queue itself here
+        assertNull(tokens.session().lastAccountId)
+        fake.accountOnSignIn = Account("acct-1", "sam", "Sam")
+        assertTrue(c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE).isSuccess)
+        assertEquals(1, dropped)
+    }
+
+    // A refresh that started on the old relay and ends after a relay change can't put the old account back.
+    @Test fun aLateRefreshFromTheOldRelayCannotRestoreTheOldAccount() = runTest {
+        val fake = accountsFake().apply { account = Account("acct-1", "sam", "Sam") }
+        val gate = CompletableDeferred<Unit>()
+        val slow = object : RelayApi by fake {
+            override suspend fun account(): Account { gate.await(); return fake.account() }
+        }
+        val tokens = MemoryTokenStore("tok", "dev-9", SavedSession(RelayMode.ACCOUNTS, Account("acct-1", "sam", "Sam")))
+        val c = AccountController(slow, tokens, this)
+        c.onEvent(RelayEvent.LinkRemoved("Ann"))
+        val late = launch { c.refresh() }
+        yield() // the refresh now waits for the old relay's answer
+        // The app moves to another relay: it forgets the session in its settings, then in the controller.
+        tokens.clear(); tokens.deviceId = null; tokens.saveSession(SavedSession())
+        c.forget()
+        assertEquals(AccountState.DeviceMode, c.state.value)
+        assertTrue(c.notices.value.isEmpty(), "the old relay's notices go too")
+        gate.complete(Unit); late.join()
+        assertEquals(AccountState.DeviceMode, c.state.value, "the old account is not shown again")
+        assertNull(tokens.session().account)
+        assertNull(c.selfId.value)
     }
 
     @Test fun coldStartOfflineKeepsTheSignedInAccount() = runTest {
