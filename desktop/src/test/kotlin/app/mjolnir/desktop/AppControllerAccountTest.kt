@@ -31,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
 
@@ -48,8 +49,42 @@ class AppControllerAccountTest {
 
     private fun disk() = JsonFileStore(File(dir, "config.json"), DesktopConfig.serializer()) { error("no config") }.read()
 
-    // Review Focus 4 (ruling C16): voice-settings saves and re-reads from disk racing a sign-in never put the old token back
+    /**
+     * Review Focus 4 (ruling C16), deterministic: an echo-memory write is held after its disk write (still with the old
+     * token) while a sign-in runs. With the one lock the sign-in waits, and its token is the one adopted last; without it,
+     * the held write would be adopted after the sign-in and put the old token back in memory.
+     */
     @Test fun signInTokenSurvivesConcurrentSettingsSave() {
+        val fake = FakeRelayApi().apply { relayMode = RelayMode.ACCOUNTS; sessionToken = "new-token" }
+        File(dir, "config.json").writeText(config(token = "old-token"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val c = AppController(dir, scope, newUpdater = { offlineUpdater(dir, it) }) { _, _ -> fake }
+            runBlocking { c.account.applyMode(RelayMode.ACCOUNTS) }
+            val held = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            c.afterStoreWrite = { disk ->
+                if (Thread.currentThread().name == "echo-writer" && disk.token == "old-token") { held.countDown(); release.await() }
+            }
+            val writer = thread(name = "echo-writer") { c.echoMemory.remember("speaker", -30f) }
+            held.await()
+            val signedIn = CountDownLatch(1)
+            var result: Result<Unit>? = null
+            val signer = thread { result = runBlocking { c.account.signIn("sam", "482913", "PC", DeviceKind.PC) }; signedIn.countDown() }
+            signedIn.await(300, java.util.concurrent.TimeUnit.MILLISECONDS) // with the lock it can't finish while the write is held
+            release.countDown()
+            writer.join(); signer.join()
+            assertTrue(result!!.isSuccess, result.toString())
+            assertEquals("new-token", c.config.value.token, "the held write must not be adopted after the sign-in")
+            assertEquals(-30f, c.config.value.echoLeaks["speaker"])
+            assertEquals("new-token", disk().token)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    // A smoke check beside it: free-running voice saves, flushes, echo writes and re-reads around a sign-in
+    @Test fun settingsSavesRacingSignInSmoke() {
         val fake = FakeRelayApi().apply { relayMode = RelayMode.ACCOUNTS; sessionToken = "new-token" }
         File(dir, "config.json").writeText(config(token = "old-token"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -142,6 +177,109 @@ class AppControllerAccountTest {
         assertNull(disk().deviceId)
         assertNull(disk().session.account)
         assertNull(disk().session.previousToken)
+        scope.cancel()
+    }
+
+    /**
+     * A [RelayApi] over [fake] whose events stream answers [script] per call (counted in [eventsCalls]); refusals first go to
+     * [onAuthError], as RelayClient's one error mapping does, and uploads are counted.
+     */
+    private class ScriptedApi(val fake: FakeRelayApi, val script: (call: Int) -> kotlinx.coroutines.flow.Flow<RelayEvent>) : RelayApi by fake {
+        val eventsCalls = java.util.concurrent.atomic.AtomicInteger()
+        val uploadAttempts = java.util.concurrent.atomic.AtomicInteger()
+        override fun events() = script(eventsCalls.incrementAndGet())
+        override suspend fun uploadChunk(uploadId: String, start: Long, total: Long, bytes: ByteArray, length: Int): UploadStatus {
+            uploadAttempts.incrementAndGet(); return fake.uploadChunk(uploadId, start, total, bytes, length)
+        }
+    }
+
+    private fun TestScope.waitFor(what: String, check: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000 // file reads run on Dispatchers.IO
+        while (!check() && System.currentTimeMillis() < deadline) { runCurrent(); Thread.sleep(10) }
+        assertTrue(check(), what)
+    }
+
+    // Review Focus 1: the relay updates under a device-mode PC; its events socket gets 403 sign_in_required
+    @Test fun signInRequiredMidSessionShowsWelcomeKeepsQueueAndRestartsEvents() = runTest {
+        val fake = FakeRelayApi().apply { peers += Peer("ph", "Pixel 8", DeviceKind.PHONE) }
+        val relayUpdated = kotlinx.coroutines.CompletableDeferred<Unit>()
+        lateinit var c: AppController
+        val api = ScriptedApi(fake) { call ->
+            if (call == 1) kotlinx.coroutines.flow.flow {
+                emit(RelayEvent.Connected)
+                relayUpdated.await()
+                fake.relayMode = RelayMode.ACCOUNTS
+                c.account.onAuthError(AUTH_SIGN_IN_REQUIRED)
+                throw RelayException(RelayErrorKind.NOT_PAIRED, AUTH_SIGN_IN_REQUIRED)
+            } else fake.events
+        }
+        val (ctl, scope) = controller(api, config(token = "old-token"))
+        c = ctl
+        c.start(); runCurrent()
+        assertEquals(AccountState.DeviceMode, c.account.state.value)
+        assertEquals(1, api.eventsCalls.get())
+
+        relayUpdated.complete(Unit); runCurrent()
+        // A send queued now is refused the same way: it waits in the queue for the sign-in.
+        fake.failUploadsWith = RelayException(RelayErrorKind.NOT_PAIRED, AUTH_SIGN_IN_REQUIRED)
+        val file = File(dir, "a.txt").apply { writeText("hello") }
+        c.send(Peer("ph", "Pixel 8", DeviceKind.PHONE), emptyList(), listOf(LocalUpload(file.absolutePath, "a.txt", "text/plain", 5)))
+        waitFor("the upload was tried") { api.uploadAttempts.get() > 0 }
+        advanceTimeBy(5 * 60_000L); runCurrent()
+
+        assertIs<AccountState.SignedOut>(c.account.state.value, "Welcome")
+        assertEquals(1, api.eventsCalls.get(), "no can't-reach-relay retry loop while on Welcome")
+        assertTrue(fake.registerCalls.isEmpty(), "never a new device")
+        assertEquals("old-token", disk().token, "kept, so signing in moves this device's data over")
+        assertTrue(File(dir, "outbox.json").readText().contains("a.txt"), "the queued send is kept")
+
+        // Signing in (the device keeps its token) starts the events stream again.
+        fake.sessionToken = null
+        fake.failUploadsWith = null
+        c.signIn("sam", "482913").join(); runCurrent()
+        assertIs<AccountState.SignedIn>(c.account.state.value)
+        assertEquals("old-token", disk().token)
+        assertEquals(2, api.eventsCalls.get(), "events() restarted after the sign-in")
+        assertEquals(listOf<String?>(null), fake.sessionBearers, "a live token is the bearer itself, no previous one")
+        scope.cancel()
+    }
+
+    // Review Focus 3: signed out elsewhere (a 401 on the revoked token): Welcome; the next sign-in sends that token (R-A1a)
+    @Test fun revokedTokenShowsWelcomeAndTheNextSignInSendsIt() = runTest {
+        val fake = FakeRelayApi().apply { relayMode = RelayMode.ACCOUNTS; account = Account("acct-1", "sam", "Sam") }
+        val revoke = kotlinx.coroutines.CompletableDeferred<Unit>()
+        lateinit var c: AppController
+        val api = ScriptedApi(fake) { call ->
+            if (call == 1) kotlinx.coroutines.flow.flow {
+                emit(RelayEvent.Connected)
+                revoke.await()
+                fake.account = null
+                c.account.onAuthError(AUTH_UNAUTHORIZED)
+                throw RelayException(RelayErrorKind.UNAUTHORIZED, AUTH_UNAUTHORIZED)
+            } else fake.events
+        }
+        val saved = ""","session":{"mode":"ACCOUNTS","account":{"id":"acct-1","username":"sam","displayName":"Sam"}}"""
+        val (ctl, scope) = controller(api, config(token = "tok-1", extra = saved))
+        c = ctl
+        c.start(); runCurrent()
+        assertIs<AccountState.SignedIn>(c.account.state.value)
+        assertEquals(1, api.eventsCalls.get())
+
+        revoke.complete(Unit); runCurrent()
+        advanceTimeBy(5 * 60_000L); runCurrent()
+        assertIs<AccountState.SignedOut>(c.account.state.value, "Welcome")
+        assertNull(disk().token)
+        assertEquals("tok-1", disk().session.previousToken)
+        assertTrue(fake.registerCalls.isEmpty(), "an accounts relay never re-registers")
+        assertEquals(1, api.eventsCalls.get(), "no retry loop on a revoked token")
+
+        fake.sessionDeviceId = "old-id"; fake.sessionToken = "tok-2"
+        c.signIn("sam", "482913").join(); runCurrent()
+        assertEquals(listOf<String?>("tok-1"), fake.sessionBearers, "this device comes back as itself")
+        assertIs<AccountState.SignedIn>(c.account.state.value)
+        assertEquals("tok-2", disk().token)
+        assertNull(disk().session.previousToken)
+        assertEquals(2, api.eventsCalls.get(), "events() restarted after the sign-in")
         scope.cancel()
     }
 

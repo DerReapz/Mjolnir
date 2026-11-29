@@ -186,9 +186,15 @@ class AppController(
      */
     private val configLock = Any()
 
-    /** Changes the config on disk and adopts it, under [configLock]; the only way the config is written. */
-    private fun writeConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig =
-        synchronized(configLock) { adoptFromDisk(store.update(change)) }
+    /** Changes the config on disk and adopts it, under [configLock]; every config write goes through [configLock]. */
+    private fun writeConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig = synchronized(configLock) {
+        val disk = store.update(change)
+        afterStoreWrite?.invoke(disk)
+        adoptFromDisk(disk)
+    }
+
+    /** Test seam: runs between a write's disk update and its adopt (C16 regression test holds a write here). */
+    @Volatile internal var afterStoreWrite: ((DesktopConfig) -> Unit)? = null
 
     /** Re-reads the config from disk into memory (under [configLock], like every adopt). */
     internal fun reloadConfigFromDisk(): DesktopConfig = synchronized(configLock) { adoptFromDisk(store.read()) }
@@ -295,7 +301,8 @@ class AppController(
         voicePersist?.cancel()
         voicePersist = null
         val live = _config.value
-        if (store.read().voice != live.voice) store.update { it.copy(voice = live.voice) }
+        // Under the settings lock like every write (C16); no adopt: the voice settings in memory are the newest.
+        synchronized(configLock) { if (store.read().voice != live.voice) store.update { it.copy(voice = live.voice) } }
     }
 
     /**
@@ -741,7 +748,8 @@ class AppController(
      */
     private suspend fun reRegisterIfStill(rejectedToken: String?): Boolean = reRegistering.withLock {
         // Device mode only: on an accounts relay a revoked token means Welcome (AccountController), never a new device.
-        if (account.state.value != AccountState.DeviceMode) return@withLock true
+        // False, so a caller that still can run waits its usual delay rather than retrying hot.
+        if (account.state.value != AccountState.DeviceMode) return@withLock false
         val api = api() ?: return@withLock false
         if (store.read().token != rejectedToken) return@withLock true
         try {
