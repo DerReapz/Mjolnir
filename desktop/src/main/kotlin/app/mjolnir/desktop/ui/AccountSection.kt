@@ -31,15 +31,16 @@ import app.mjolnir.protocol.MyDevice
 
 /**
  * The Account card of Settings: the display name (editable, [onRename]) and the username (read-only), *Change PIN*
- * (current PIN, then the new one twice: [onChangePin] gets current and new), *My devices* with *Sign out* on each other
- * device, and *Sign out of this device*. [message] is the last action's outcome as a sentence.
+ * (current PIN, then the new one twice: [onChangePin] gets current and new, and calls its `onDone` with the relay's
+ * refusal as a sentence, or null once the PIN changed; the form stays open with what was typed until then), *My
+ * devices* with *Sign out* on each other device, and *Sign out of this device*. [message] is the last action's outcome.
  */
 @Composable
 fun AccountSection(
     account: Account,
     devices: List<MyDevice>,
     onRename: (String) -> Unit,
-    onChangePin: (String, String) -> Unit,
+    onChangePin: (current: String, new: String, onDone: (error: String?) -> Unit) -> Unit,
     onSignOutDevice: (MyDevice) -> Unit,
     onSignOut: () -> Unit,
     message: String? = null,
@@ -68,7 +69,7 @@ fun AccountSection(
             }
         }
         if (changing) {
-            ChangePinForm(onCancel = { changing = false }, onChangePin = { current, new -> onChangePin(current, new); changing = false })
+            ChangePinForm(onCancel = { changing = false }, onChangePin = { current, new, done -> onChangePin(current, new) { error -> done(error); if (error == null) changing = false } })
         } else {
             Row { ForgeSecondaryButton(Messages.CHANGE_PIN, onClick = { changing = true }, modifier = Modifier.testTag("change-pin-open")) }
         }
@@ -78,20 +79,34 @@ fun AccountSection(
     }
 }
 
-/** Change PIN: the current PIN, then the new one twice; the button waits until all three are good. */
+/**
+ * Change PIN: the current PIN, then the new one twice; the button waits until all three are good, and while the relay
+ * answers. A refusal is shown here and keeps the three PINs.
+ */
 @Composable
-private fun ChangePinForm(onCancel: () -> Unit, onChangePin: (String, String) -> Unit) {
+private fun ChangePinForm(onCancel: () -> Unit, onChangePin: (current: String, new: String, onDone: (String?) -> Unit) -> Unit) {
     var current by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
-    val ready = AccountRules.isValidPin(current) && newPinReady(pin, confirm)
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val ready = !busy && AccountRules.isValidPin(current) && newPinReady(pin, confirm)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        PinField(current, { current = it }, Messages.CURRENT_PIN)
-        PinField(pin, { pin = it }, Messages.NEW_PIN)
-        PinField(confirm, { confirm = it }, Messages.CONFIRM_PIN)
-        pinHint(pin, confirm)?.let { AccountHint(it, Forge.error) }
+        PinField(current, { current = it; error = null }, Messages.CURRENT_PIN)
+        PinField(pin, { pin = it; error = null }, Messages.NEW_PIN)
+        PinField(confirm, { confirm = it; error = null }, Messages.CONFIRM_PIN)
+        (error ?: pinHint(pin, confirm))?.let { AccountHint(it, Forge.error) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ForgePrimaryButton(Messages.CHANGE_PIN, onClick = { if (ready) onChangePin(current, pin) }, enabled = ready, modifier = Modifier.testTag("change-pin-submit"))
+            ForgePrimaryButton(
+                Messages.CHANGE_PIN,
+                onClick = {
+                    if (ready) {
+                        busy = true; error = null
+                        onChangePin(current, pin) { refusal -> busy = false; error = refusal }
+                    }
+                },
+                enabled = ready, modifier = Modifier.testTag("change-pin-submit"),
+            )
             ForgeSecondaryButton(Messages.CANCEL, onClick = onCancel)
         }
     }
