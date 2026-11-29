@@ -110,14 +110,25 @@ class UpdateFlow(
      * raises the usual banner through the updater's state.
      */
     fun checkNow(): Job = scope.launch {
-        if (_lastCheck.value == Messages.CHECKING_FOR_UPDATES) return@launch
-        _lastCheck.value = Messages.CHECKING_FOR_UPDATES
-        _lastCheck.value = when (val r = updater.checkNow()) {
-            is CheckResult.Available -> Messages.updateAvailable(r.version)
-            CheckResult.UpToDate -> Messages.upToDate(appVersion)
-            CheckResult.Failed -> Messages.CHECK_FAILED
+        // One check at a time, however close together the taps: the flag is taken atomically and always given back.
+        if (!checking.compareAndSet(false, true)) return@launch
+        val before = _lastCheck.value
+        try {
+            _lastCheck.value = Messages.CHECKING_FOR_UPDATES
+            _lastCheck.value = when (val r = updater.checkNow()) {
+                is CheckResult.Available -> Messages.updateAvailable(r.version)
+                CheckResult.UpToDate -> Messages.upToDate(appVersion)
+                CheckResult.Failed -> Messages.CHECK_FAILED
+            }
+        } finally {
+            // Cancelled midway: not left on Checking…, which would read as a check still running.
+            _lastCheck.compareAndSet(Messages.CHECKING_FOR_UPDATES, before)
+            checking.set(false)
         }
     }
+
+    /** True while a [checkNow] runs. */
+    private val checking = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
      * The user tapped Install. A second tap while this runs does nothing; with a session already handed over, it opens

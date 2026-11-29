@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -332,5 +333,61 @@ class UpdateFlowTest {
         await { flow.checkNow().join() }
         assertEquals("Couldn't check for updates", flow.lastCheck.value)
         assertNull(flow.banner.value)
+    }
+
+    // M3: taps while a check runs send no request of their own, however close together they come
+    @Test fun aSecondTapWhileCheckingSendsNoSecondRequest() {
+        val released = java.util.concurrent.CountDownLatch(1)
+        val latest = java.util.concurrent.atomic.AtomicInteger()
+        val client = HttpClient(MockEngine) {
+            installMjolnirDefaults()
+            engine {
+                addHandler { req ->
+                    if (req.url.encodedPath.endsWith("/releases/latest")) {
+                        latest.incrementAndGet()
+                        kotlinx.coroutines.withContext(Dispatchers.IO) { released.await() }
+                    }
+                    respondError(HttpStatusCode.InternalServerError)
+                }
+            }
+        }
+        val (_, flow) = idleFlow(client)
+        val start = java.util.concurrent.CountDownLatch(1)
+        val jobs = java.util.Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
+        val tappers = (1..32).map { Thread { start.await(); jobs += flow.checkNow() }.apply { start() } }
+        start.countDown()
+        tappers.forEach { it.join() }
+        await { while (latest.get() == 0) kotlinx.coroutines.delay(5) }
+        assertEquals(Messages.CHECKING_FOR_UPDATES, flow.lastCheck.value)
+        released.countDown()
+        await { jobs.forEach { it.join() } }
+        assertEquals(1, latest.get(), "one request for all the taps")
+        assertEquals(Messages.CHECK_FAILED, flow.lastCheck.value)
+        // Done: the next tap checks again.
+        await { flow.checkNow().join() }
+        assertEquals(2, latest.get())
+    }
+
+    // M3: a check that is cancelled midway doesn't leave "Checking…" behind, blocking every later tap
+    @Test fun aCancelledCheckDoesNotBlockTheNextTap() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val latest = java.util.concurrent.atomic.AtomicInteger()
+        val client = HttpClient(MockEngine) {
+            installMjolnirDefaults()
+            engine {
+                addHandler { req ->
+                    if (req.url.encodedPath.endsWith("/releases/latest") && latest.incrementAndGet() == 1) gate.await()
+                    respondError(HttpStatusCode.InternalServerError)
+                }
+            }
+        }
+        val (_, flow) = idleFlow(client)
+        val first = flow.checkNow()
+        await { while (latest.get() == 0) kotlinx.coroutines.delay(5) }
+        await { first.cancelAndJoin() }
+        assertTrue(flow.lastCheck.value != Messages.CHECKING_FOR_UPDATES, "not stuck on Checking…")
+        await { flow.checkNow().join() }
+        assertEquals(2, latest.get(), "the next tap checks")
+        assertEquals(Messages.CHECK_FAILED, flow.lastCheck.value)
     }
 }
