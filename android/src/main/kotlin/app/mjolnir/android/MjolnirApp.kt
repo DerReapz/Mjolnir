@@ -266,7 +266,7 @@ class AppContainer(context: Context) {
     val chatsVisible = MutableStateFlow(false)
 
     /** The update banner and its Install button; the install prompt opens only while the app is in the foreground. */
-    val updateFlow = UpdateFlow(updater, ApkInstaller.forApp(appContext), updateScope, appForeground)
+    val updateFlow = UpdateFlow(updater, ApkInstaller.forApp(appContext), updateScope, appForeground, BuildConfig.VERSION_NAME)
 
     /**
      * Live chat updates and presence while the app is in the foreground, on any tab: it is the phone's one event socket, so

@@ -148,6 +148,9 @@ fun SettingsScreen(
     vm: SettingsViewModel, voiceVm: VoiceSettingsViewModel, modifier: Modifier = Modifier, focusVoice: Boolean = false,
     /** The Account section (shown first while signed in to an accounts relay). */
     account: AccountViewModel? = null,
+    /** The *Check for updates* line (`Checking…`, `Up to date (…)`, …) and the tap that runs the check. */
+    updateCheck: String? = null,
+    onCheckUpdates: () -> Unit = {},
 ) {
     var licences by rememberSaveable { mutableStateOf(false) }
     if (licences) {
@@ -214,6 +217,9 @@ fun SettingsScreen(
         VoiceSettingsSection(voiceVm, Modifier.onGloballyPositioned { voiceTop = it.positionInParent().y.roundToInt() })
 
         SectionLabel("About")
+        val checking = updateCheck == Messages.CHECKING_FOR_UPDATES
+        OutlinedButton(onClick = onCheckUpdates, enabled = !checking, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CHECK_FOR_UPDATES) }
+        updateCheck?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         OutlinedButton(onClick = { licences = true }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(OPEN_SOURCE_LICENCES) }
     }
 }

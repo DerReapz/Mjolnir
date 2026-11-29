@@ -103,7 +103,7 @@ class UpdateFlowTest {
         val updater = Updater(releases.client(), Platform.ANDROID_APK, "1.0.5", File(temp.root, "updates"), scope)
         updater.start()
         await { updater.state.first { it is UpdateState.Available } }
-        return updater to UpdateFlow(updater, install.installer, scope, foreground)
+        return updater to UpdateFlow(updater, install.installer, scope, foreground, "1.0.5")
     }
 
     @Test fun bannerShowsAvailableAndProgress() {
@@ -291,5 +291,46 @@ class UpdateFlowTest {
         val passed = await { flowOf(RelayEvent.Connected, RelayEvent.UpdateAvailable("1.0.9")).forwardingUpdates(updater).toList() }
         assertEquals(2, passed.size) // the stream itself is unchanged
         assertEquals(UpdateState.Available("1.0.9"), await { updater.state.first { it is UpdateState.Available } })
+    }
+
+    private fun idleFlow(client: HttpClient): Pair<Updater, UpdateFlow> {
+        val updater = Updater(client, Platform.ANDROID_APK, "1.0.5", File(temp.root, "updates"), scope)
+        return updater to UpdateFlow(updater, FakeInstall().installer, scope, MutableStateFlow(true), "1.0.5")
+    }
+
+    @Test fun checkNowIgnoresStartGate() {
+        // The start check is spent for the next hour; the user's own check still goes to GitHub.
+        val gate = StartCheckGate(File(temp.root, "gate.txt"))
+        assertTrue(gate.checkNow())
+        val releases = FakeReleases()
+        val (_, flow) = idleFlow(releases.client())
+        assertNull(flow.lastCheck.value)
+        await { flow.checkNow().join() }
+        assertTrue(releases.requests.any { it.url.encodedPath.endsWith("/releases/latest") })
+        assertEquals(Messages.updateAvailable("1.0.9"), flow.lastCheck.value)
+    }
+
+    @Test fun upToDateLine() {
+        val releases = FakeReleases()
+        val updater = Updater(releases.client(), Platform.ANDROID_APK, "1.0.9", File(temp.root, "updates"), scope)
+        val flow = UpdateFlow(updater, FakeInstall().installer, scope, MutableStateFlow(true), "1.0.9")
+        await { flow.checkNow().join() }
+        assertEquals("Up to date (1.0.9)", flow.lastCheck.value)
+        assertNull(flow.banner.value)
+    }
+
+    @Test fun availableRaisesBanner() {
+        val (_, flow) = idleFlow(FakeReleases().client())
+        await { flow.checkNow().join() }
+        assertEquals("Update available: 1.0.9", flow.lastCheck.value)
+        assertEquals(UpdateBannerUi("Update available: 1.0.9", install = true), await { flow.banner.first { it != null } })
+    }
+
+    @Test fun failureLine() {
+        val client = HttpClient(MockEngine) { installMjolnirDefaults(); engine { addHandler { respondError(HttpStatusCode.InternalServerError) } } }
+        val (_, flow) = idleFlow(client)
+        await { flow.checkNow().join() }
+        assertEquals("Couldn't check for updates", flow.lastCheck.value)
+        assertNull(flow.banner.value)
     }
 }

@@ -216,6 +216,7 @@ class MainActivity : ComponentActivity() {
                     onDispose { container.chatsVisible.value = false }
                 }
                 val updateBanner by container.updateFlow.banner.collectAsState()
+                val updateCheck by container.updateFlow.lastCheck.collectAsState()
                 // On an accounts relay: Welcome, or Change PIN after a reset, instead of the app (device mode never gates).
                 val accountState by accountVm.state.collectAsState()
                 val gate = accountGate(accountState)
@@ -254,7 +255,7 @@ class MainActivity : ComponentActivity() {
                             Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings, onVoiceSettings = { focusVoiceSettings = true; screen = Screen.SETTINGS })
                             Screen.CAUGHT -> CaughtScreen(viewModel(factory = factory))
                             Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), account = accountVm)
-                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings, account = accountVm)
+                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings, account = accountVm, updateCheck = updateCheck, onCheckUpdates = { container.updateFlow.checkNow() })
                         }
                     }
                 }

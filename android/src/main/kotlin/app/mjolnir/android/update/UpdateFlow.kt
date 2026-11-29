@@ -2,6 +2,7 @@ package app.mjolnir.android.update
 
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import app.mjolnir.client.CheckResult
 import app.mjolnir.client.Messages
 import app.mjolnir.client.UpdateState
 import app.mjolnir.client.Updater
@@ -87,6 +88,7 @@ class UpdateFlow(
     private val installer: ApkInstaller,
     private val scope: CoroutineScope,
     private val foreground: StateFlow<Boolean>,
+    private val appVersion: String,
 ) {
     private val awaitingPermission = MutableStateFlow(false)
     private val handingOver = MutableStateFlow(false)
@@ -97,6 +99,25 @@ class UpdateFlow(
         combine(updater.state, updater.relayTooOld, awaitingPermission, handingOver, session) { state, tooOld, permission, busy, live ->
             updateBanner(state, tooOld, permission, tapToInstall = !busy && (live == null || live.confirm != null))
         }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    private val _lastCheck = MutableStateFlow<String?>(null)
+
+    /** What the last *Check for updates* found (or `Checking…` while it runs); null before the first check. */
+    val lastCheck: StateFlow<String?> = _lastCheck
+
+    /**
+     * The user asked to check now (Settings). Unlike the start check it ignores [StartCheckGate]; a found update also
+     * raises the usual banner through the updater's state.
+     */
+    fun checkNow(): Job = scope.launch {
+        if (_lastCheck.value == Messages.CHECKING_FOR_UPDATES) return@launch
+        _lastCheck.value = Messages.CHECKING_FOR_UPDATES
+        _lastCheck.value = when (val r = updater.checkNow()) {
+            is CheckResult.Available -> Messages.updateAvailable(r.version)
+            CheckResult.UpToDate -> Messages.upToDate(appVersion)
+            CheckResult.Failed -> Messages.CHECK_FAILED
+        }
+    }
 
     /**
      * The user tapped Install. A second tap while this runs does nothing; with a session already handed over, it opens
