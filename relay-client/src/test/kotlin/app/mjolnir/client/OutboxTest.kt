@@ -264,4 +264,44 @@ class OutboxTest {
         assertTrue(ob.pending().isEmpty())
         assertEquals(emptyList(), cleaned)
     }
+
+    // Ruling R-A1c: a revoked token (401) keeps the queued throw for after signing in, and says so to the caller.
+    @Test fun unauthorizedKeepsTheThrowForAfterSigningIn() = runTest {
+        api.onSend = { throw fail(RelayErrorKind.UNAUTHORIZED) }
+        val ob = outbox(); ob.enqueue(item(upload("a", 5)))
+        var told = 0
+        assertEquals(OutboxResult.Retry, ob.process("o1", onUnauthorized = { told++ }))
+        assertEquals(listOf("o1"), ob.pending().map { it.id })
+        assertEquals(1, told)
+        assertTrue(cleaned.isEmpty())
+    }
+
+    @Test fun clearDropsEveryThrowAndItsCopies() {
+        val ob = outbox(); ob.enqueue(item(upload("a", 5))); ob.enqueue(item(upload("b", 3), id = "o2"))
+        ob.clear()
+        assertTrue(ob.pending().isEmpty())
+        assertEquals(listOf("a", "b"), cleaned)
+    }
+
+    private fun chatOutbox() = ChatOutbox(File(dir, "chat-outbox"), chunkBytes = 4, open = { u, off -> data.getValue(u.path).inputStream().apply { skip(off) } })
+
+    private fun chatSend(): OutgoingMessage =
+        OutgoingMessage("m1", "c1", text = "hi", attachments = listOf(OutgoingAttachment(upload("a", 5), app.mjolnir.protocol.AttachmentKind.FILE)), createdAtEpochMs = 1)
+
+    @Test fun chatSendWaitsForSignInWhenTheRelayWantsAnAccount() = runTest {
+        api.failUploadsWith = RelayException(RelayErrorKind.NOT_PAIRED, AUTH_SIGN_IN_REQUIRED)
+        val ob = chatOutbox(); ob.enqueue(chatSend())
+        assertEquals(ChatOutboxResult.Retry, ob.process("m1", api))
+        assertEquals(null, ob.get("m1")?.failure)
+        assertEquals(listOf("m1"), ob.pending().map { it.id })
+    }
+
+    // Ruling R-A1c for chat sends: a 401 keeps the send queued, not failed.
+    @Test fun chatSendWaitsForSignInAfterARevokedToken() = runTest {
+        api.failUploadsWith = fail(RelayErrorKind.UNAUTHORIZED)
+        val ob = chatOutbox(); ob.enqueue(chatSend())
+        assertEquals(ChatOutboxResult.Retry, ob.process("m1", api))
+        assertEquals(null, ob.get("m1")?.failure)
+        assertEquals(listOf("m1"), ob.pending().map { it.id })
+    }
 }

@@ -2,7 +2,6 @@ package app.mjolnir.android.send
 
 import kotlinx.coroutines.CancellationException
 import app.mjolnir.android.session.resetQuietly
-import app.mjolnir.client.RelayErrorKind
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -143,8 +142,9 @@ class ThrowWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val files = item.files.map { it.relativePath to it.sizeBytes }
         var lastPct = -1
         var lastMs: Long? = null
+        var unauthorized = false
         val result = try {
-            container.outbox.process(item.id) { done, total ->
+            container.outbox.process(item.id, onUnauthorized = { unauthorized = true }) { done, total ->
                 val pct = progressPercent(done, total)
                 val now = SystemClock.elapsedRealtime()
                 if (shouldReportProgress(pct, lastPct, now, lastMs)) {
@@ -167,15 +167,11 @@ class ThrowWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 notifyResult(item.id, Messages.thrown(0, result.item.files.size, shownName(result.item), result.item.spaceName))
                 Result.success()
             }
-            OutboxResult.Retry -> Result.retry()
-            is OutboxResult.Failed -> {
-                try {
-                    container.tray.update { returnToTray(it, result.item) }
-                } catch (e: IOException) {
-                    // The outbox entry is gone already; the copies stay on disk but leave the tray.
-                }
-                if (result.kind == RelayErrorKind.UNAUTHORIZED && container.session.deviceMode) {
-                    // The relay forgot this phone: register again so the next throw can work after pairing.
+            OutboxResult.Retry -> {
+                // A revoked token keeps the throw (ruling R-A1c): on an accounts relay it goes once signed in again.
+                if (unauthorized && container.session.deviceMode) {
+                    // The relay forgot this phone: register again. The throw is tried again after; a device no longer
+                    // paired then gives its files back to the tray.
                     notifyResult(item.id, Messages.RESET)
                     resetQuietly(container.session)
                     try {
@@ -185,11 +181,18 @@ class ThrowWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     } catch (e: Exception) {
                         // The app syncs the token on its next start.
                     }
-                } else {
-                    // A specific reason such as "Couldn't read a.jpg" beats the generic one.
-                    val reason = result.message ?: Messages.failureReason(result.kind, shownName(result.item))
-                    notifyResult(item.id, Messages.filesBack(reason))
                 }
+                Result.retry()
+            }
+            is OutboxResult.Failed -> {
+                try {
+                    container.tray.update { returnToTray(it, result.item) }
+                } catch (e: IOException) {
+                    // The outbox entry is gone already; the copies stay on disk but leave the tray.
+                }
+                // A specific reason such as "Couldn't read a.jpg" beats the generic one.
+                val reason = result.message ?: Messages.failureReason(result.kind, shownName(result.item))
+                notifyResult(item.id, Messages.filesBack(reason))
                 Result.success()
             }
         }

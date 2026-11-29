@@ -34,7 +34,8 @@ data class OutgoingFiles(
 sealed interface OutboxResult {
     data class Done(val item: OutgoingFiles) : OutboxResult
     /**
-     * NETWORK, SERVER, RATE_LIMITED, APP_OUTDATED, or a relay that wants an account first ([needsSignIn]): state kept.
+     * NETWORK, SERVER, RATE_LIMITED, APP_OUTDATED, a revoked token (UNAUTHORIZED) or a relay that wants an account first
+     * ([needsSignIn]): state kept.
      * Also returned for an id that is no longer queued.
      */
     data object Retry : OutboxResult
@@ -68,8 +69,27 @@ class Outbox(
         store.update { list -> list.map { if (it.id == id) it.copy(allowMetered = true) else it } }
     }
 
-    suspend fun process(id: String, onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }): OutboxResult =
-        locks.computeIfAbsent(id) { Mutex() }.withLock { processLocked(id, onProgress) }
+    /**
+     * Sends [id]. A refusal for a revoked token (401) keeps the item ([OutboxResult.Retry]: it goes once this device is
+     * signed in again, ruling R-A1c) and calls [onUnauthorized], so a device-mode app can register again.
+     */
+    suspend fun process(id: String, onUnauthorized: () -> Unit = {}, onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }): OutboxResult =
+        locks.computeIfAbsent(id) { Mutex() }.withLock {
+            processLocked(id, onProgress).also { if (it == OutboxResult.Retry && lastUnauthorized.remove(id)) onUnauthorized() }
+        }
+
+    /** Ids whose last try was refused with UNAUTHORIZED; read once by [process]. */
+    private val lastUnauthorized: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Drops every queued send and its app copies ([cleanup]): *Sign out of this device*, or a different account signed in
+     * on this device. Forced sign-outs keep the queue.
+     */
+    fun clear() {
+        var dropped: List<OutgoingFiles> = emptyList()
+        store.update { list -> dropped = list; emptyList() }
+        for (f in dropped.flatMap { it.files }) runCatching { cleanup(f) }
+    }
 
     private suspend fun processLocked(id: String, onProgress: (Long, Long) -> Unit): OutboxResult {
         var item = get(id) ?: return OutboxResult.Retry
@@ -120,6 +140,8 @@ class Outbox(
     private fun failure(item: OutgoingFiles, e: RelayException): OutboxResult = when (e.kind) {
         // APP_OUTDATED: kept for after the app's update.
         RelayErrorKind.NETWORK, RelayErrorKind.SERVER, RelayErrorKind.RATE_LIMITED, RelayErrorKind.APP_OUTDATED -> OutboxResult.Retry
+        // A revoked token: kept for after signing in again (ruling R-A1c).
+        RelayErrorKind.UNAUTHORIZED -> { lastUnauthorized += item.id; OutboxResult.Retry }
         // The relay wants an account first: kept for after signing in.
         else -> if (e.needsSignIn) OutboxResult.Retry else {
             remove(item.id)
@@ -203,7 +225,7 @@ sealed interface ChatOutboxResult {
     /** Everything is posted. [unconfirmed]: a post's response was lost, so the chat needs a sync to show it. */
     data class Done(val unconfirmed: Boolean) : ChatOutboxResult
     /**
-     * NETWORK, APP_OUTDATED, a relay that wants an account first ([needsSignIn]), or SERVER fewer than
+     * NETWORK, APP_OUTDATED, a revoked token (UNAUTHORIZED), a relay that wants an account first ([needsSignIn]), or SERVER fewer than
      * [ChatOutbox.MAX_SERVER_ERRORS] times in a row: state kept for the next try.
      */
     data object Retry : ChatOutboxResult
@@ -388,7 +410,7 @@ class ChatOutbox(
         val current = get(item.id) ?: return ChatOutboxResult.Cancelled // e.g. its file was deleted with it mid-upload
         return when {
             e.kind == RelayErrorKind.NETWORK || e.kind == RelayErrorKind.APP_OUTDATED -> ChatOutboxResult.Retry // kept for after the update
-            e.needsSignIn -> ChatOutboxResult.Retry // kept for after signing in
+            e.needsSignIn || e.kind == RelayErrorKind.UNAUTHORIZED -> ChatOutboxResult.Retry // kept for after signing in (ruling R-A1c)
             e.kind == RelayErrorKind.RATE_LIMITED -> ChatOutboxResult.RateLimited
             e.kind == RelayErrorKind.SERVER && current.serverErrors + 1 < MAX_SERVER_ERRORS -> {
                 persist(item.id) { it.copy(serverErrors = it.serverErrors + 1) }

@@ -828,8 +828,9 @@ class AppController(
         val name = displayName(item.files)
         val to = nicknames.get(item.to) ?: item.toName // the outbox keeps the real name; a nickname may have changed since
         val toGuest = isGuest(item.to)
+        var unauthorized = false
         val result = try {
-            outbox.process(item.id) { done, total ->
+            outbox.process(item.id, onUnauthorized = { unauthorized = true }) { done, total ->
                 val pct = if (total <= 0) 100 else (done * 100 / total).toInt()
                 _tooltip.value = "Mjolnir: sending $name… $pct%"
                 if (toGuest) recordSentToGuest(item, progress = done to total)
@@ -842,11 +843,15 @@ class AppController(
                 if (toGuest) recordSentToGuest(result.item, progress = null)
                 notify(Messages.sent(0, item.files.size, to, item.spaceName))
             }
-            is OutboxResult.Retry -> scheduleRetry()
+            is OutboxResult.Retry -> {
+                // A revoked token keeps the send (ruling R-A1c). Device mode registers again, as it always has; on an
+                // accounts relay the refusal already showed Welcome, and the send goes once signed in.
+                if (unauthorized && account.state.value == AccountState.DeviceMode) recoverUnauthorized(token)
+                scheduleRetry()
+            }
             is OutboxResult.Failed -> {
                 if (toGuest) recordSentToGuest(result.item, progress = null, failed = true)
                 notify(Messages.notSent(result.message ?: Messages.failureReason(result.kind, to)))
-                if (result.kind == RelayErrorKind.UNAUTHORIZED) recoverUnauthorized(token)
             }
         }
     }
