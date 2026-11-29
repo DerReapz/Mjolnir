@@ -8,6 +8,7 @@ import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.LockedResponse
 import app.mjolnir.protocol.MyDevice
+import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.RenameAccountRequest
 import app.mjolnir.protocol.SessionResponse
 import app.mjolnir.protocol.SignInRequest
@@ -60,12 +61,23 @@ private fun ApplicationCall.legacyDevice(deps: RelayDeps): DeviceRow? {
 }
 
 /**
- * Moves a device from before accounts into [accountId]: the seam for signing in on a device that already has data. For
- * now it only attaches the device; the move-over task extends this to merge the device's spaces, chats and
- * deliveries into the person (and to leave the account's first device, whose id is the account id, alone).
+ * Moves a device from before accounts into [accountId] when it signs in: its spaces, chats, messages and the rest are
+ * merged into the person ([Store.mergeLegacyDevice], one transaction), then everyone affected hears of it. The
+ * account's first device (whose id is the account id) is left alone. A device without an account cannot hold an
+ * event or voice socket ([ProtocolGate]), so there is no live state under its id to move; any socket it still has is
+ * closed all the same, and it reconnects as the person.
  */
 internal fun adoptLegacyDevice(deps: RelayDeps, device: DeviceRow, accountId: String) {
-    deps.store.setDeviceAccount(device.id, accountId)
+    val store = deps.store
+    val merged = store.mergeLegacyDevice(device.id, accountId, deps.clock.nowMs())
+    if (deps.hub.isConnected(device.id)) deps.hub.disconnect(device.id, "moved")
+    merged.spaces.forEach { emitSpaceChanged(deps, it) }
+    merged.chats.forEach { chatId ->
+        val chat = store.chat(chatId) ?: return@forEach
+        val audience = store.chatMembers(chatId).map { it.id } + listOfNotNull(store.space(chat.spaceId)?.adminId)
+        deps.emitToPeople(audience, RelayEvent.ChatChanged(chatId, chat.rev))
+    }
+    if (merged.inviteParties.isNotEmpty()) deps.emitToPeople(merged.inviteParties, RelayEvent.ChatInvitesChanged)
 }
 
 /**
@@ -115,7 +127,7 @@ fun Route.accountRoutes(deps: RelayDeps) {
                 val account = store.createAccount(legacy?.id ?: newId(), username, displayName, hash, now)
                     ?: return@post call.error(HttpStatusCode.Conflict, "name_taken")
                 if (legacy != null) {
-                    store.setDeviceAccount(legacy.id, account.id)
+                    store.adoptLegacyDevice(legacy.id, account, now)
                     store.rename(legacy.id, name)
                     return@post call.respond(HttpStatusCode.Created, SessionResponse(legacy.id, null, store.toAccount(account)))
                 }

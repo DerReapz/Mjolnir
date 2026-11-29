@@ -184,6 +184,8 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 // An app older than this relay learns it once on connect; no header (the guest page) means nothing.
                 call.request.headers[APP_VERSION_HEADER]?.takeIf { Versions.isNewer(deps.version, it) }
                     ?.let { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.UpdateAvailable(deps.version)))) }
+                // Stored notices (a link that went when devices moved onto accounts) are delivered once, here.
+                store.takeNotices(me.deviceId).forEach { send(Frame.Text(it)) }
                 heartbeat = launch {
                     while (true) {
                         delay(deps.heartbeatMs)

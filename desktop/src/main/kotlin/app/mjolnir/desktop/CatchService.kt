@@ -47,6 +47,8 @@ class CatchService(
                 is RelayEvent.PairRequested -> onPairRequest(event)
                 is RelayEvent.Paired -> onPeersChanged()
                 is RelayEvent.Unpaired -> { onUnpaired(event.deviceId); onPeersChanged() }
+                // A link that went when devices moved onto accounts; the accounts apps plan shows the notice.
+                is RelayEvent.LinkRemoved -> onPeersChanged()
                 is RelayEvent.SpaceChanged -> { onSpaceChanged(event.spaceId); onChatEvent(event); onPeersChanged() }
                 is RelayEvent.SpaceDeleted -> { onSpaceDeleted(event); onChatEvent(event); onPeersChanged() }
                 // The guest joining or the room ending also changes the peer list (the guest peer comes and goes).

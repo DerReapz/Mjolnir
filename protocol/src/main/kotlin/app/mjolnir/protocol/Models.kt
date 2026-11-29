@@ -312,6 +312,13 @@ sealed interface RelayEvent {
      */
     @Serializable @SerialName("presence") data class PresenceChanged(val deviceId: String, val online: Boolean, val lastSeenMs: Long? = null, val voiceRoomId: String? = null) : RelayEvent
 
+    /**
+     * A link from before accounts went when its devices moved onto accounts (they belong to different people now); [name]
+     * is the other side's person display name, or its device name if that side has no account. Stored and delivered once,
+     * on the device's next event-socket connect.
+     */
+    @Serializable @SerialName("link_removed") data class LinkRemoved(val name: String) : RelayEvent
+
     /** Sent once on connect when the app's version is older than the relay's; [version] is the relay's. */
     @Serializable @SerialName("update_available") data class UpdateAvailable(val version: String) : RelayEvent
 

@@ -15,6 +15,7 @@ import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.MjolnirJson
 import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.Peer
+import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.Tab
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -176,6 +177,15 @@ private data class StoredChatBody(
     val attachments: List<Attachment> = emptyList(),
 )
 
+/** This event with person id [from] replaced by [to] wherever it names one. */
+private fun ChatEvent.replacingPerson(from: String, to: String): ChatEvent = when (this) {
+    is ChatEvent.MemberRemoved -> if (deviceId == from) copy(deviceId = to) else this
+    is ChatEvent.MemberLeft -> if (deviceId == from) copy(deviceId = to) else this
+    is ChatEvent.MemberJoined -> if (deviceId == from) copy(deviceId = to) else this
+    is ChatEvent.OwnerChanged -> if (deviceId == from) copy(deviceId = to) else this
+    is ChatEvent.Renamed -> this
+}
+
 /** Thrown inside [Store.postMessage]'s transaction (rolling it back) when the attachments are unusable. */
 class AttachmentsRejected(val tooLarge: Boolean) : RuntimeException(if (tooLarge) "too_large" else "invalid_files")
 
@@ -192,6 +202,14 @@ fun PersonRow.toPeer(): Peer = Peer(id, name, kind, username = username, account
 
 /** A device of someone sharing a space with the caller, reached through [space] (the first such space by name). */
 data class SharedDevice(val device: DeviceRow, val username: String?, val space: SpaceRow)
+
+/** What [Store.mergeLegacyDevice] touched, for the events after its commit. */
+data class MergeResult(
+    val spaces: Set<String> = emptySet(),
+    val chats: Set<String> = emptySet(),
+    /** The parties of the chat invites that were rewritten (to tell their invite lists changed). */
+    val inviteParties: Set<String> = emptySet(),
+)
 
 /** Unaccepted pairing and invite rows are kept this long past their expiry, then purged. */
 private const val STALE_PAIRING_MS = 86_400_000L
@@ -379,6 +397,11 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                     last_lock_at INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL)"""
             )
+        }
+        conn.createStatement().use {
+            // One-off events for a device, delivered on its next event-socket connect and then deleted.
+            it.executeUpdate("CREATE TABLE IF NOT EXISTS notices(device_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS notices_device ON notices(device_id)")
         }
         addColumnIfMissing("devices", "account_id", "TEXT NULL")
         conn.createStatement().use { it.executeUpdate("CREATE INDEX IF NOT EXISTS devices_account ON devices(account_id)") }
@@ -597,6 +620,195 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(1, accountId); it.setString(2, deviceId)
             it.executeUpdate()
         }
+    }
+
+    /**
+     * A device from before accounts became the first device of [account], whose id is the device's own: nothing is
+     * rewritten, its data is already the person's. The device joins the account and its links are cleaned up
+     * ([dropLinksOnMoveOver]); one transaction.
+     */
+    @Synchronized
+    fun adoptLegacyDevice(deviceId: String, account: AccountRow, nowMs: Long = System.currentTimeMillis()) = transaction {
+        require(deviceId == account.id) { "an adopted device lends the account its id" }
+        setDeviceAccount(deviceId, account.id)
+        dropLinksOnMoveOver(deviceId, account.id, nowMs)
+    }
+
+    /**
+     * A device from before accounts signed in to [accountId]: in one transaction every person id equal to [deviceId] is
+     * rewritten to [accountId], collapsing what the person then holds twice (see each step), the device joins the account
+     * and its links are cleaned up ([dropLinksOnMoveOver]). Rows are rewritten, never re-joined: no chat event is added
+     * and no limit is checked. Every touched chat's rev is bumped (each rewritten message moves to a new rev, as an
+     * edit does, so clients re-sync it). Guest rooms, links, deliveries, uploads and files stay per device.
+     * A no-op (beyond setting the account) when [deviceId] is [accountId]: the account's first device signing in again.
+     */
+    @Synchronized
+    fun mergeLegacyDevice(deviceId: String, accountId: String, nowMs: Long = System.currentTimeMillis()): MergeResult = transaction {
+        setDeviceAccount(deviceId, accountId)
+        if (deviceId == accountId) return@transaction MergeResult()
+        val d = deviceId
+        val a = accountId
+        fun ids(sql: String, vararg args: String): Set<String> = conn.prepareStatement(sql).use { st ->
+            args.forEachIndexed { i, v -> st.setString(i + 1, v) }
+            st.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } }
+        }
+        val spaces = LinkedHashSet<String>()
+        val chats = LinkedHashSet<String>()
+
+        // Spaces: one membership per (space, person), the earliest joined_at; the admin seat follows (admin beats member).
+        spaces += ids("SELECT space_id FROM space_members WHERE device_id=?", d)
+        spaces += ids("SELECT id FROM spaces WHERE admin_id=?", d)
+        update(
+            """UPDATE space_members SET joined_at=MIN(joined_at, (SELECT o.joined_at FROM space_members o WHERE o.space_id=space_members.space_id AND o.device_id=?))
+               WHERE device_id=? AND space_id IN (SELECT space_id FROM space_members WHERE device_id=?)""", d, a, d,
+        )
+        update("DELETE FROM space_members WHERE device_id=? AND space_id IN (SELECT space_id FROM space_members WHERE device_id=?)", d, a)
+        update("UPDATE space_members SET device_id=? WHERE device_id=?", a, d)
+        update("UPDATE spaces SET admin_id=? WHERE admin_id=?", a, d)
+        spaces += ids("SELECT space_id FROM voice_rooms WHERE creator_id=?", d)
+        update("UPDATE voice_rooms SET creator_id=? WHERE creator_id=?", a, d)
+
+        // Chat members: one row per (chat, person); earliest joined_at, the further read and seen markers, muted if either was.
+        class Member(val chatId: String, val joinedAt: Long, val readRev: Long, val readAt: Long?, val seenRev: Long, val seenAt: Long?, val muted: Boolean)
+        fun membersWhere(person: String): Map<String, Member> = conn.prepareStatement("SELECT * FROM chat_members WHERE device_id=?").use { st ->
+            st.setString(1, person)
+            st.executeQuery().use { rs ->
+                buildMap {
+                    while (rs.next()) {
+                        val readAt = rs.getLong("read_at").takeIf { !rs.wasNull() }
+                        val seenAt = rs.getLong("seen_at").takeIf { !rs.wasNull() }
+                        val m = Member(rs.getString("chat_id"), rs.getLong("joined_at"), rs.getLong("read_rev"), readAt, rs.getLong("seen_rev"), seenAt, rs.getInt("muted") != 0)
+                        put(m.chatId, m)
+                    }
+                }
+            }
+        }
+        val accountRows = membersWhere(a)
+        for (m in membersWhere(d).values) {
+            chats += m.chatId
+            val o = accountRows[m.chatId]
+            if (o == null) {
+                update("UPDATE chat_members SET device_id=? WHERE chat_id=? AND device_id=?", a, m.chatId, d)
+                continue
+            }
+            val read = if (m.readRev > o.readRev) m else o
+            val seen = if (m.seenRev > o.seenRev) m else o
+            update(
+                "UPDATE chat_members SET joined_at=?, read_rev=?, read_at=?, seen_rev=?, seen_at=?, muted=? WHERE chat_id=? AND device_id=?",
+                minOf(m.joinedAt, o.joinedAt), read.readRev, read.readAt, seen.seenRev, seen.seenAt, if (m.muted || o.muted) 1 else 0, m.chatId, a,
+            )
+            update("DELETE FROM chat_members WHERE chat_id=? AND device_id=?", m.chatId, d)
+        }
+        chats += ids("SELECT id FROM chats WHERE owner_id=?", d)
+        update("UPDATE chats SET owner_id=? WHERE owner_id=?", a, d)
+
+        // Invites: rewritten; an invite of the person by themself, or to a chat they are now in, goes; of several for one
+        // chat the most advanced state is kept (then the newest).
+        val inviteChats = ids("SELECT chat_id FROM chat_invites WHERE invitee_id=? OR inviter_id=?", d, d)
+        update("UPDATE chat_invites SET invitee_id=? WHERE invitee_id=?", a, d)
+        update("UPDATE chat_invites SET inviter_id=? WHERE inviter_id=?", a, d)
+        val parties = LinkedHashSet<String>()
+        for (chatId in inviteChats) {
+            parties += inviteParties(chatId)
+            chats += chatId
+            update(
+                """DELETE FROM chat_invites WHERE chat_id=? AND invitee_id=? AND
+                   (inviter_id=invitee_id OR EXISTS (SELECT 1 FROM chat_members m WHERE m.chat_id=chat_invites.chat_id AND m.device_id=chat_invites.invitee_id))""",
+                chatId, a,
+            )
+            val rows = conn.prepareStatement("SELECT * FROM chat_invites WHERE chat_id=? AND invitee_id=?").use { st ->
+                st.setString(1, chatId); st.setString(2, a)
+                st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toInvite()) } }
+            }
+            val keep = rows.maxWithOrNull(compareBy<ChatInviteRow>({ inviteRank(it.state) }, { it.createdAtMs }, { it.id }))
+            rows.filter { it != keep }.forEach { update("DELETE FROM chat_invites WHERE id=?", it.id) }
+        }
+        if (inviteChats.isNotEmpty()) parties += a
+
+        // Receipt marks: rewritten, one per (chat, person, kind, rev), the earliest.
+        val markChats = ids("SELECT DISTINCT chat_id FROM chat_receipt_marks WHERE device_id=?", d)
+        chats += markChats
+        update("UPDATE chat_receipt_marks SET device_id=? WHERE device_id=?", a, d)
+        if (markChats.isNotEmpty()) update(
+            """DELETE FROM chat_receipt_marks WHERE device_id=? AND EXISTS (SELECT 1 FROM chat_receipt_marks o
+               WHERE o.chat_id=chat_receipt_marks.chat_id AND o.device_id=chat_receipt_marks.device_id AND o.kind=chat_receipt_marks.kind
+               AND o.rev=chat_receipt_marks.rev AND (o.at<chat_receipt_marks.at OR (o.at=chat_receipt_marks.at AND o.rowid<chat_receipt_marks.rowid)))""",
+            a,
+        )
+
+        update("UPDATE pairings SET owner_id=? WHERE owner_id=?", a, d)
+        update("UPDATE pairings SET claimer_id=? WHERE claimer_id=?", a, d)
+
+        // Messages: the author, the person ids of system entries and the mentions; each rewritten one moves to a new rev.
+        class Msg(val id: String, val chatId: String, val authorId: String, val body: String, val event: String?)
+        val candidates = conn.prepareStatement(
+            "SELECT id, chat_id, author_id, body_json, event_json FROM chat_messages WHERE author_id=? OR instr(body_json, ?)>0 OR instr(event_json, ?)>0 ORDER BY chat_id, rev, id",
+        ).use { st ->
+            st.setString(1, d); st.setString(2, d); st.setString(3, d)
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(Msg(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5))) } }
+        }
+        val bumped = HashSet<String>()
+        for (m in candidates) {
+            val body = MjolnirJson.decodeFromString(StoredChatBody.serializer(), m.body)
+            val newBody = if (d in body.mentions) {
+                MjolnirJson.encodeToString(StoredChatBody.serializer(), body.copy(mentions = body.mentions.map { if (it == d) a else it }.distinct()))
+            } else m.body
+            val newEvent = m.event?.let { json ->
+                val event = MjolnirJson.decodeFromString(ChatEvent.serializer(), json)
+                val replaced = event.replacingPerson(d, a)
+                if (replaced == event) json else MjolnirJson.encodeToString(ChatEvent.serializer(), replaced)
+            }
+            val newAuthor = if (m.authorId == d) a else m.authorId
+            if (newAuthor == m.authorId && newBody == m.body && newEvent == m.event) continue
+            chats += m.chatId
+            bumped += m.chatId
+            update("UPDATE chat_messages SET author_id=?, body_json=?, event_json=?, rev=? WHERE id=?", newAuthor, newBody, newEvent, nextRev(m.chatId), m.id)
+        }
+        // Chats touched only through members, invites or marks get one bump, so receivers re-sync them.
+        chats.filter { it !in bumped }.forEach { if (chat(it) != null) nextRev(it) }
+
+        dropLinksOnMoveOver(d, a, nowMs)
+        MergeResult(spaces, chats.filterTo(LinkedHashSet()) { chat(it) != null }, parties)
+    }
+
+    /** Lifecycle order of an invite's state, for keeping the most advanced of duplicates. */
+    private fun inviteRank(state: InviteState): Int = when (state) {
+        InviteState.PENDING_APPROVAL -> 0
+        InviteState.APPROVED -> 1
+        InviteState.DENIED, InviteState.DECLINED -> 2
+    }
+
+    /**
+     * After [deviceId] joined [accountId]: its links whose other side already has an account go. A link within one
+     * account just goes; one between two people goes with a [RelayEvent.LinkRemoved] notice stored for each side. A link
+     * to a guest is kept, and one whose other side has no account yet waits until that side moves over.
+     */
+    private fun dropLinksOnMoveOver(deviceId: String, accountId: String, nowMs: Long) {
+        for (other in linkedDevices(deviceId)) {
+            if (other.kind == DeviceKind.GUEST) continue
+            val otherAccount = other.accountId ?: continue
+            unlink(deviceId, other.id)
+            if (otherAccount == accountId) continue
+            val mine = account(accountId)?.displayName ?: device(deviceId)?.name.orEmpty()
+            val theirs = account(otherAccount)?.displayName ?: other.name
+            addNotice(deviceId, RelayEvent.LinkRemoved(theirs), nowMs)
+            addNotice(other.id, RelayEvent.LinkRemoved(mine), nowMs)
+        }
+    }
+
+    private fun addNotice(deviceId: String, event: RelayEvent, nowMs: Long) {
+        update("INSERT INTO notices(device_id,json,created_at) VALUES(?,?,?)", deviceId, MjolnirJson.encodeToString(RelayEvent.serializer(), event), nowMs)
+    }
+
+    /** The stored notices of [deviceId] (encoded [RelayEvent]s, oldest first), removed as they are taken: each is delivered once. */
+    @Synchronized
+    fun takeNotices(deviceId: String): List<String> = transaction {
+        val rows = conn.prepareStatement("SELECT json FROM notices WHERE device_id=? ORDER BY created_at, rowid").use { st ->
+            st.setString(1, deviceId)
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
+        if (rows.isNotEmpty()) update("DELETE FROM notices WHERE device_id=?", deviceId)
+        rows
     }
 
     @Synchronized
@@ -1488,6 +1700,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         update("DELETE FROM uploads WHERE owner_id=?", id)
         update("DELETE FROM files WHERE sent_to=?", id)
         update("DELETE FROM deliveries WHERE to_id=?", id)
+        update("DELETE FROM notices WHERE device_id=?", id)
         update("DELETE FROM devices WHERE id=?", id)
         blobs
     }
@@ -1963,7 +2176,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     /** Row count of one of the relay's tables; for tests and diagnostics. */
     @Synchronized
     fun rowCount(table: String): Int {
-        require(table in setOf("devices", "pairings", "links", "deliveries", "uploads", "files", "spaces", "space_members", "rooms", "chats", "chat_members", "chat_invites", "chat_messages", "chat_receipt_marks")) { "unknown table" }
+        require(table in setOf("devices", "pairings", "links", "deliveries", "uploads", "files", "spaces", "space_members", "rooms", "chats", "chat_members", "chat_invites", "chat_messages", "chat_receipt_marks", "notices")) { "unknown table" }
         return conn.createStatement().use { st -> st.executeQuery("SELECT COUNT(*) FROM $table").use { rs -> rs.next(); rs.getInt(1) } }
     }
 
