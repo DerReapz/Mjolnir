@@ -15,10 +15,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -69,11 +73,28 @@ class VoiceViewModelTest {
         val started = java.util.Collections.synchronizedList(mutableListOf<VoiceRoom>())
         val selfReads = java.util.concurrent.atomic.AtomicInteger()
         val serviceNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
-        val vm = VoiceViewModel(
-            controller, selfId = { selfReads.incrementAndGet(); fake.me.deviceId }, hasMicPermission = mic,
-            startService = { started += it; serviceStarts }, serviceNotices = serviceNotices,
-        )
-        try { withTimeout(20_000) { Env(fake, controller, vm, started, selfReads, serviceNotices).block() } } finally { controller.leave(); scope.cancel() }
+        // The view model reads its own id on this thread (its io), asynchronously as in the app, and the test waits for
+        // it with eventually. A read left running after the test would post to Dispatchers.Main once the rule has reset
+        // it: an uncaught exception that kotlinx-coroutines-test reports in whichever runTest comes next (this is what
+        // failed VoiceSettingsStoreTest.aChangeBeforeTheFileIsReadSurvivesTheLateLoad now and then). So the view model
+        // is cleared (as the activity does) and the thread drained before the test ends.
+        val ioThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val store = ViewModelStore()
+        val vm = ViewModelProvider(store, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = VoiceViewModel(
+                controller, selfId = { selfReads.incrementAndGet(); fake.me.deviceId }, hasMicPermission = mic,
+                startService = { started += it; serviceStarts }, serviceNotices = serviceNotices, io = ioThread.asCoroutineDispatcher(),
+            ) as T
+        })[VoiceViewModel::class.java]
+        try {
+            withTimeout(20_000) { Env(fake, controller, vm, started, selfReads, serviceNotices).block() }
+        } finally {
+            store.clear()
+            ioThread.shutdown()
+            assertTrue(ioThread.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS), "the own-id reads finished")
+            controller.leave(); scope.cancel()
+        }
     }
 
     private suspend fun eventually(what: String, cond: () -> Boolean) {
@@ -114,6 +135,8 @@ class VoiceViewModelTest {
         val other = fake.addVoiceRoom(space.id, "Lounge", creator = admin)
         vm.spacesLoaded(fake.spaces())
         eventually("loaded") { vm.ui.value.spaces.size == 2 }
+        // The own id is read on io, separately from the spaces: wait for it too, then check the admin's rights.
+        eventually("own id read") { vm.ui.value.selfId == fake.me.deviceId }
         assertTrue(vm.ui.value.canManage(other))
     }
 
@@ -126,6 +149,8 @@ class VoiceViewModelTest {
         assertNull(controller.active.value)
 
         vm.onMicPermission(granted = false)
+        // The panel's state is combined from several flows, one fed from io: wait for the prompt to reach it.
+        eventually("prompt shown") { vm.ui.value.micPrompt != null }
         val prompt = vm.ui.value.micPrompt!!
         assertEquals(Messages.MIC_PERMISSION, prompt.text)
         assertEquals("Mjolnir needs the microphone for voice rooms.", prompt.text)
@@ -133,7 +158,7 @@ class VoiceViewModelTest {
         assertTrue(started.isEmpty())
         assertNull(controller.active.value)
         vm.dismissMicPrompt()
-        assertNull(vm.ui.value.micPrompt)
+        eventually("prompt gone") { vm.ui.value.micPrompt == null }
     }
 
     @Test fun aGrantedPermissionStartsTheServiceThenJoins() = test(mic = { false }) {
@@ -161,7 +186,7 @@ class VoiceViewModelTest {
         vm.deleteRoom(theirs) // only the creator or the admin may
         eventually("refused") { vm.ui.value.notice != null }
         vm.dismissNotice()
-        assertNull(vm.ui.value.notice)
+        eventually("notice gone") { vm.ui.value.notice == null }
     }
 
     @Test fun anOldRelayHidesVoice() = test {
