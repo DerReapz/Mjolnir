@@ -162,8 +162,8 @@ fun WelcomeScreen(vm: AccountViewModel) {
             enabled = ready, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text(if (creating) Messages.CREATE_ACCOUNT else Messages.SIGN_IN) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Relay: ${relayUrl.ifBlank { "not set" }}", Modifier.weight(1f), color = Forge.Muted, fontSize = 12.sp, maxLines = 1)
-            TextButton(onClick = { changingRelay = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Change…") }
+            Text(Messages.relayLine(relayUrl), Modifier.weight(1f), color = Forge.Muted, fontSize = 12.sp, maxLines = 1)
+            TextButton(onClick = { changingRelay = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CHANGE_RELAY) }
         }
     }
     if (changingRelay) RelayAddressDialog(relayUrl, onSave = { vm.changeRelay(it); changingRelay = false }, onCancel = { changingRelay = false })
@@ -204,7 +204,7 @@ private fun RelayAddressDialog(current: String, onSave: (String) -> Unit, onCanc
     val normalized = RelayUrls.normalize(text)
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Relay address") },
+        title = { Text(Messages.RELAY_ADDRESS) },
         text = {
             OutlinedTextField(
                 shape = FieldShape, colors = forgeFieldColors(), value = text, onValueChange = { text = it },
@@ -212,8 +212,8 @@ private fun RelayAddressDialog(current: String, onSave: (String) -> Unit, onCanc
                 supportingText = if (normalized == null && text.isNotBlank()) ({ Text("Use an https:// address") }) else null,
             )
         },
-        confirmButton = { TextButton(onClick = { normalized?.let(onSave) }, enabled = normalized != null) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { normalized?.let(onSave) }, enabled = normalized != null) { Text(Messages.SAVE) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(Messages.CANCEL) } },
     )
 }
 

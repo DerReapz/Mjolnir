@@ -170,8 +170,8 @@ private fun ResetPinDialog(ask: ResetPinAsk, onReset: (String) -> Unit, onCancel
                 pinHint(pin, null)?.let { AccountHint(it) }
             }
         },
-        confirmButton = { TextButton(onClick = { onReset(pin) }, enabled = ready) { Text(Messages.RESET_PIN.removeSuffix("…")) } },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onReset(pin) }, enabled = ready) { Text(Messages.RESET_PIN_CONFIRM) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(Messages.CANCEL) } },
     )
 }
 

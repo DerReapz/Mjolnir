@@ -51,15 +51,15 @@ fun AccountSection(
         modifier.fillMaxWidth().background(Forge.surface, Forge.cardShape).border(1.dp, Forge.border, Forge.cardShape).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("ACCOUNT", style = TextStyle(fontFamily = ForgeFonts.inter600, fontSize = 12.sp, letterSpacing = 1.sp, color = Forge.muted))
+        ForgeSectionLabel(Messages.ACCOUNT)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FieldText("Display name")
+                FieldText(Messages.DISPLAY_NAME)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val trimmed = name.trim()
                     val canSave = trimmed.isNotEmpty() && trimmed != account.displayName && AccountRules.isValidDisplayName(trimmed)
                     ForgeInput(name, { name = it.take(Limits.MAX_DISPLAY_NAME_LENGTH) }, Modifier.weight(1f).testTag("display-name"), onEnter = { if (canSave) onRename(trimmed) })
-                    ForgeSecondaryButton("Save", onClick = { onRename(trimmed) }, enabled = canSave, modifier = Modifier.testTag("display-name-save"))
+                    ForgeSecondaryButton(Messages.SAVE_NAME, onClick = { onRename(trimmed) }, enabled = canSave, modifier = Modifier.testTag("display-name-save"))
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -92,7 +92,7 @@ private fun ChangePinForm(onCancel: () -> Unit, onChangePin: (String, String) ->
         pinHint(pin, confirm)?.let { AccountHint(it, Forge.error) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ForgePrimaryButton(Messages.CHANGE_PIN, onClick = { if (ready) onChangePin(current, pin) }, enabled = ready, modifier = Modifier.testTag("change-pin-submit"))
-            ForgeSecondaryButton("Cancel", onClick = onCancel)
+            ForgeSecondaryButton(Messages.CANCEL, onClick = onCancel)
         }
     }
 }

@@ -176,7 +176,7 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
                 {
                     AccountSection(
                         s.account, myDevices,
-                        onRename = { name -> c.renameAccount(name) { accountMessage = it ?: "Saved" } },
+                        onRename = { name -> c.renameAccount(name) { accountMessage = it ?: Messages.SAVED } },
                         onChangePin = { current, new -> c.changePin(current, new) { accountMessage = it ?: "PIN changed" } },
                         onSignOutDevice = { d -> c.signOutDevice(d) { accountMessage = it } },
                         onSignOut = { c.signOut() },

@@ -50,15 +50,15 @@ fun AccountSection(vm: AccountViewModel, modifier: Modifier = Modifier) {
     LaunchedEffect(ui.message) { if (ui.message == PIN_CHANGED) { changingPin = false; current = ""; pin = ""; confirm = "" } }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionLabel("Account")
+        SectionLabel(Messages.ACCOUNT)
         OutlinedTextField(
             shape = FieldShape, colors = forgeFieldColors(), value = name,
             onValueChange = { name = it.take(Limits.MAX_DISPLAY_NAME_LENGTH) },
-            label = { Text("Display name") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text(Messages.DISPLAY_NAME) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         )
         val trimmed = name.trim()
         if (trimmed.isNotEmpty() && trimmed != account.displayName && AccountRules.isValidDisplayName(trimmed)) {
-            Button(onClick = { vm.rename(trimmed) }, enabled = !ui.busy, shape = ButtonShape) { Text("Save name") }
+            Button(onClick = { vm.rename(trimmed) }, enabled = !ui.busy, shape = ButtonShape) { Text(Messages.SAVE_NAME) }
         }
         Column {
             Text(Messages.USERNAME, style = MaterialTheme.typography.bodySmall, color = Forge.Muted)
@@ -76,7 +76,7 @@ fun AccountSection(vm: AccountViewModel, modifier: Modifier = Modifier) {
                     onClick = { vm.changePin(current, pin, confirm) },
                     enabled = !ui.busy && AccountRules.isValidPin(current) && newPinReady(pin, confirm), shape = ButtonShape,
                 ) { Text(Messages.CHANGE_PIN) }
-                TextButton(onClick = { changingPin = false; current = ""; pin = ""; confirm = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+                TextButton(onClick = { changingPin = false; current = ""; pin = ""; confirm = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CANCEL) }
             }
         }
         ui.error?.let { AccountHint(it) }

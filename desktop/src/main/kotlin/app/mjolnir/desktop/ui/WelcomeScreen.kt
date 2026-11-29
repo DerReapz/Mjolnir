@@ -107,8 +107,8 @@ fun WelcomeScreen(
         error?.let { AccountHint(it, Forge.error) }
         ForgePrimaryButton(if (creating) Messages.CREATE_ACCOUNT else Messages.SIGN_IN, onClick = ::submit, enabled = ready, big = true, modifier = Modifier.fillMaxWidth().testTag("welcome-submit"))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Relay: ${relayUrl.ifBlank { "not set" }}", Modifier.weight(1f), style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted), maxLines = 1)
-            ForgeTextButton("Change…", onClick = onChangeRelay, modifier = Modifier.testTag("change-relay"))
+            Text(Messages.relayLine(relayUrl), Modifier.weight(1f), style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted), maxLines = 1)
+            ForgeTextButton(Messages.CHANGE_RELAY, onClick = onChangeRelay, modifier = Modifier.testTag("change-relay"))
         }
     }
 }
@@ -140,12 +140,12 @@ fun RelayAddressDialog(current: String, onSave: (String) -> Unit, onCancel: () -
     var text by remember { mutableStateOf(current) }
     val normalized = RelayUrls.normalize(text)
     ForgeModal(onDismiss = onCancel) {
-        Text("Relay address", style = MaterialTheme.typography.titleMedium)
+        Text(Messages.RELAY_ADDRESS, style = MaterialTheme.typography.titleMedium)
         ForgeInput(text, { text = it }, Modifier.fillMaxWidth(), placeholder = "https://", isError = normalized == null && text.isNotBlank(), onEnter = { normalized?.let(onSave) })
         if (normalized == null && text.isNotBlank()) AccountHint(USE_HTTPS, Forge.error)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-            ForgeSecondaryButton("Cancel", onClick = onCancel)
-            ForgePrimaryButton("Save", enabled = normalized != null, onClick = { normalized?.let(onSave) })
+            ForgeSecondaryButton(Messages.CANCEL, onClick = onCancel)
+            ForgePrimaryButton(Messages.SAVE, enabled = normalized != null, onClick = { normalized?.let(onSave) })
         }
     }
 }

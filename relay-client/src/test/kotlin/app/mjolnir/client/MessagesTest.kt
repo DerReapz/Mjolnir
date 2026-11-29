@@ -167,4 +167,20 @@ class MessagesTest {
         assertEquals("Auto · 12 dB", Messages.autoDb(12))
         assertEquals("Headset (USB) isn't available — using the Windows default.", Messages.deviceUnavailable("Headset (USB)"))
     }
+
+    // M7: the account screens of both apps read these
+    @Test fun accountScreenCopy() {
+        assertEquals("Account", Messages.ACCOUNT)
+        assertEquals("Display name", Messages.DISPLAY_NAME)
+        assertEquals("Save name", Messages.SAVE_NAME)
+        assertEquals("Saved", Messages.SAVED)
+        assertEquals("PIN changed", Messages.PIN_CHANGED)
+        assertEquals("Cancel", Messages.CANCEL)
+        assertEquals("Save", Messages.SAVE)
+        assertEquals("Change…", Messages.CHANGE_RELAY)
+        assertEquals("Relay address", Messages.RELAY_ADDRESS)
+        assertEquals("Relay: https://relay.example", Messages.relayLine("https://relay.example"))
+        assertEquals("Relay: not set", Messages.relayLine(""))
+        assertEquals("Reset PIN", Messages.RESET_PIN_CONFIRM)
+    }
 }

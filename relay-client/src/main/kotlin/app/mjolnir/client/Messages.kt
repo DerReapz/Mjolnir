@@ -88,6 +88,22 @@ object Messages {
     const val SIGN_OUT_OF_THIS_DEVICE = "Sign out of this device"
     const val THIS_DEVICE = "This device"
     const val RESET_PIN = "Reset PIN…"
+    /** The confirm button of the Reset PIN… dialog. */
+    const val RESET_PIN_CONFIRM = "Reset PIN"
+    /** The Settings section of the signed-in account (the PC shows section labels in capitals). */
+    const val ACCOUNT = "Account"
+    const val DISPLAY_NAME = "Display name"
+    const val SAVE_NAME = "Save name"
+    /** The display name was saved. */
+    const val SAVED = "Saved"
+    /** Change PIN worked. */
+    const val PIN_CHANGED = "PIN changed"
+    const val SAVE = "Save"
+    /** Welcome's link to the relay address dialog, and that dialog's title. */
+    const val CHANGE_RELAY = "Change…"
+    const val RELAY_ADDRESS = "Relay address"
+    /** Welcome's relay line. */
+    fun relayLine(url: String) = "Relay: ${url.ifBlank { "not set" }}"
     /** The two PINs typed at Create account or Change PIN differ. */
     const val PIN_MISMATCH = "The PINs don't match"
     /** Under the My devices list. */
@@ -140,7 +156,7 @@ object Messages {
     const val NOBODY_YET = "Nobody yet"
     const val DOWNLOAD = "Download"
     const val DISMISS = "Dismiss"
-    /** On a send still uploading: stops it and drops what it had not posted. */
+    /** On a send still uploading (stops it and drops what it had not posted), and on dialogs and forms. */
     const val CANCEL = "Cancel"
     /** The PC's video bubble when JavaFX can't decode the video (HEVC, WebM…), with [OPEN_IN_PLAYER]. */
     const val CANT_PLAY_VIDEO = "Can't play this video here"

@@ -45,8 +45,8 @@ fun accountGate(state: AccountState): AccountGate? = when (state) {
     AccountState.DeviceMode, is AccountState.SignedIn -> null
 }
 
-internal const val SAVED = "Saved"
-internal const val PIN_CHANGED = "PIN changed"
+internal const val SAVED = Messages.SAVED
+internal const val PIN_CHANGED = Messages.PIN_CHANGED
 
 /**
  * The phone's account screens: Welcome (*Create account*, *Sign in*), Change PIN after a reset, and the Settings

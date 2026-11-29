@@ -70,4 +70,15 @@ class AccountSectionTest {
         onNodeWithTag("change-pin-submit").assertIsEnabled().performClick()
         assertEquals(listOf("135790" to "482913"), changes)
     }
+
+    // M7: the account screen reads the shared copy, the same words as the phone's
+    @Test fun usesTheSharedCopy() = runComposeUiTest {
+        setContent { MjolnirTheme { AccountSection(account, listOf(thisPc), onRename = {}, onChangePin = { _, _ -> }, onSignOutDevice = {}, onSignOut = {}) } }
+        onNodeWithText(Messages.ACCOUNT, ignoreCase = true).assertExists()
+        onNodeWithText(Messages.DISPLAY_NAME).assertExists()
+        onNodeWithTag("display-name").performTextInput("!")
+        onNodeWithText(Messages.SAVE_NAME).assertExists()
+        onNodeWithTag("change-pin-open").performClick()
+        onNodeWithText(Messages.CANCEL).assertExists()
+    }
 }

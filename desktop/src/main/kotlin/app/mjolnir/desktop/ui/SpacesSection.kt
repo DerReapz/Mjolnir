@@ -223,8 +223,8 @@ private fun ResetPinDialog(dialog: SpaceDialog.ResetPin, actions: SpacesActions,
         PinField(pin, { pin = it }, Messages.NEW_PIN)
         pinHint(pin, null)?.let { AccountHint(it, Forge.error) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-            ForgeSecondaryButton("Cancel", onClick = onClose)
-            ForgePrimaryButton(Messages.RESET_PIN.removeSuffix("…"), enabled = ready, onClick = { actions.onResetPin(dialog.space, dialog.member, pin); onClose() })
+            ForgeSecondaryButton(Messages.CANCEL, onClick = onClose)
+            ForgePrimaryButton(Messages.RESET_PIN_CONFIRM, enabled = ready, onClick = { actions.onResetPin(dialog.space, dialog.member, pin); onClose() })
         }
     }
 }
