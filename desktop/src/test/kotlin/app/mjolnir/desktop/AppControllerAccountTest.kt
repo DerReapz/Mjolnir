@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -281,6 +282,171 @@ class AppControllerAccountTest {
         assertNull(disk().session.previousToken)
         assertEquals(2, api.eventsCalls.get(), "events() restarted after the sign-in")
         scope.cancel()
+    }
+
+    /** Audio devices that do nothing: enough for a voice room to open and close. */
+    private class SilentAudio(settings: () -> VoiceClaritySettings, onFallback: (String) -> Unit) : app.mjolnir.client.voice.VoiceAudioFactory {
+        override fun input(): app.mjolnir.client.voice.AudioInput = object : app.mjolnir.client.voice.AudioInput {
+            @Volatile var stopped = false
+            override fun start() {}
+            override fun read(into: ShortArray): Int { if (stopped) return -1; Thread.sleep(20); into.fill(0); return into.size }
+            override fun stop() { stopped = true }
+        }
+        override fun output(): app.mjolnir.client.voice.AudioOutput = object : app.mjolnir.client.voice.AudioOutput {
+            override fun start() {}
+            override fun write(pcm: ShortArray) {}
+            override fun stop() {}
+        }
+    }
+
+    private val admin = Peer("admin", "Admin", DeviceKind.PC)
+    private val sam = Account("acct-1", "sam", "Sam")
+    private val signedIn = ""","session":{"mode":"ACCOUNTS","account":{"id":"acct-1","username":"sam","displayName":"Sam"},"lastAccountId":"acct-1"}"""
+
+    /** An accounts relay where Sam (signed in on this PC) is in the space "Friends" with a chat, a voice room and a peer. */
+    private fun accountsRelay() = FakeRelayApi().apply {
+        relayMode = RelayMode.ACCOUNTS; account = sam; me = Peer("acct-1", "Sam", DeviceKind.PC)
+        asMemberOf("s1", admin, name = "Friends")
+        peers += Peer("ph", "Pixel 8", DeviceKind.PHONE)
+        myDevicesList += MyDevice("dev-9", "PC", DeviceKind.PC, 0, current = true)
+    }
+
+    private fun TestScope.accountController(api: RelayApi, config: String): Pair<AppController, CoroutineScope> {
+        File(dir, "config.json").writeText(config)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        return AppController(dir, scope, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = ::SilentAudio) { _, _ -> api } to scope
+    }
+
+    /** Lists the spaces, chats, peers and devices, joins the voice room and queues a chat send whose upload fails (offline). */
+    private fun TestScope.inVoiceWithAQueuedSend(c: AppController, fake: FakeRelayApi, chat: String) {
+        c.spaces.refresh(); runBlocking { c.chats.refresh(); c.refreshPeers() }; c.loadMyDevices(); runCurrent()
+        waitFor("listed") { c.spaces.spaces.value.isNotEmpty() && c.chats.chats.value.isNotEmpty() && c.peers.value.isNotEmpty() }
+        fake.failUploadsWith = RelayException(RelayErrorKind.NETWORK, "down")
+        val file = File(dir, "a.txt").apply { writeText("hello") }
+        val sending = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { c.chats.send(chat, "hi", listOf(file), ImageIoThumbnailer) }
+        waitFor("queued") { sending.isCompleted && c.chats.pendingSends.value.size == 1 }
+        c.joinVoice(fake.addVoiceRoom("s1", "Lounge")); runCurrent()
+        waitFor("in voice") { c.voice.active.value != null && fake.voiceLinks.isNotEmpty() }
+    }
+
+    // I1 / M5 / ruling R-F-A1: a 401 while in voice (an admin's reset) leaves voice without "You were removed", clears what
+    // Sam had here, keeps the queued send, and sends it once Sam is back.
+    @Test fun aRevokedTokenInVoiceCleansUpAndKeepsTheQueue() = runTest {
+        val fake = accountsRelay()
+        val chat = fake.addChat("s1", "General", owner = fake.me, members = listOf(fake.me))
+        val (c, scope) = accountController(fake, config(token = "tok-1", extra = signedIn))
+        try {
+            inVoiceWithAQueuedSend(c, fake, chat)
+            waitFor("my devices") { c.myDevices.value.isNotEmpty() }
+            fake.voiceLinks.last().drop("removed") // the relay frees the seat as it revokes the token
+            c.account.onAuthError(AUTH_UNAUTHORIZED) // and the next call is refused
+            waitFor("voice left") { c.voice.active.value == null }
+            waitFor("cleared") { c.spaces.spaces.value.isEmpty() && c.chats.chats.value.isEmpty() && c.peers.value.isEmpty() && c.myDevices.value.isEmpty() }
+            assertNull(c.voiceNotice.value, "no 'You were removed from Lounge' for a reset")
+            assertEquals(1, c.chats.pendingSends.value.size, "the queued send stays")
+            assertEquals(1, ChatOutbox(File(dir, "chat-outbox")).pending().size)
+
+            fake.failUploadsWith = null
+            c.signIn("sam", "482913").join(); runCurrent()
+            c.chats.resumeSends(); runCurrent()
+            waitFor("sent") { fake.postCalls == 1 && c.chats.pendingSends.value.isEmpty() }
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    // I1: the relay updates under a device-mode PC in voice: voice ends, the chats stay (they move to the account).
+    @Test fun signInRequiredInVoiceLeavesVoiceAndKeepsChats() = runTest {
+        val fake = FakeRelayApi().apply { asMemberOf("s1", admin, name = "Friends") }
+        val chat = fake.addChat("s1", "General", owner = fake.me, members = listOf(fake.me))
+        fake.peers += Peer("ph", "Pixel 8", DeviceKind.PHONE)
+        fake.myDevicesList += MyDevice("dev-9", "PC", DeviceKind.PC, 0, current = true)
+        val (c, scope) = accountController(fake, config(token = "old-token"))
+        try {
+            runBlocking { c.account.refresh() }
+            assertEquals(AccountState.DeviceMode, c.account.state.value)
+            inVoiceWithAQueuedSend(c, fake, chat)
+            fake.voiceLinks.last().drop("removed")
+            fake.relayMode = RelayMode.ACCOUNTS
+            c.account.onAuthError(AUTH_SIGN_IN_REQUIRED)
+            waitFor("voice left") { c.voice.active.value == null }
+            waitFor("notice gone") { c.voiceNotice.value == null }
+            assertEquals(listOf("General"), c.chats.chats.value.map { it.name }, "the chats move to the account")
+            assertEquals(1, c.chats.pendingSends.value.size)
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    // Ruling R-F-A1: a different account signing in on this PC drops the queued chat send and throw.
+    @Test fun aDifferentAccountSigningInDropsTheQueues() = runTest {
+        val fake = accountsRelay()
+        val chat = fake.addChat("s1", "General", owner = fake.me, members = listOf(fake.me))
+        val (c, scope) = accountController(fake, config(token = "tok-1", extra = signedIn))
+        try {
+            inVoiceWithAQueuedSend(c, fake, chat)
+            c.send(Peer("ph", "Pixel 8", DeviceKind.PHONE), emptyList(), listOf(LocalUpload(File(dir, "a.txt").absolutePath, "a.txt", "text/plain", 5)))
+            waitFor("throw queued") { File(dir, "outbox.json").let { it.exists() && it.readText().contains("a.txt") } }
+            c.account.onAuthError(AUTH_UNAUTHORIZED)
+            waitFor("cleared") { c.chats.chats.value.isEmpty() }
+            assertEquals(1, c.chats.pendingSends.value.size)
+            fake.accountOnSignIn = Account("acct-2", "ann", "Ann")
+            c.signIn("ann", "482913").join(); runCurrent()
+            assertIs<AccountState.SignedIn>(c.account.state.value)
+            assertTrue(c.chats.pendingSends.value.isEmpty(), "Sam's send never goes out as Ann")
+            assertTrue(ChatOutbox(File(dir, "chat-outbox")).pending().isEmpty())
+            assertFalse(File(dir, "outbox.json").readText().contains("a.txt"), "nor Sam's throw")
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    // M5 / ruling R-F-A1: Sign out of this device leaves voice before the relay hears of it, then drops the queue.
+    @Test fun signOutLeavesVoiceFirstAndDropsTheQueue() = runTest {
+        val fake = accountsRelay()
+        val chat = fake.addChat("s1", "General", owner = fake.me, members = listOf(fake.me))
+        var inVoiceAtSignOut: Boolean? = null
+        lateinit var c: AppController
+        val api = object : RelayApi by fake {
+            override suspend fun signOutDevice(deviceId: String) { inVoiceAtSignOut = c.voice.active.value != null; fake.signOutDevice(deviceId) }
+        }
+        val (ctl, scope) = accountController(api, config(token = "tok-1", extra = signedIn))
+        c = ctl
+        try {
+            inVoiceWithAQueuedSend(c, fake, chat)
+            c.signOut().join(); runCurrent()
+            assertEquals(false, inVoiceAtSignOut, "voice was left before the relay was told")
+            assertNull(c.voiceNotice.value)
+            assertIs<AccountState.SignedOut>(c.account.state.value)
+            assertTrue(c.chats.pendingSends.value.isEmpty())
+            assertTrue(ChatOutbox(File(dir, "chat-outbox")).pending().isEmpty())
+            waitFor("cleared") { c.spaces.spaces.value.isEmpty() && c.chats.chats.value.isEmpty() && c.peers.value.isEmpty() }
+        } finally { c.voice.leave(); scope.cancel() }
+    }
+
+    // M1: after a relay change, an auth refusal from the old relay's client is ignored, and a late refresh can't bring
+    // the old account back.
+    @Test fun theOldRelayCannotTouchTheSessionAfterARelayChange() = runTest {
+        val fake = accountsRelay()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : RelayApi by fake {
+            override suspend fun account(): Account { asked.complete(Unit); gate.await(); return fake.account() }
+        }
+        val (c, scope) = accountController(slow, config(token = "tok-1", extra = signedIn))
+        try {
+            val late = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { c.account.refresh() }
+            runBlocking { asked.await() }
+            c.changeRelay("https://b.example"); runCurrent()
+            waitFor("moved") { c.config.value.relayUrl == "https://b.example" }
+            assertFalse(c.account.state.value is AccountState.SignedIn)
+            gate.complete(Unit); runBlocking { late.join() }
+            assertFalse(c.account.state.value is AccountState.SignedIn, "the old account is not shown again")
+            assertNull(disk().session.account)
+
+            // A 401 from a client built for the old address doesn't revoke anything on the new relay.
+            fake.sessionToken = "tok-b"
+            c.signIn("sam", "482913").join(); runCurrent()
+            assertIs<AccountState.SignedIn>(c.account.state.value)
+            c.authErrorFrom("https://a.example", AUTH_UNAUTHORIZED)
+            assertIs<AccountState.SignedIn>(c.account.state.value, "ignored: not the current relay")
+            c.authErrorFrom("https://b.example", AUTH_UNAUTHORIZED)
+            assertIs<AccountState.SignedOut>(c.account.state.value)
+        } finally { scope.cancel() }
     }
 
     // Reset PIN… is on the other members' cards, for the space's admin only, and only on an accounts relay

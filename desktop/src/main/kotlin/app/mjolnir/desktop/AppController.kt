@@ -95,6 +95,7 @@ import app.mjolnir.client.ClaimOutcome
 import app.mjolnir.client.AccountController
 import app.mjolnir.client.AccountState
 import app.mjolnir.client.SavedSession
+import app.mjolnir.client.SignOutTransition
 import app.mjolnir.client.TokenStore
 import app.mjolnir.client.accountError
 import app.mjolnir.protocol.MyDevice
@@ -213,7 +214,7 @@ class AppController(
      * Accounts: the relay's mode (device mode against a relay from before accounts: the app works as it always has),
      * whether this PC is signed in, and who "me" is. The relay client reports its auth refusals here.
      */
-    val account = AccountController(::api, tokenStore, scope, nicknames)
+    val account = AccountController(::api, tokenStore, scope, nicknames, onOtherAccount = { dropQueues() })
 
     /** Who "me" is in chats, voice, spaces and presence: the person when signed in, this PC in device mode, null signed out. */
     fun currentSelfId(): String? =
@@ -334,7 +335,8 @@ class AppController(
     fun dismissVoiceNotice() { _voiceNotice.value = null }
 
     init {
-        scope.launch { voice.notices.collect { _voiceNotice.value = it } }
+        // Signed out (a reset, Sign out): the call ended with the relay's "removed"; Welcome shows, not that notice.
+        scope.launch { voice.notices.collect { if (account.state.value !is AccountState.SignedOut) _voiceNotice.value = it } }
     }
 
     private fun refreshVoiceRooms(spaces: List<Space>) {
@@ -464,8 +466,9 @@ class AppController(
     }
 
     /** Drops every chat, its cache and the screen state: after a re-registration or relay switch none of it is this device's any more. */
-    private fun clearChats() {
-        chats.clear()
+    /** Forgets the chats here; [keepQueue] keeps the queued sends (a forced sign-out, ruling R-F-A1). */
+    private fun clearChats(keepQueue: Boolean = false) {
+        chats.clear(keepQueue)
         deletePlayerCopies(playerCopies)
         _selectedChat.value = null
         _chatNotice.value = null
@@ -581,7 +584,7 @@ class AppController(
         if (client == null || clientUrl != url) {
             (client as? AutoCloseable)?.close()
             val token = { store.read().token }
-            client = apiFactory?.invoke(url, token) ?: RelayClient.create(url, appVersion(), onAuthError = account::onAuthError, token = token)
+            client = apiFactory?.invoke(url, token) ?: RelayClient.create(url, appVersion(), onAuthError = { authErrorFrom(url, it) }, token = token)
             clientUrl = url
             // The relay's version header (any response) tells the updater whether this relay is older than the app.
             relayVersionJob?.cancel()
@@ -590,6 +593,14 @@ class AppController(
             }
         }
         client
+    }
+
+    /**
+     * An auth refusal from the relay client built for [url]: ignored once the relay address changed, so a late refusal
+     * from the old relay can't revoke a session made on the new one.
+     */
+    internal fun authErrorFrom(url: String, code: String) {
+        if (RelayUrls.normalize(_config.value.relayUrl) == url) account.onAuthError(code)
     }
 
     private fun updateConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig =
@@ -1159,6 +1170,7 @@ class AppController(
         connected.value = false
         // Ruling R-A1d: the session (mode, account, the revoked token kept for a sign-in) belongs to the old relay too.
         updateConfig { it.copy(relayUrl = url, deviceId = null, token = null, session = SavedSession(), lastPhoneId = null, lastSpaceId = null) }
+        account.forget() // a refresh still running against the old relay can't bring its account back
         _myDevices.value = emptyList()
         nicknames.clear() // every pairing is gone
         spaces.clear()
@@ -1210,13 +1222,52 @@ class AppController(
         }
     }
 
-    /** *Sign out of this device*: Welcome; this account's spaces and chats leave this PC (queued sends stay). */
+    /**
+     * *Sign out of this device*: leaves voice first (so the relay's seat removal isn't shown as "You were removed"),
+     * drops the queued sends (ruling R-F-A1: someone else may sign in next), signs out and shows Welcome; this account's
+     * spaces and chats leave this PC ([signedOutCleanup]).
+     */
     fun signOut(): Job = scope.launch {
+        voice.leave()
+        dropQueues()
         account.signOut()
-        spaces.clear()
-        clearChats()
-        setPeers(emptyList())
+        cleanUpOnce(account.signOuts.value) // at once, rather than when the collector gets to it
+    }
+
+    /** Drops the queued chat sends and throws: *Sign out of this device*, or a different account signed in here. */
+    private fun dropQueues() {
+        chats.dropQueuedSends()
+        outbox.clear()
+    }
+
+    private val cleanupLock = Any()
+    /** The [AccountController.signOuts] count [signedOutCleanup] last ran for. */
+    private var cleanedUp = account.signOuts.value.count
+
+    /** [signedOutCleanup], once per move into SignedOut (the button and the state change both ask for it). */
+    private fun cleanUpOnce(t: SignOutTransition) {
+        val run = synchronized(cleanupLock) { if (t.count <= cleanedUp) false else { cleanedUp = t.count; true } }
+        if (run) signedOutCleanup(t.fromDeviceMode)
+    }
+
+    /**
+     * Every move into SignedOut (Sign out here, a token the relay revoked, a relay that now wants accounts): leaves voice
+     * (with no "You were removed" notice), and forgets the previous account's spaces, peers, chats and devices. Queued
+     * sends stay (ruling R-F-A1): they go once the same account signs in again. From device mode ([fromDeviceMode]) the
+     * spaces, peers and chats stay too: they move to the account this PC signs in to.
+     */
+    private fun signedOutCleanup(fromDeviceMode: Boolean) {
+        voice.leave()
+        _voiceNotice.value = null
         _myDevices.value = emptyList()
+        if (fromDeviceMode) return
+        spaces.clear()
+        clearChats(keepQueue = true)
+        setPeers(emptyList())
+    }
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { account.signOuts.collect(::cleanUpOnce) }
     }
 
     /** A space admin's *Reset PIN…* for member [personId], with the temporary PIN [pin]. */
