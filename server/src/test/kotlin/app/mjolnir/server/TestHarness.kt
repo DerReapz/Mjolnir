@@ -136,14 +136,16 @@ class RelayTestScope(
     /** The account id of [device]. */
     fun accountOf(device: RegisterResponse): String = store.device(device.deviceId)!!.accountId!!
 
-    suspend fun createCode(owner: RegisterResponse): String =
-        client.post("/v1/pairings") { bearerAuth(owner.token) }.body<PairingCodeResponse>().code
+    /** The username of [device]'s account. */
+    fun usernameOf(device: RegisterResponse): String = store.account(accountOf(device))!!.username
 
-    suspend fun claimStatus(device: RegisterResponse, code: String): HttpStatusCode =
-        client.post("/v1/pairings/claim") { bearerAuth(device.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code)) }.status
-
-    suspend fun claim(device: RegisterResponse, code: String): ClaimResponse =
-        client.post("/v1/pairings/claim") { bearerAuth(device.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(code)) }.body()
+    /** A new device signed in to [of]'s account: a second device of the same person. */
+    suspend fun secondDevice(of: RegisterResponse, name: String = "PC", kind: DeviceKind = DeviceKind.PC): RegisterResponse {
+        val r = signInResponse(usernameOf(of), deviceName = name, kind = kind)
+        check(r.status == HttpStatusCode.OK) { "sign-in failed: ${r.status} ${r.bodyAsText()}" }
+        val s = r.body<SessionResponse>()
+        return RegisterResponse(s.deviceId, s.token!!)
+    }
 
     suspend fun status(device: RegisterResponse, pairingId: String): PairingStatus =
         client.get("/v1/pairings/$pairingId") { bearerAuth(device.token) }.body()
@@ -151,16 +153,10 @@ class RelayTestScope(
     suspend fun peers(device: RegisterResponse): List<Peer> =
         client.get("/v1/peers") { bearerAuth(device.token) }.body()
 
-    suspend fun pair(owner: RegisterResponse, claimer: RegisterResponse) {
-        val code = createCode(owner)
-        val c = claim(claimer, code)
-        check(client.post("/v1/pairings/${c.pairingId}/accept") { bearerAuth(owner.token) }.status == HttpStatusCode.NoContent)
-    }
-
+    /** A PC and a phone of one person (since pairing went, the way two devices may send to each other). */
     suspend fun pairedPcAndPhone(): Pair<RegisterResponse, RegisterResponse> {
         val pc = register("PC", DeviceKind.PC)
-        val phone = register("Pixel 8")
-        pair(pc, phone)
+        val phone = secondDevice(pc, "Pixel 8", DeviceKind.PHONE)
         return pc to phone
     }
 

@@ -2,6 +2,7 @@ package app.mjolnir.server
 
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.ErrorResponse
+import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.MjolnirJson
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -63,7 +64,9 @@ data class RelayLimits(
     val signInsPer15MinPerIp: Int = 30,
     val claimsPerMinute: Int = 10,
     val sendsPerMinute: Int = 60,
-    val maxSpacesPerDevice: Int = 50,
+    /** Spaces one account may be in (`MJOLNIR_MAX_SPACES`). */
+    val maxSpacesPerAccount: Int = 50,
+    /** People per space (`MJOLNIR_MAX_MEMBERS`); a person's devices count once. */
     val maxMembersPerSpace: Int = 50,
     /** Per-room storage cap from `MJOLNIR_GUEST_MAX_MB`; null: the global cap (it can only lower that). */
     val guestMaxBytes: Long? = null,
@@ -126,6 +129,22 @@ internal fun isSocketUpgrade(method: HttpMethod, path: String, upgrade: String?)
 data class DevicePrincipal(val deviceId: String, val name: String, val kind: DeviceKind, val accountId: String?, val guest: Boolean)
 
 fun DeviceRow.toPrincipal(): DevicePrincipal = DevicePrincipal(id, name, kind, accountId, kind == DeviceKind.GUEST)
+
+/**
+ * Who the device acts as in spaces and chats: its account. Every non-guest request past [ProtocolGate] has one; a guest
+ * (which reaches no space or chat route) stands for itself.
+ */
+val DevicePrincipal.personId: String get() = accountId ?: deviceId
+
+/** Queues [event] for every device of each of [personIds] (a guest device id passes through as itself), each device once, but [except]. */
+fun RelayDeps.emitToPeople(personIds: Collection<String>, event: RelayEvent, except: String? = null) {
+    personIds.toSet().flatMapTo(LinkedHashSet()) { store.deviceIdsOf(it) }.forEach { if (it != except) hub.emit(it, event) }
+}
+
+/** Rings the doorbell of every device of each of [personIds] (a guest device id passes through as itself). */
+fun RelayDeps.pingPeople(personIds: Collection<String>) {
+    personIds.toSet().forEach { pingAccount(it) }
+}
 
 val RegisterLimit = RateLimitName("register")
 val SignInLimit = RateLimitName("sign-in")

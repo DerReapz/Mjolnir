@@ -1,5 +1,6 @@
 package app.mjolnir.client
 
+import app.mjolnir.protocol.CodeKind
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.server.RelayDeps
 import app.mjolnir.server.Store
@@ -25,13 +26,15 @@ class RelayEventsTest {
 
     @Test fun emitsConnectedThenPairRequestedThenDelivery() = clientTest {
         val pc = newDevice("PC", DeviceKind.PC); val phone = newDevice("Pixel 8", DeviceKind.PHONE)
+        val space = pc.api.createSpace("Friends")
         val events = Channel<RelayEvent>(Channel.UNLIMITED)
         val job = launch { pc.api.events().collect { events.send(it) } }
         assertEquals(RelayEvent.Connected, withTimeout(5_000) { events.receive() }); awaitHubConnected(pc.id)
-        val claim = phone.api.claimPairingCode(pc.api.createPairingCode().code)
+        val claim = phone.api.claimPairingCode(pc.api.createInvite(space.id).code, CodeKind.SPACE_INVITE)
         assertEquals("Pixel 8", (withTimeout(5_000) { events.receive() } as RelayEvent.PairRequested).from.name)
-        pc.api.acceptPairing(claim.pairingId); assertIs<RelayEvent.Paired>(withTimeout(5_000) { events.receive() })
-        phone.api.send(pc.id, listOf(Tab("https://a.com")))
+        pc.api.acceptPairing(claim.pairingId); assertIs<RelayEvent.SpaceChanged>(withTimeout(5_000) { events.receive() })
+        assertIs<RelayEvent.ChatChanged>(withTimeout(5_000) { events.receive() }) // the joiner's entry in #general
+        phone.api.send(pc.id, listOf(Tab("https://a.com")), spaceId = space.id)
         assertEquals("https://a.com", (withTimeout(5_000) { events.receive() } as RelayEvent.DeliveryArrived).delivery.tabs.single().url)
         job.cancel()
     }

@@ -61,7 +61,7 @@ fun main(args: Array<String>) {
     }
     val defaults = RelayLimits()
     val limits = defaults.copy(
-        maxSpacesPerDevice = System.getenv("MJOLNIR_MAX_SPACES")?.toIntOrNull()?.coerceAtLeast(1) ?: defaults.maxSpacesPerDevice,
+        maxSpacesPerAccount = System.getenv("MJOLNIR_MAX_SPACES")?.toIntOrNull()?.coerceAtLeast(1) ?: defaults.maxSpacesPerAccount,
         maxMembersPerSpace = System.getenv("MJOLNIR_MAX_MEMBERS")?.toIntOrNull()?.coerceAtLeast(2) ?: defaults.maxMembersPerSpace,
         maxChatFileBytes = maxChatFileBytes,
         maxVoicePerRoom = System.getenv("MJOLNIR_MAX_VOICE")?.toIntOrNull()?.coerceIn(1, 16) ?: defaults.maxVoicePerRoom,

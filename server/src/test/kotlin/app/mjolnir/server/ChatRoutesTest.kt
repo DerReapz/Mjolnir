@@ -59,7 +59,7 @@ class ChatRoutesTest {
 
     /** Owner [owner] invites [who] (already approved when the owner invites) and [who] joins. */
     private suspend fun RelayTestScope.addMember(owner: RegisterResponse, chatId: String, who: RegisterResponse) {
-        val inv = invite(owner, chatId, who.deviceId).body<ChatInvite>()
+        val inv = invite(owner, chatId, accountOf(who)).body<ChatInvite>()
         check(act(who, "/v1/chat-invites/${inv.id}/join") == HttpStatusCode.OK)
     }
 
@@ -80,7 +80,7 @@ class ChatRoutesTest {
     private suspend fun RelayTestScope.chats(d: RegisterResponse, spaceId: String): List<ChatSummary> =
         client.get("/v1/spaces/$spaceId/chats") { bearerAuth(d.token) }.body()
 
-    private suspend fun RelayTestScope.leaveChat(d: RegisterResponse, chatId: String, target: String = d.deviceId): HttpResponse =
+    private suspend fun RelayTestScope.leaveChat(d: RegisterResponse, chatId: String, target: String = accountOf(d)): HttpResponse =
         client.delete("/v1/chats/$chatId/members/$target") { bearerAuth(d.token) }
 
     private suspend fun RelayTestScope.delMessage(d: RegisterResponse, chatId: String, id: String) =
@@ -94,9 +94,9 @@ class ChatRoutesTest {
         val answers = listOf(
             client.patch("/v1/chats/$chatId") { bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(RenameChatRequest("X")) },
             client.delete("/v1/chats/$chatId") { bearerAuth(d.token) },
-            invite(d, chatId, d.deviceId),
-            client.post("/v1/chats/$chatId/owner") { bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(d.deviceId)) },
-            client.delete("/v1/chats/$chatId/members/${d.deviceId}") { bearerAuth(d.token) },
+            invite(d, chatId, accountOf(d)),
+            client.post("/v1/chats/$chatId/owner") { bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(accountOf(d))) },
+            client.delete("/v1/chats/$chatId/members/${accountOf(d)}") { bearerAuth(d.token) },
             client.post("/v1/chats/$chatId/join") { bearerAuth(d.token) },
             syncResponse(d, chatId),
             post(d, chatId, "hi"),
@@ -151,7 +151,7 @@ class ChatRoutesTest {
 
     @Test fun ownerInviteSkipsApproval() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id)
-        val inv = invite(k.owner, chat.id, k.member.deviceId)
+        val inv = invite(k.owner, chat.id, accountOf(k.member))
         assertEquals(HttpStatusCode.Created, inv.status)
         assertEquals(InviteState.APPROVED, inv.body<ChatInvite>().state)
         assertEquals(1, invites(k.member).size)
@@ -165,7 +165,7 @@ class ChatRoutesTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
         k.owner.let { owner ->
             withEvents(owner) {
-                val inv = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>()
+                val inv = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>()
                 assertEquals(InviteState.PENDING_APPROVAL, inv.state)
                 assertEquals(RelayEvent.ChatInvitesChanged, next())
                 // The owner owes an approval; the invitee sees nothing yet and cannot join.
@@ -190,7 +190,7 @@ class ChatRoutesTest {
     @Test fun pendingInviteIsNotAnnouncedToTheInvitee() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
         withEvents(k.outsider) {
-            val inv = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>() // pending approval
+            val inv = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>() // pending approval
             assertEquals(HttpStatusCode.NoContent, act(k.owner, "/v1/chat-invites/${inv.id}/deny"))
             // A space-wide event afterwards proves no invite event was queued ahead of it for the invitee.
             client.patch("/v1/spaces/${k.space.id}") {
@@ -199,7 +199,7 @@ class ChatRoutesTest {
             assertEquals(RelayEvent.SpaceChanged(k.space.id), next())
         }
         // Once approved, the invitee is told.
-        val again = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val again = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         withEvents(k.outsider) {
             assertEquals(HttpStatusCode.NoContent, act(k.owner, "/v1/chat-invites/${again.id}/approve"))
             assertEquals(RelayEvent.ChatInvitesChanged, next())
@@ -209,20 +209,20 @@ class ChatRoutesTest {
     @Test fun denyDeclineExpiryGiveNoAccess() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
         // Denied.
-        val denied = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val denied = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         assertEquals(HttpStatusCode.Forbidden, act(k.member, "/v1/chat-invites/${denied.id}/deny"))
         assertEquals(HttpStatusCode.NoContent, act(k.owner, "/v1/chat-invites/${denied.id}/deny"))
         assertEquals(HttpStatusCode.Conflict, act(k.outsider, "/v1/chat-invites/${denied.id}/join"))
         assertEquals(HttpStatusCode.NotFound, syncResponse(k.outsider, chat.id).status)
         assertEquals(emptyList(), invites(k.owner)); assertEquals(emptyList(), invites(k.outsider))
         // Declined (after the owner's own invite).
-        val declined = invite(k.owner, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val declined = invite(k.owner, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         assertEquals(HttpStatusCode.Forbidden, act(k.owner, "/v1/chat-invites/${declined.id}/decline"))
         assertEquals(HttpStatusCode.NoContent, act(k.outsider, "/v1/chat-invites/${declined.id}/decline"))
         assertEquals(HttpStatusCode.Conflict, act(k.outsider, "/v1/chat-invites/${declined.id}/join"))
         assertEquals(HttpStatusCode.NotFound, syncResponse(k.outsider, chat.id).status)
         // Expired: approved, then 7 days pass.
-        val old = invite(k.owner, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val old = invite(k.owner, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         clock.now += 7 * DAY + 1
         assertEquals(emptyList(), invites(k.outsider))
         assertEquals(HttpStatusCode.Conflict, act(k.outsider, "/v1/chat-invites/${old.id}/join"))
@@ -232,32 +232,32 @@ class ChatRoutesTest {
     @Test fun inviteeMustBeSpaceMember() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id)
         val stranger = register("Stranger")
-        val r = invite(k.owner, chat.id, stranger.deviceId)
+        val r = invite(k.owner, chat.id, accountOf(stranger))
         assertEquals(HttpStatusCode.BadRequest, r.status); assertEquals("not_in_space", r.body<ErrorResponse>().error)
         assertEquals(HttpStatusCode.BadRequest, invite(k.owner, chat.id, "nobody").status)
         // A guest is never in a space, so never invitable.
         val (_, guest) = guestOf(k.owner)
         assertEquals(HttpStatusCode.BadRequest, invite(k.owner, chat.id, guest.deviceId).status)
         // Already a member / already invited.
-        assertEquals("already_member", invite(k.owner, chat.id, k.owner.deviceId).body<ErrorResponse>().error)
-        assertEquals(HttpStatusCode.Created, invite(k.owner, chat.id, k.member.deviceId).status)
-        val dup = invite(k.owner, chat.id, k.member.deviceId)
+        assertEquals("already_member", invite(k.owner, chat.id, accountOf(k.owner)).body<ErrorResponse>().error)
+        assertEquals(HttpStatusCode.Created, invite(k.owner, chat.id, accountOf(k.member)).status)
+        val dup = invite(k.owner, chat.id, accountOf(k.member))
         assertEquals(HttpStatusCode.Conflict, dup.status); assertEquals("already_invited", dup.body<ErrorResponse>().error)
         // Only chat members invite (the admin must join first).
-        assertEquals(HttpStatusCode.Forbidden, invite(k.admin, chat.id, k.outsider.deviceId).status)
+        assertEquals(HttpStatusCode.Forbidden, invite(k.admin, chat.id, accountOf(k.outsider)).status)
     }
 
     @Test fun inviteDiesWhenInviterLeavesSpace() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        val inv = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val inv = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         assertEquals(1, invites(k.owner).size)
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${k.member.deviceId}") { bearerAuth(k.member.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.member)}") { bearerAuth(k.member.token) }.status)
         assertEquals(emptyList(), invites(k.owner))
         assertEquals(HttpStatusCode.NotFound, act(k.owner, "/v1/chat-invites/${inv.id}/approve")) // gone
         assertEquals(HttpStatusCode.NotFound, act(k.outsider, "/v1/chat-invites/${inv.id}/join"))
         assertEquals(HttpStatusCode.NotFound, syncResponse(k.outsider, chat.id).status)
         // The leaver lost the chat too.
-        assertEquals(listOf(k.owner.deviceId), sync(k.owner, chat.id).members.map { it.deviceId })
+        assertEquals(listOf(accountOf(k.owner)), sync(k.owner, chat.id).members.map { it.deviceId })
     }
 
     @Test fun ownerCannotLeaveWithoutTransfer() = relayTest {
@@ -267,10 +267,10 @@ class ChatRoutesTest {
         // Transfer: only the owner, only to a member.
         suspend fun transfer(d: RegisterResponse, to: String) =
             client.post("/v1/chats/${chat.id}/owner") { bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(to)) }.status
-        assertEquals(HttpStatusCode.Forbidden, transfer(k.member, k.member.deviceId))
-        assertEquals(HttpStatusCode.BadRequest, transfer(k.owner, k.outsider.deviceId))
-        assertEquals(HttpStatusCode.OK, transfer(k.owner, k.member.deviceId))
-        assertEquals(k.member.deviceId, sync(k.member, chat.id).ownerId)
+        assertEquals(HttpStatusCode.Forbidden, transfer(k.member, accountOf(k.member)))
+        assertEquals(HttpStatusCode.BadRequest, transfer(k.owner, accountOf(k.outsider)))
+        assertEquals(HttpStatusCode.OK, transfer(k.owner, accountOf(k.member)))
+        assertEquals(accountOf(k.member), sync(k.member, chat.id).ownerId)
         assertEquals(HttpStatusCode.NoContent, leaveChat(k.owner, chat.id).status)
         assertEquals(HttpStatusCode.NotFound, syncResponse(k.owner, chat.id).status)
         // The new (and only) member is the owner, so it cannot slip away either; the last-member delete happens via the space.
@@ -279,38 +279,38 @@ class ChatRoutesTest {
 
     @Test fun nonAdminCannotRemoveOthers() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        assertEquals(HttpStatusCode.Forbidden, leaveChat(k.member, chat.id, k.owner.deviceId).status)
-        assertEquals(HttpStatusCode.Forbidden, leaveChat(k.owner, chat.id, k.member.deviceId).status) // even the chat owner
+        assertEquals(HttpStatusCode.Forbidden, leaveChat(k.member, chat.id, accountOf(k.owner)).status)
+        assertEquals(HttpStatusCode.Forbidden, leaveChat(k.owner, chat.id, accountOf(k.member)).status) // even the chat owner
         assertEquals(2, sync(k.owner, chat.id).members.size)
         // The admin may, and it shows as an admin removal authored by the admin.
-        assertEquals(HttpStatusCode.NoContent, leaveChat(k.admin, chat.id, k.member.deviceId).status)
+        assertEquals(HttpStatusCode.NoContent, leaveChat(k.admin, chat.id, accountOf(k.member)).status)
         val s = sync(k.owner, chat.id)
-        assertEquals(listOf(k.owner.deviceId), s.members.map { it.deviceId })
+        assertEquals(listOf(accountOf(k.owner)), s.members.map { it.deviceId })
         val ev = s.messages.last().event as ChatEvent.MemberRemoved
-        assertEquals(k.member.deviceId, ev.deviceId); assertTrue(ev.byAdmin)
-        assertEquals(k.admin.deviceId, s.messages.last().author.deviceId)
+        assertEquals(accountOf(k.member), ev.deviceId); assertTrue(ev.byAdmin)
+        assertEquals(accountOf(k.admin), s.messages.last().author.deviceId)
         assertEquals(HttpStatusCode.NotFound, syncResponse(k.member, chat.id).status)
         // Removing a non-member: 404.
-        assertEquals(HttpStatusCode.NotFound, leaveChat(k.admin, chat.id, k.outsider.deviceId).status)
+        assertEquals(HttpStatusCode.NotFound, leaveChat(k.admin, chat.id, accountOf(k.outsider)).status)
     }
 
     @Test fun removedFromSpaceLosesChats() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
         withEvents(k.admin) {
-            assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${k.member.deviceId}") { bearerAuth(k.admin.token) }.status)
+            assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.member)}") { bearerAuth(k.admin.token) }.status)
             assertIs<RelayEvent.SpaceChanged>(next())
             assertEquals(chat.id, assertIs<RelayEvent.ChatChanged>(next()).chatId) // the admin is told too
         }
         assertEquals(HttpStatusCode.NotFound, syncResponse(k.member, chat.id).status)
         assertEquals(HttpStatusCode.NotFound, post(k.member, chat.id, "still here?").status)
-        assertEquals(listOf(k.owner.deviceId), sync(k.owner, chat.id).members.map { it.deviceId })
+        assertEquals(listOf(accountOf(k.owner)), sync(k.owner, chat.id).members.map { it.deviceId })
         // An owner removed from the space hands the chat to the longest-standing member.
         val chat2 = newChat(k.owner, k.space.id, "Two"); addMember(k.owner, chat2.id, k.outsider)
-        client.delete("/v1/spaces/${k.space.id}/members/${k.owner.deviceId}") { bearerAuth(k.admin.token) }
-        assertEquals(k.outsider.deviceId, sync(k.outsider, chat2.id).ownerId)
+        client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.owner)}") { bearerAuth(k.admin.token) }
+        assertEquals(accountOf(k.outsider), sync(k.outsider, chat2.id).ownerId)
         // The last member leaving the space deletes the chat, and the admin hears of it.
         withEvents(k.admin) {
-            client.delete("/v1/spaces/${k.space.id}/members/${k.outsider.deviceId}") { bearerAuth(k.outsider.token) }
+            client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.outsider)}") { bearerAuth(k.outsider.token) }
             val events = List(2) { next() }
             assertTrue(RelayEvent.ChatDeleted(chat2.id) in events, events.toString())
         }
@@ -476,7 +476,7 @@ class ChatRoutesTest {
 
     @Test fun syncPagesLargeBacklog() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id)
-        repeat(450) { store.postMessage(chat.id, k.owner.deviceId, "m$it", clock.now) }
+        repeat(450) { store.postMessage(chat.id, accountOf(k.owner), "m$it", clock.now) }
         var since = 0L; val seen = mutableListOf<ChatMessage>(); var pages = 0
         while (true) {
             val s = sync(k.owner, chat.id, since); pages++
@@ -506,7 +506,7 @@ class ChatRoutesTest {
 
     @Test fun selfTransferIsRejected() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id)
-        val r = client.post("/v1/chats/${chat.id}/owner") { bearerAuth(k.owner.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(k.owner.deviceId)) }
+        val r = client.post("/v1/chats/${chat.id}/owner") { bearerAuth(k.owner.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(accountOf(k.owner))) }
         assertEquals(HttpStatusCode.BadRequest, r.status); assertEquals("already_owner", r.body<ErrorResponse>().error)
     }
 
@@ -525,7 +525,7 @@ class ChatRoutesTest {
 
     @Test fun chatDeleteTellsPendingInvitees() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        invite(k.member, chat.id, k.outsider.deviceId) // pending: the owner owes an approval
+        invite(k.member, chat.id, accountOf(k.outsider)) // pending: the owner owes an approval
         withEvents(k.outsider) {
             assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${chat.id}") { bearerAuth(k.owner.token) }.status)
             assertEquals(RelayEvent.ChatInvitesChanged, next())
@@ -535,10 +535,10 @@ class ChatRoutesTest {
 
     @Test fun inviteeLeavingSpaceTellsOwner() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        invite(k.member, chat.id, k.outsider.deviceId) // the outsider is not in the chat
+        invite(k.member, chat.id, accountOf(k.outsider)) // the outsider is not in the chat
         assertEquals(1, invites(k.owner).size)
         withEvents(k.owner) {
-            client.delete("/v1/spaces/${k.space.id}/members/${k.outsider.deviceId}") { bearerAuth(k.outsider.token) }
+            client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.outsider)}") { bearerAuth(k.outsider.token) }
             val events = List(2) { next() }
             assertTrue(RelayEvent.ChatInvitesChanged in events, events.toString())
         }
@@ -547,11 +547,11 @@ class ChatRoutesTest {
 
     @Test fun inviterLeavingSpaceTellsApprovedInvitee() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        val inv = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val inv = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         act(k.owner, "/v1/chat-invites/${inv.id}/approve")
         assertEquals(1, invites(k.outsider).size)
         withEvents(k.outsider) {
-            client.delete("/v1/spaces/${k.space.id}/members/${k.member.deviceId}") { bearerAuth(k.admin.token) }
+            client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.member)}") { bearerAuth(k.admin.token) }
             val events = List(2) { next() }
             assertTrue(RelayEvent.ChatInvitesChanged in events, events.toString())
         }
@@ -560,10 +560,10 @@ class ChatRoutesTest {
 
     @Test fun adminRemovalTellsInviteesOfRemovedMember() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        val inv = invite(k.member, chat.id, k.outsider.deviceId).body<ChatInvite>()
+        val inv = invite(k.member, chat.id, accountOf(k.outsider)).body<ChatInvite>()
         act(k.owner, "/v1/chat-invites/${inv.id}/approve")
         withEvents(k.outsider) {
-            assertEquals(HttpStatusCode.NoContent, leaveChat(k.admin, chat.id, k.member.deviceId).status)
+            assertEquals(HttpStatusCode.NoContent, leaveChat(k.admin, chat.id, accountOf(k.member)).status)
             assertEquals(RelayEvent.ChatInvitesChanged, next())
         }
         assertEquals(emptyList(), invites(k.outsider))
@@ -574,10 +574,10 @@ class ChatRoutesTest {
         val c2 = newChat(k.owner, k.space.id, "Two"); addMember(k.owner, c2.id, k.member)
         withEvents(k.member) {
             // Admin removes the member from one chat.
-            leaveChat(k.admin, chat.id, k.member.deviceId)
+            leaveChat(k.admin, chat.id, accountOf(k.member))
             assertEquals(RelayEvent.ChatDeleted(chat.id), next())
             // Admin removes the member from the space: the other chat goes too.
-            client.delete("/v1/spaces/${k.space.id}/members/${k.member.deviceId}") { bearerAuth(k.admin.token) }
+            client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.member)}") { bearerAuth(k.admin.token) }
             val events = List(2) { next() }
             assertTrue(RelayEvent.ChatDeleted(c2.id) in events, events.toString())
         }
@@ -606,18 +606,18 @@ class ChatRoutesTest {
 
     @Test fun mentionsMustBeMembers() = relayTest {
         val k = cast(); val chat = newChat(k.owner, k.space.id); addMember(k.owner, chat.id, k.member)
-        for (bad in listOf(k.outsider.deviceId, k.admin.deviceId, "nobody")) {
+        for (bad in listOf(accountOf(k.outsider), accountOf(k.admin), "nobody")) {
             val r = postMentioning(k.owner, chat.id, "hi", bad)
             assertEquals(HttpStatusCode.BadRequest, r.status, bad); assertEquals("invalid_mention", r.body<ErrorResponse>().error)
         }
-        val ok = postMentioning(k.owner, chat.id, "hi @C", k.member.deviceId, k.member.deviceId)
+        val ok = postMentioning(k.owner, chat.id, "hi @C", accountOf(k.member), accountOf(k.member))
         assertEquals(HttpStatusCode.Created, ok.status)
         val m = ok.body<ChatMessage>()
-        assertEquals(listOf(k.member.deviceId), m.mentions)
-        assertEquals(listOf(k.member.deviceId), sync(k.owner, chat.id).messages.single { it.id == m.id }.mentions)
+        assertEquals(listOf(accountOf(k.member)), m.mentions)
+        assertEquals(listOf(accountOf(k.member)), sync(k.owner, chat.id).messages.single { it.id == m.id }.mentions)
         // Edits are checked the same way, and may change the mentions.
         val bad = client.patch("/v1/chats/${chat.id}/messages/${m.id}") {
-            bearerAuth(k.owner.token); contentType(ContentType.Application.Json); setBody(EditMessageRequest("x", listOf(k.outsider.deviceId)))
+            bearerAuth(k.owner.token); contentType(ContentType.Application.Json); setBody(EditMessageRequest("x", listOf(accountOf(k.outsider))))
         }
         assertEquals("invalid_mention", bad.body<ErrorResponse>().error)
         val edited = client.patch("/v1/chats/${chat.id}/messages/${m.id}") {
@@ -626,9 +626,9 @@ class ChatRoutesTest {
         assertEquals(emptyList(), edited.mentions)
         // A mention of someone who left is refused: only current members count.
         leaveChat(k.member, chat.id)
-        assertEquals("invalid_mention", postMentioning(k.owner, chat.id, "hi", k.member.deviceId).body<ErrorResponse>().error)
+        assertEquals("invalid_mention", postMentioning(k.owner, chat.id, "hi", accountOf(k.member)).body<ErrorResponse>().error)
         // A deleted message keeps no mentions.
-        val d = postMentioning(k.owner, chat.id, "bye", k.owner.deviceId).body<ChatMessage>()
+        val d = postMentioning(k.owner, chat.id, "bye", accountOf(k.owner)).body<ChatMessage>()
         delMessage(k.owner, chat.id, d.id)
         assertEquals(emptyList(), sync(k.owner, chat.id).messages.single { it.id == d.id }.mentions)
     }
@@ -640,7 +640,7 @@ class ChatRoutesTest {
             val member = this
             withEvents(k.outsider) {
                 val other = this
-                val m = postMentioning(k.owner, chat.id, "hi", k.member.deviceId).body<ChatMessage>()
+                val m = postMentioning(k.owner, chat.id, "hi", accountOf(k.member)).body<ChatMessage>()
                 assertEquals(RelayEvent.ChatChanged(chat.id, m.rev, mentioned = true), member.next())
                 assertEquals(RelayEvent.ChatChanged(chat.id, m.rev), other.next())
             }
@@ -655,23 +655,23 @@ class ChatRoutesTest {
         val m = say(k.owner, chat.id, "hi")
         clock.now = 5_000
         assertEquals(listOf(0L, 0L), sync(k.owner, chat.id).receipts.map { it.seenRev })
-        val first = sync(k.owner, chat.id).receipts.single { it.deviceId == k.member.deviceId }
+        val first = sync(k.owner, chat.id).receipts.single { it.deviceId == accountOf(k.member) }
         assertEquals(0L, first.readRev); assertNull(first.seenAtEpochMs); assertNull(first.readAtEpochMs)
         withEvents(k.owner) {
             assertEquals(HttpStatusCode.NoContent, report(k.member, chat.id, "seen", m.rev).status)
-            assertEquals(RelayEvent.ChatChanged(chat.id, m.rev, receipts = listOf(Receipt(k.member.deviceId, m.rev, 0, 5_000, null))), next())
+            assertEquals(RelayEvent.ChatChanged(chat.id, m.rev, receipts = listOf(Receipt(accountOf(k.member), m.rev, 0, 5_000, null))), next())
             clock.now = 9_000
             assertEquals(HttpStatusCode.NoContent, report(k.member, chat.id, "read", m.rev).status)
-            assertEquals(RelayEvent.ChatChanged(chat.id, m.rev, receipts = listOf(Receipt(k.member.deviceId, m.rev, m.rev, 5_000, 9_000))), next())
+            assertEquals(RelayEvent.ChatChanged(chat.id, m.rev, receipts = listOf(Receipt(accountOf(k.member), m.rev, m.rev, 5_000, 9_000))), next())
             // Repeating changes nothing, so it rings nobody.
             assertEquals(HttpStatusCode.NoContent, report(k.member, chat.id, "read", m.rev).status)
             assertEquals(HttpStatusCode.NoContent, report(k.member, chat.id, "seen", 1).status)
         }
-        val r = sync(k.owner, chat.id, m.rev).receipts.single { it.deviceId == k.member.deviceId }
-        assertEquals(Receipt(k.member.deviceId, m.rev, m.rev, 5_000, 9_000), r)
+        val r = sync(k.owner, chat.id, m.rev).receipts.single { it.deviceId == accountOf(k.member) }
+        assertEquals(Receipt(accountOf(k.member), m.rev, m.rev, 5_000, 9_000), r)
         // Never beyond the chat's rev; read counts as seen.
         report(k.owner, chat.id, "read", 99)
-        val o = sync(k.member, chat.id).receipts.single { it.deviceId == k.owner.deviceId }
+        val o = sync(k.member, chat.id).receipts.single { it.deviceId == accountOf(k.owner) }
         assertEquals(sync(k.owner, chat.id).rev, o.readRev); assertEquals(o.readRev, o.seenRev)
         assertEquals(HttpStatusCode.NotFound, report(k.outsider, chat.id, "seen", 1).status)
     }
@@ -683,11 +683,11 @@ class ChatRoutesTest {
         assertEquals(HttpStatusCode.Forbidden, r.status); assertEquals("not_member", r.body<ErrorResponse>().error)
         assertEquals(HttpStatusCode.Forbidden, report(k.admin, chat.id, "read", m.rev).status)
         sync(k.admin, chat.id) // reading the chat as admin records nothing
-        assertEquals(setOf(k.owner.deviceId, k.member.deviceId), sync(k.owner, chat.id).receipts.map { it.deviceId }.toSet())
+        assertEquals(setOf(accountOf(k.owner), accountOf(k.member)), sync(k.owner, chat.id).receipts.map { it.deviceId }.toSet())
         // Once the admin joins, they are a member and show.
         assertEquals(HttpStatusCode.OK, client.post("/v1/chats/${chat.id}/join") { bearerAuth(k.admin.token) }.status)
         assertEquals(HttpStatusCode.NoContent, report(k.admin, chat.id, "seen", m.rev).status)
-        assertTrue(k.admin.deviceId in sync(k.owner, chat.id).receipts.map { it.deviceId })
+        assertTrue(accountOf(k.admin) in sync(k.owner, chat.id).receipts.map { it.deviceId })
     }
 
     private suspend fun RelayTestScope.msgReceipts(d: RegisterResponse, chatId: String, msgId: String): HttpResponse =
@@ -700,8 +700,8 @@ class ChatRoutesTest {
         val edited = editMessage(k.owner, chat.id, m.id, "fixed").body<ChatMessage>()
         assertTrue(edited.rev > m.rev); assertEquals(m.rev, edited.createdRev)
         assertEquals(m.rev, sync(k.owner, chat.id, m.rev).messages.single { it.id == m.id }.createdRev)
-        val r = msgReceipts(k.owner, chat.id, m.id).body<List<MessageReceipt>>().single { it.deviceId == k.member.deviceId }
-        assertEquals(MessageReceipt(k.member.deviceId, 1_000, 1_000), r) // the edit did not take the read away
+        val r = msgReceipts(k.owner, chat.id, m.id).body<List<MessageReceipt>>().single { it.deviceId == accountOf(k.member) }
+        assertEquals(MessageReceipt(accountOf(k.member), 1_000, 1_000), r) // the edit did not take the read away
         // A message id of another chat is not found here.
         val other = newChat(k.owner, k.space.id, "Other"); val o = say(k.owner, other.id, "elsewhere")
         assertEquals(HttpStatusCode.NotFound, msgReceipts(k.owner, chat.id, o.id).status)
@@ -715,12 +715,12 @@ class ChatRoutesTest {
         clock.now = 3_000; report(k.member, chat.id, "read", m1.rev)
         clock.now = 4_000; report(k.member, chat.id, "read", m2.rev)
         clock.now = 5_000; report(k.owner, chat.id, "read", m2.rev) // read counts as seen
-        fun List<MessageReceipt>.of(d: RegisterResponse) = single { it.deviceId == d.deviceId }
+        fun List<MessageReceipt>.of(d: RegisterResponse) = single { it.deviceId == accountOf(d) }
         val first = msgReceipts(k.owner, chat.id, m1.id).body<List<MessageReceipt>>()
-        assertEquals(MessageReceipt(k.member.deviceId, 1_000, 3_000), first.of(k.member)) // not the latest times
+        assertEquals(MessageReceipt(accountOf(k.member), 1_000, 3_000), first.of(k.member)) // not the latest times
         val second = msgReceipts(k.owner, chat.id, m2.id).body<List<MessageReceipt>>()
-        assertEquals(MessageReceipt(k.member.deviceId, 2_000, 4_000), second.of(k.member))
-        assertEquals(MessageReceipt(k.owner.deviceId, 5_000, 5_000), second.of(k.owner))
+        assertEquals(MessageReceipt(accountOf(k.member), 2_000, 4_000), second.of(k.member))
+        assertEquals(MessageReceipt(accountOf(k.owner), 5_000, 5_000), second.of(k.owner))
         // Members and the space admin only; the admin is never listed.
         assertEquals(2, msgReceipts(k.admin, chat.id, m1.id).body<List<MessageReceipt>>().size)
         assertEquals(HttpStatusCode.NotFound, msgReceipts(k.outsider, chat.id, m1.id).status)
@@ -756,7 +756,7 @@ class ChatRoutesTest {
             val r = channelResponse(k.member, k.space.id)
             assertEquals(HttpStatusCode.Created, r.status)
             val chat = r.body<ChatSummary>()
-            assertEquals(ChatKind.OPEN, chat.kind); assertEquals("games", chat.name); assertEquals(k.member.deviceId, chat.ownerId)
+            assertEquals(ChatKind.OPEN, chat.kind); assertEquals("games", chat.name); assertEquals(accountOf(k.member), chat.ownerId)
             assertTrue(chat.member); assertFalse(chat.muted)
             for (e in listOf(ea, eb, ec, ed)) assertEquals(RelayEvent.ChatChanged(chat.id, chat.rev), e.next())
             for (d in listOf(k.admin, k.owner, k.member, k.outsider)) {
@@ -773,13 +773,13 @@ class ChatRoutesTest {
 
     @Test fun privateChatRoutesRefuseOpenChannels() = relayTest {
         val k = cast(); val chat = newChannel(k.owner, k.space.id)
-        assertRefused(invite(k.owner, chat.id, k.member.deviceId), "invite")
+        assertRefused(invite(k.owner, chat.id, accountOf(k.member)), "invite")
         assertRefused(
-            client.post("/v1/chats/${chat.id}/owner") { bearerAuth(k.owner.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(k.member.deviceId)) },
+            client.post("/v1/chats/${chat.id}/owner") { bearerAuth(k.owner.token); contentType(ContentType.Application.Json); setBody(TransferOwnerRequest(accountOf(k.member))) },
             "owner transfer",
         )
         assertRefused(leaveChat(k.member, chat.id), "leave")
-        assertRefused(leaveChat(k.admin, chat.id, k.member.deviceId), "admin remove")
+        assertRefused(leaveChat(k.admin, chat.id, accountOf(k.member)), "admin remove")
         assertRefused(client.post("/v1/chats/${chat.id}/join") { bearerAuth(k.admin.token) }, "admin join")
         assertEquals(4, sync(k.owner, chat.id).members.size)
     }
@@ -825,7 +825,7 @@ class ChatRoutesTest {
         delay(100)
         assertEquals(listOf("tok-c"), push.pinged.toList())
         push.pinged.clear()
-        assertEquals(HttpStatusCode.Created, postMentioning(k.admin, chat.id, "hey B", k.owner.deviceId).status)
+        assertEquals(HttpStatusCode.Created, postMentioning(k.admin, chat.id, "hey B", accountOf(k.owner)).status)
         withTimeout(5_000) { while (push.pinged.size < 2) delay(20) }
         assertEquals(listOf("tok-b", "tok-c"), push.pinged.sorted())
     } }

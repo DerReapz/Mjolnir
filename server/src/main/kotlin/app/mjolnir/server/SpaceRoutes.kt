@@ -26,17 +26,25 @@ import io.ktor.server.routing.post
 
 fun SpaceRow.toRef() = SpaceRef(id, name)
 
-/** True when [adminId] has not been seen for over 30 days and has no live connection (so it may be taken over). */
+/**
+ * True when none of admin [adminId]'s devices has been seen in the past 30 days and none is connected (so the seat may
+ * be taken over).
+ */
 fun RelayDeps.adminSilent(adminId: String): Boolean =
-    !presentNow(adminId) && clock.nowMs() - store.lastSeen(adminId) > Limits.ADMIN_SILENT_TAKEOVER_MS
+    store.deviceIdsOf(adminId).none { presentNow(it) } && clock.nowMs() - store.personLastSeen(adminId) > Limits.ADMIN_SILENT_TAKEOVER_MS
 
-/** The wire view of [row]: its members with their presence (online while connected or in voice, and until the grace ends, as the events say) and voice room in it, and whether its admin is silent. */
+/**
+ * The wire view of [row]: its members (people) with their presence (online while any of their devices is connected or
+ * in voice, and until the grace ends; last seen the latest of their devices) and voice room in it, and whether its
+ * admin is silent.
+ */
 fun RelayDeps.spaceView(row: SpaceRow): Space {
     val members = store.members(row.id).map {
+        val devices = store.deviceIdsOf(it.id)
         it.toPeer().copy(
-            online = isOnline(it.id),
-            lastSeenMs = store.lastSeen(it.id).takeIf { ms -> ms > 0 },
-            voiceRoomId = voiceRoomIn(row.id, it.id),
+            online = devices.any { d -> isOnline(d) },
+            lastSeenMs = store.personLastSeen(it.id).takeIf { ms -> ms > 0 },
+            voiceRoomId = devices.firstNotNullOfOrNull { d -> voiceRoomIn(row.id, d) },
         )
     }
     return Space(row.id, row.name, row.adminId, members, adminSilent(row.adminId))
@@ -48,10 +56,9 @@ internal fun validSpaceName(raw: String): String? =
 
 private suspend fun ApplicationCall.error(status: HttpStatusCode, code: String) = respond(status, ErrorResponse(code))
 
-/** Tells every current member of [spaceId], plus [also], to re-read the space. */
+/** Tells every device of every current member of [spaceId], plus of the people in [also], to re-read the space. */
 fun emitSpaceChanged(deps: RelayDeps, spaceId: String, also: Collection<String> = emptyList()) {
-    val ids = deps.store.members(spaceId).map { it.id } + also
-    ids.toSet().forEach { deps.hub.emit(it, RelayEvent.SpaceChanged(spaceId)) }
+    deps.emitToPeople(deps.store.members(spaceId).map { it.id } + also, RelayEvent.SpaceChanged(spaceId))
 }
 
 fun Route.spaceRoutes(deps: RelayDeps) {
@@ -59,7 +66,7 @@ fun Route.spaceRoutes(deps: RelayDeps) {
 
     /** The space if the caller is a member; otherwise answers 404 and returns null. */
     suspend fun ApplicationCall.memberSpace(): Pair<SpaceRow, String>? {
-        val me = principal<DevicePrincipal>()!!.deviceId
+        val me = principal<DevicePrincipal>()!!.personId
         val row = store.space(parameters["id"]!!)
         if (row == null || store.members(row.id).none { it.id == me }) {
             error(HttpStatusCode.NotFound, "not_found")
@@ -82,10 +89,10 @@ fun Route.spaceRoutes(deps: RelayDeps) {
         post("/v1/spaces") {
             val principal = call.principal<DevicePrincipal>()!!
             if (principal.kind == DeviceKind.GUEST) return@post call.error(HttpStatusCode.Forbidden, "guest")
-            val me = principal.deviceId
+            val me = principal.personId
             val name = validSpaceName(call.receive<CreateSpaceRequest>().name)
                 ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
-            if (store.spacesOf(me).size >= deps.limits.maxSpacesPerDevice) {
+            if (store.spacesOf(me).size >= deps.limits.maxSpacesPerAccount) {
                 return@post call.error(HttpStatusCode.Conflict, "space_limit")
             }
             val row = store.createSpace(me, name, deps.clock.nowMs())
@@ -93,7 +100,7 @@ fun Route.spaceRoutes(deps: RelayDeps) {
         }
 
         get("/v1/spaces") {
-            val me = call.principal<DevicePrincipal>()!!.deviceId
+            val me = call.principal<DevicePrincipal>()!!.personId
             call.respond(store.spacesOf(me).map { deps.spaceView(it) })
         }
 
@@ -112,9 +119,10 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             val deleted = store.deleteSpace(row.id, me) ?: return@delete call.error(HttpStatusCode.Forbidden, "not_admin")
             voiceRoomIds.forEach { deps.voice.closeRoom(it) }
             freeChatBlobs(deps)
-            deleted.memberIds.filter { it != me }.forEach { deps.hub.emit(it, RelayEvent.SpaceDeleted(row.toRef())) }
-            deleted.chats.forEach { (chatId, members) -> (members + row.adminId).toSet().forEach { deps.hub.emit(it, RelayEvent.ChatDeleted(chatId)) } }
-            deleted.invites.forEach { deps.hub.emit(it, RelayEvent.ChatInvitesChanged) }
+            // The admin's other devices hear it too; only the one that asked already knows.
+            deps.emitToPeople(deleted.memberIds, RelayEvent.SpaceDeleted(row.toRef()), except = call.principal<DevicePrincipal>()!!.deviceId)
+            deleted.chats.forEach { (chatId, members) -> deps.emitToPeople(members + row.adminId, RelayEvent.ChatDeleted(chatId)) }
+            deps.emitToPeople(deleted.invites, RelayEvent.ChatInvitesChanged)
             call.respond(HttpStatusCode.NoContent)
         }
 
@@ -124,6 +132,7 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             call.respond(HttpStatusCode.Created, PairingCodeResponse(made.code, made.expiresAtMs))
         }
 
+        // `{deviceId}` names a person (the member's account id), as every member id in a space does.
         delete("/v1/spaces/{id}/members/{deviceId}") {
             val (row, me) = call.memberSpace() ?: return@delete
             val target = call.parameters["deviceId"]!!

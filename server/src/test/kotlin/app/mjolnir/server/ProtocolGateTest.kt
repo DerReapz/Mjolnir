@@ -107,7 +107,7 @@ class ProtocolGateTest {
 
     @Test fun voiceSocketGatedVersionOpen() = relayTest(version = "1.0.42") {
         val dev = register()
-        val space = store.createSpace(dev.deviceId, "Friends", clock.now)
+        val space = store.createSpace(accountOf(dev), "Friends", clock.now)
         val lounge = store.voiceRoomsIn(space.id).single().id
         for (path in listOf("/v1/voice/$lounge", "/v1/ws")) {
             assertEquals(HttpStatusCode.UpgradeRequired, refusedUpgrade(rawClient, path, dev.token), path)

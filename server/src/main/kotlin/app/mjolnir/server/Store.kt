@@ -181,6 +181,18 @@ class AttachmentsRejected(val tooLarge: Boolean) : RuntimeException(if (tooLarge
 
 fun DeviceRow.toPeer(): Peer = Peer(id, name, kind)
 
+/**
+ * A person as spaces and chats see them: an account, [kind] being that of its most recently seen device. A device from
+ * before accounts that is still a member under its own id shows as itself ([username] null) until it moves over.
+ */
+data class PersonRow(val id: String, val username: String?, val name: String, val kind: DeviceKind)
+
+/** The person in the `Peer.deviceId`-shaped field: [Peer.deviceId] and [Peer.accountId] hold the account id. */
+fun PersonRow.toPeer(): Peer = Peer(id, name, kind, username = username, accountId = id.takeIf { username != null })
+
+/** A device of someone sharing a space with the caller, reached through [space] (the first such space by name). */
+data class SharedDevice(val device: DeviceRow, val username: String?, val space: SpaceRow)
+
 /** Unaccepted pairing and invite rows are kept this long past their expiry, then purged. */
 private const val STALE_PAIRING_MS = 86_400_000L
 
@@ -248,6 +260,11 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                     acked_at INTEGER NULL)"""
             )
             it.executeUpdate("CREATE INDEX IF NOT EXISTS files_delivery ON files(delivery_id)")
+            // Spaces and chats belong to people: `spaces.admin_id`, `space_members.device_id`, `voice_rooms.creator_id`,
+            // `chats.owner_id`, `chat_members.device_id`, `chat_messages.author_id`, `chat_invites.invitee_id`/`inviter_id`
+            // and `chat_receipt_marks.device_id` hold person (account) ids, whatever the column is called. Guest rooms
+            // (`rooms`), links, deliveries, uploads and files stay per device.
+            // admin_id: a person id.
             it.executeUpdate(
                 """CREATE TABLE IF NOT EXISTS spaces(
                     id TEXT PRIMARY KEY,
@@ -256,6 +273,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                     created_at INTEGER NOT NULL)"""
             )
             it.executeUpdate(
+                // device_id: a person id.
                 """CREATE TABLE IF NOT EXISTS space_members(
                     space_id TEXT NOT NULL,
                     device_id TEXT NOT NULL,
@@ -264,6 +282,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             )
             it.executeUpdate("CREATE INDEX IF NOT EXISTS space_members_device ON space_members(device_id)")
             it.executeUpdate(
+                // creator_id: a person id.
                 """CREATE TABLE IF NOT EXISTS voice_rooms(
                     id TEXT PRIMARY KEY,
                     space_id TEXT NOT NULL,
@@ -284,6 +303,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeUpdate("CREATE INDEX IF NOT EXISTS rooms_owner ON rooms(owner_id)")
             it.executeUpdate("CREATE INDEX IF NOT EXISTS rooms_guest ON rooms(guest_id)")
             it.executeUpdate(
+                // owner_id: a person id.
                 """CREATE TABLE IF NOT EXISTS chats(
                     id TEXT PRIMARY KEY,
                     space_id TEXT NOT NULL,
@@ -294,6 +314,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             )
             it.executeUpdate("CREATE INDEX IF NOT EXISTS chats_space ON chats(space_id)")
             it.executeUpdate(
+                // device_id: a person id; read, seen and muted are per person.
                 """CREATE TABLE IF NOT EXISTS chat_members(
                     chat_id TEXT NOT NULL,
                     device_id TEXT NOT NULL,
@@ -306,6 +327,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             )
             it.executeUpdate("CREATE INDEX IF NOT EXISTS chat_members_device ON chat_members(device_id)")
             it.executeUpdate(
+                // invitee_id, inviter_id: person ids.
                 """CREATE TABLE IF NOT EXISTS chat_invites(
                     id TEXT PRIMARY KEY,
                     chat_id TEXT NOT NULL,
@@ -315,6 +337,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                     created_at INTEGER NOT NULL)"""
             )
             it.executeUpdate(
+                // device_id: a person id.
                 """CREATE TABLE IF NOT EXISTS chat_receipt_marks(
                     chat_id TEXT NOT NULL,
                     device_id TEXT NOT NULL,
@@ -326,6 +349,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeUpdate("CREATE INDEX IF NOT EXISTS chat_invites_chat ON chat_invites(chat_id)")
             it.executeUpdate("CREATE INDEX IF NOT EXISTS chat_invites_invitee ON chat_invites(invitee_id)")
             it.executeUpdate(
+                // author_id: a person id.
                 """CREATE TABLE IF NOT EXISTS chat_messages(
                     id TEXT PRIMARY KEY,
                     chat_id TEXT NOT NULL,
@@ -530,6 +554,43 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toDevice()) } }
         }
 
+    /** The devices of person [personId]; an id that is no account (a guest, or a device from before accounts) is its own device. */
+    @Synchronized
+    fun deviceIdsOf(personId: String): List<String> = devicesOf(personId).map { it.id }.ifEmpty { listOf(personId) }
+
+    /** Kind of [accountId]'s most recently seen device, if it has any. */
+    private fun latestKind(accountId: String): DeviceKind? =
+        conn.prepareStatement("SELECT kind FROM devices WHERE account_id=? ORDER BY last_seen DESC, created_at DESC, id LIMIT 1").use {
+            it.setString(1, accountId)
+            it.executeQuery().use { rs -> if (rs.next()) DeviceKind.valueOf(rs.getString(1)) else null }
+        }
+
+    /** Person [id] (see [PersonRow]); null when it is neither an account nor a device. */
+    @Synchronized
+    fun person(id: String): PersonRow? =
+        account(id)?.let { PersonRow(it.id, it.username, it.displayName, latestKind(it.id) ?: device(it.id)?.kind ?: DeviceKind.PC) }
+            ?: device(id)?.let { PersonRow(it.id, null, it.name, it.kind) }
+
+    /** The latest `last_seen` over person [personId]'s devices (0 when never seen). */
+    @Synchronized
+    fun personLastSeen(personId: String): Long =
+        conn.prepareStatement("SELECT COALESCE(MAX(last_seen),0) FROM devices WHERE account_id=? OR id=?").use {
+            it.setString(1, personId); it.setString(2, personId)
+            it.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+        }
+
+    /**
+     * The person of each row of `<table> m`, whose `m.device_id` holds a person id: [PersonRow] columns `pid`, `username`,
+     * `pname`, `pkind`. Rows whose id is neither an account nor a device are skipped.
+     */
+    private fun personQuery(table: String, where: String, order: String) = """
+        SELECT m.device_id AS pid, a.username AS username, COALESCE(a.display_name, d.name) AS pname,
+          COALESCE((SELECT x.kind FROM devices x WHERE x.account_id=m.device_id ORDER BY x.last_seen DESC, x.created_at DESC, x.id LIMIT 1), d.kind, 'PC') AS pkind
+        FROM $table m LEFT JOIN accounts a ON a.id=m.device_id LEFT JOIN devices d ON d.id=m.device_id
+        WHERE $where AND (a.id IS NOT NULL OR d.id IS NOT NULL) ORDER BY $order"""
+
+    private fun ResultSet.toPerson() = PersonRow(getString("pid"), getString("username"), getString("pname"), DeviceKind.valueOf(getString("pkind")))
+
     @Synchronized
     fun setDeviceAccount(deviceId: String, accountId: String) {
         conn.prepareStatement("UPDATE devices SET account_id=? WHERE id=?").use {
@@ -649,8 +710,9 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
     }
 
+    /** Devices linked to [deviceId]: since pairing went, only a guest and its room's owner are ever linked. */
     @Synchronized
-    fun peersOf(deviceId: String): List<DeviceRow> =
+    fun linkedDevices(deviceId: String): List<DeviceRow> =
         conn.prepareStatement(
             """SELECT d.* FROM devices d JOIN links l
                ON (l.a=? AND d.id=l.b) OR (l.b=? AND d.id=l.a) ORDER BY d.created_at, d.id"""
@@ -670,39 +732,35 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     enum class Resolved { NOT_FOUND, FORBIDDEN, WON, ALREADY_ACCEPTED, FULL, SPACE_LIMIT, GUEST }
 
     /**
-     * One atomic CLAIMED -> ACCEPTED/REJECTED transition by the owner. Accepting a PAIRING links the two devices;
-     * accepting a SPACE_INVITE adds the claimer to the space, provided the owner still administers it and it has
-     * room (FULL, with the pairing left CLAIMED).
+     * One atomic CLAIMED -> ACCEPTED/REJECTED transition of a SPACE_INVITE by its owner (the admin, a person id in
+     * [personId]); accepting adds the claimer (a person) to the space, provided the owner still administers it and it
+     * has room (FULL, with the pairing left CLAIMED). A PAIRING code from before accounts is NOT_FOUND: pairing went.
      */
     @Synchronized
-    fun resolvePairing(id: String, deviceId: String, accept: Boolean, nowMs: Long,
+    fun resolvePairing(id: String, personId: String, accept: Boolean, nowMs: Long,
         maxMembers: Int = Int.MAX_VALUE, maxSpaces: Int = Int.MAX_VALUE,
     ): Resolved = transaction {
         val row = pairing(id)
-        if (row == null || (row.ownerId != deviceId && row.claimerId != deviceId)) return@transaction Resolved.NOT_FOUND
-        if (row.ownerId != deviceId) return@transaction Resolved.FORBIDDEN
+        if (row == null || (row.ownerId != personId && row.claimerId != personId)) return@transaction Resolved.NOT_FOUND
+        if (row.ownerId != personId) return@transaction Resolved.FORBIDDEN
+        if (row.kind != CodeKind.SPACE_INVITE) return@transaction Resolved.NOT_FOUND
         val claimerId = row.claimerId
-        val invite = row.kind == CodeKind.SPACE_INVITE
         if (accept && row.state == PairingState.ACCEPTED && claimerId != null &&
-            (if (invite) row.spaceId?.let { shareSpace(row.ownerId, claimerId, it) } == true else areLinked(row.ownerId, claimerId))
+            row.spaceId?.let { shareSpace(row.ownerId, claimerId, it) } == true
         ) {
             return@transaction Resolved.ALREADY_ACCEPTED
         }
         if (row.state != PairingState.CLAIMED || nowMs > row.expiresAtMs || claimerId == null) return@transaction Resolved.NOT_FOUND
-        // A guest is linked only to its room's owner, at join: it never pairs or joins a space.
+        // A guest is linked only to its room's owner, at join: it never joins a space.
         if (accept && device(claimerId)?.kind == DeviceKind.GUEST) return@transaction Resolved.GUEST
-        if (invite) {
-            val space = row.spaceId?.let { space(it) }
-            if (space == null || space.adminId != row.ownerId) return@transaction Resolved.NOT_FOUND
-            // A vanished device can neither be added nor approve anything.
-            if (device(claimerId) == null || device(row.ownerId) == null) return@transaction Resolved.NOT_FOUND
-            if (accept) {
-                if (spacesOf(claimerId).size >= maxSpaces) return@transaction Resolved.SPACE_LIMIT
-                if (members(space.id).size >= maxMembers) return@transaction Resolved.FULL
-                addMember(space.id, claimerId, nowMs)
-            }
-        } else if (accept) {
-            link(row.ownerId, claimerId)
+        val space = row.spaceId?.let { space(it) }
+        if (space == null || space.adminId != row.ownerId) return@transaction Resolved.NOT_FOUND
+        // A vanished person can neither be added nor approve anything.
+        if (person(claimerId) == null || person(row.ownerId) == null) return@transaction Resolved.NOT_FOUND
+        if (accept) {
+            if (spacesOf(claimerId).size >= maxSpaces) return@transaction Resolved.SPACE_LIMIT
+            if (members(space.id).size >= maxMembers) return@transaction Resolved.FULL
+            addMember(space.id, claimerId, nowMs)
         }
         setPairingState(id, if (accept) PairingState.ACCEPTED else PairingState.REJECTED)
         Resolved.WON
@@ -801,29 +859,43 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeQuery().use { rs -> if (rs.next()) rs.toSpace() else null }
         }
 
+    /** The spaces person [personId] is a member of, oldest first. */
     @Synchronized
-    fun spacesOf(deviceId: String): List<SpaceRow> =
+    fun spacesOf(personId: String): List<SpaceRow> =
         conn.prepareStatement(
             """SELECT s.* FROM spaces s JOIN space_members m ON m.space_id=s.id
                WHERE m.device_id=? ORDER BY s.created_at, s.id"""
         ).use {
-            it.setString(1, deviceId)
+            it.setString(1, personId)
             it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toSpace()) } }
         }
 
-    /** Members of [spaceId], earliest joiner first. */
+    /** Members (people) of [spaceId], earliest joiner first. */
     @Synchronized
-    fun members(spaceId: String): List<DeviceRow> =
-        conn.prepareStatement(
-            """SELECT d.* FROM devices d JOIN space_members m ON m.device_id=d.id
-               WHERE m.space_id=? ORDER BY m.joined_at, d.id"""
-        ).use {
+    fun members(spaceId: String): List<PersonRow> =
+        conn.prepareStatement(personQuery("space_members", "m.space_id=?", "m.joined_at, m.device_id")).use {
             it.setString(1, spaceId)
-            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toDevice()) } }
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toPerson()) } }
         }
 
+    /**
+     * The devices of the people sharing a space with [accountId] (not its own), each once, with the first shared space by
+     * name (then by id); in that space order, then member order, then device order.
+     */
     @Synchronized
-    fun addMember(spaceId: String, deviceId: String, nowMs: Long): List<String> = transaction {
+    fun peersOf(accountId: String): List<SharedDevice> {
+        val seen = HashSet<String>()
+        return spacesOf(accountId).sortedWith(compareBy({ it.name }, { it.id })).flatMap { s ->
+            members(s.id).filter { it.id != accountId }.flatMap { p ->
+                devicesOf(p.id).filter { it.kind != DeviceKind.GUEST && seen.add(it.id) }.map { SharedDevice(it, p.username, s) }
+            }
+        }
+    }
+
+    /** Adds person [personId] to [spaceId] and to its open chats (so every device of theirs sees them); returns the chats joined. */
+    @Synchronized
+    fun addMember(spaceId: String, personId: String, nowMs: Long): List<String> = transaction {
+        val deviceId = personId
         conn.prepareStatement("INSERT OR IGNORE INTO space_members(space_id,device_id,joined_at) VALUES(?,?,?)").use {
             it.setString(1, spaceId); it.setString(2, deviceId); it.setLong(3, nowMs); it.executeUpdate()
         }
@@ -844,7 +916,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     enum class Removed { REMOVED, NOT_MEMBER, NOT_ADMIN, ADMIN_MUST_TRANSFER }
 
     /**
-     * Removes [deviceId] on behalf of [actingId]: a device may remove itself, the admin may remove others.
+     * Removes person [deviceId] on behalf of person [actingId]: one may remove oneself, the admin may remove others.
      * The admin can never be removed, so a space always keeps an admin who is a member. Checked and written
      * under one lock, so a transfer racing a leave cannot orphan the admin seat.
      */
@@ -981,15 +1053,12 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(1, chatId); it.setString(2, deviceId); it.executeQuery().use { rs -> rs.next() }
         }
 
-    /** Members of [chatId], earliest joiner first. */
+    /** Members (people) of [chatId], earliest joiner first. */
     @Synchronized
-    fun chatMembers(chatId: String): List<DeviceRow> =
-        conn.prepareStatement(
-            """SELECT d.* FROM devices d JOIN chat_members m ON m.device_id=d.id
-               WHERE m.chat_id=? ORDER BY m.joined_at, d.id"""
-        ).use {
+    fun chatMembers(chatId: String): List<PersonRow> =
+        conn.prepareStatement(personQuery("chat_members", "m.chat_id=?", "m.joined_at, m.device_id")).use {
             it.setString(1, chatId)
-            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toDevice()) } }
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toPerson()) } }
         }
 
     @Synchronized
@@ -1235,16 +1304,19 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(1, chatId); it.executeQuery().use { rs -> if (rs.next()) rs.toChatMessage() else null }
         }
 
-    /** Appends a message at a new chat revision; null when the chat is gone or [authorId] is not a member. */
+    /**
+     * Appends a message at a new chat revision; null when the chat is gone or [authorId] (a person) is not a member. The
+     * attachments must be uploads of device [uploaderId] (files stay per device).
+     */
     @Synchronized
     fun postMessage(
         chatId: String, authorId: String, text: String?, nowMs: Long, mentions: List<String> = emptyList(),
-        attachments: List<Attachment> = emptyList(), maxFileBytes: Long = Long.MAX_VALUE,
+        attachments: List<Attachment> = emptyList(), maxFileBytes: Long = Long.MAX_VALUE, uploaderId: String = authorId,
     ): ChatMessageRow? = transaction {
         if (!isChatMember(chatId, authorId)) return@transaction null
         val rev = nextRev(chatId)
         val id = newId()
-        val stored = attachToMessage(id, authorId, attachments, maxFileBytes)
+        val stored = attachToMessage(id, uploaderId, attachments, maxFileBytes)
         update("INSERT INTO chat_messages(id,chat_id,author_id,rev,created_rev,sent_at,body_json) VALUES(?,?,?,?,?,?,?)", id, chatId, authorId, rev, rev, nowMs, bodyJson(text, mentions, stored))
         ChatMessageRow(id, chatId, authorId, rev, nowMs, null, false, false, text, mentions = mentions, attachments = stored)
     }
@@ -1369,7 +1441,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
 
     /**
-     * Cleans up after [deviceId] stopped being a member of [spaceId] (by [actingId]: itself, or the admin): it leaves the
+     * Cleans up after person [deviceId] stopped being a member of [spaceId] (by [actingId]: itself, or the admin): it leaves the
      * space's chats (ownership goes to the longest-standing remaining member, a chat left empty is deleted) and its invites
      * in them, as invitee or inviter, go. Returns who to notify about each changed or deleted chat.
      */
@@ -1427,6 +1499,21 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
     }
 
+    /**
+     * Whether device [from] may send to device [to]: [to]'s person is [from]'s own, or (only with [spaceId]) the two
+     * people share that space, or one of them is a guest linked to the other (a guest room and its owner).
+     */
+    @Synchronized
+    fun maySend(from: String, to: String, spaceId: String?): Boolean {
+        if (from == to) return false
+        val f = device(from) ?: return false
+        val t = device(to) ?: return false
+        if (spaceId != null) return f.accountId != null && t.accountId != null && shareSpace(f.accountId, t.accountId, spaceId)
+        if (f.accountId != null && f.accountId == t.accountId) return true
+        return (f.kind == DeviceKind.GUEST || t.kind == DeviceKind.GUEST) && areLinked(from, to)
+    }
+
+    /** True when people [a] and [b] are both members of [spaceId]. */
     @Synchronized
     fun shareSpace(a: String, b: String, spaceId: String): Boolean =
         conn.prepareStatement(
@@ -1629,11 +1716,9 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         spaceId: String? = null, spaceName: String? = null, maxFileBytes: Long = Long.MAX_VALUE,
     ): Pair<AttachResult, DeliveryRow?> =
         transaction {
-            // The route checked the link (or the shared space) before; re-check it here, under the lock, so a send
-            // racing the end of a guest room (or an unpair) never attaches files to a device that is gone.
-            val allowed = device(toId) != null &&
-                (if (spaceId != null) shareSpace(fromId, toId, spaceId) else areLinked(fromId, toId))
-            if (!allowed) return@transaction AttachResult.NOT_ALLOWED to null
+            // The route checked [maySend] before; re-check it here, under the lock, so a send racing the end of a guest
+            // room (or a leave) never attaches files to a device that is gone or no longer reachable.
+            if (!maySend(fromId, toId, spaceId)) return@transaction AttachResult.NOT_ALLOWED to null
             val id = newId()
             val result = attachFiles(fileIds, fromId, toId, id, maxFileBytes)
             if (result != AttachResult.OK) return@transaction result to null
@@ -1643,10 +1728,10 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
 
     /**
      * A file [deviceId] may download: its own, or one sent to it in a live delivery, never an acked tombstone; a chat
-     * attachment only for a member of its chat or the admin of the chat's space.
+     * attachment only when [personId] (the device's person) is a member of its chat or the admin of the chat's space.
      */
     @Synchronized
-    fun fileForDownload(id: String, deviceId: String): FileRef? =
+    fun fileForDownload(id: String, deviceId: String, personId: String = deviceId): FileRef? =
         conn.prepareStatement(
             """SELECT f.* FROM files f LEFT JOIN deliveries d ON d.id=f.delivery_id
                WHERE f.id=? AND f.acked_at IS NULL AND (
@@ -1661,7 +1746,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                )"""
         ).use {
             it.setString(1, id); it.setString(2, deviceId); it.setString(3, deviceId); it.setString(4, deviceId)
-            it.setString(5, deviceId); it.setString(6, deviceId)
+            it.setString(5, personId); it.setString(6, personId)
             it.executeQuery().use { rs -> if (rs.next()) rs.toFileRef() else null }
         }
 

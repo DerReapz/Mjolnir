@@ -45,7 +45,7 @@ class PresenceTest {
 
     @Test fun coMembersAreTheDevicesSharingASpace() = relayTest(presenceGraceMs = GRACE) {
         val a = register("A"); val b = register("B"); val c = register("C"); val d = register("D")
-        spaceWith(a, b); pair(a, c); spaceWith(d)
+        spaceWith(a, b); spaceWith(d) // c shares no space
         assertEquals(setOf(b.deviceId), deps.coMembers(a.deviceId))
         assertEquals(setOf(a.deviceId), deps.coMembers(b.deviceId))
         assertTrue(deps.coMembers(c.deviceId).isEmpty())
@@ -54,7 +54,7 @@ class PresenceTest {
 
     @Test fun connectEmitsOnlineToCoMembersOnly() = relayTest(presenceGraceMs = GRACE) {
         val a = register("A"); val b = register("B"); val c = register("C"); val d = register("D")
-        spaceWith(a, b); pair(a, c); spaceWith(d)
+        spaceWith(a, b); spaceWith(d) // c shares no space
         withEvents(a, presence = true) { val ea = this
             withEvents(c, presence = true) { val ec = this
                 withEvents(d, presence = true) { val ed = this
@@ -114,13 +114,13 @@ class PresenceTest {
         val s = spaceWith(a, b)
         withEvents(a, presence = true) {
             withEvents(b) {
-                val live = members(a, s.id).single { it.deviceId == b.deviceId }
+                val live = members(a, s.id).single { it.deviceId == accountOf(b) }
                 assertTrue(live.online)
-                assertTrue(members(b, s.id).single { it.deviceId == a.deviceId }.online)
+                assertTrue(members(b, s.id).single { it.deviceId == accountOf(a) }.online)
             }
             assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
             assertEquals(RelayEvent.PresenceChanged(b.deviceId, false, clock.now), next())
-            val gone = members(a, s.id).single { it.deviceId == b.deviceId }
+            val gone = members(a, s.id).single { it.deviceId == accountOf(b) }
             assertFalse(gone.online)
             assertEquals(clock.now, gone.lastSeenMs)
         }
@@ -178,10 +178,10 @@ class PresenceTest {
         withEvents(a, presence = true) {
             withEvents(b) {}
             withTimeout(5_000) { while (deps.hub.isConnected(b.deviceId)) delay(10) } // the relay saw the close
-            assertTrue(members(a, s.id).single { it.deviceId == b.deviceId }.online) // the offline report is still pending
+            assertTrue(members(a, s.id).single { it.deviceId == accountOf(b) }.online) // the offline report is still pending
             assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
             assertEquals(RelayEvent.PresenceChanged(b.deviceId, false, clock.now), next())
-            assertFalse(members(a, s.id).single { it.deviceId == b.deviceId }.online)
+            assertFalse(members(a, s.id).single { it.deviceId == accountOf(b) }.online)
         }
     }
 }

@@ -167,7 +167,7 @@ fun Route.fileRoutes(deps: RelayDeps) {
             val id = call.parameters["id"]!!
             val me = call.downloader(deps, id, null, null)
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("unauthorized"))
-            val ref = store.fileForDownload(id, me.deviceId)
+            val ref = store.fileForDownload(id, me.deviceId, me.personId)
             val blob = files.file(id)
             if (ref == null || !blob.isFile) return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("not_found"))
             val size = ref.sizeBytes

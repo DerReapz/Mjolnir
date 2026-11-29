@@ -27,7 +27,12 @@ class FcmPushSender(private val messaging: FirebaseMessaging) : PushSender {
 
 private val log = LoggerFactory.getLogger("app.mjolnir.server.Push")
 
-/** Rings [deviceId]'s phone doorbell, if it has a push token. Never fails the caller. */
+/** Rings the doorbell of every device of [accountId] (a guest or pre-accounts device id is its own device). */
+fun RelayDeps.pingAccount(accountId: String) {
+    store.deviceIdsOf(accountId).forEach { pingDevice(it) }
+}
+
+/** Rings [deviceId]'s phone doorbell, if it has a push token (a send goes to one device). Never fails the caller. */
 fun RelayDeps.pingDevice(deviceId: String) {
     val token = store.device(deviceId)?.pushToken ?: return
     asyncScope.launch {

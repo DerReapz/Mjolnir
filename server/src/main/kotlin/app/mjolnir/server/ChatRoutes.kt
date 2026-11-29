@@ -35,21 +35,19 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 
 /**
- * After [deviceId] left [spaceId] (itself or removed by the admin): tells everyone who could see a changed or deleted chat,
- * plus the space admin, and every party whose invites went with it.
+ * After person [personId] left a space (themself or removed by the admin): tells everyone who could see a changed or
+ * deleted chat, plus the space admin, and every party whose invites went with it; each on every device.
  */
-fun emitLeftSpace(deps: RelayDeps, adminId: String, deviceId: String, chats: LeftSpaceResult) {
+fun emitLeftSpace(deps: RelayDeps, adminId: String, personId: String, chats: LeftSpaceResult) {
     chats.changed.forEach { (chatId, audience) ->
         val rev = deps.store.chat(chatId)?.rev ?: return@forEach
-        // The leaver's client drops the chat at once; everyone else just re-syncs.
-        (audience + adminId).toSet().forEach {
-            deps.hub.emit(it, if (it == deviceId) RelayEvent.ChatDeleted(chatId) else RelayEvent.ChatChanged(chatId, rev))
-        }
+        // The leaver's devices drop the chat at once; everyone else just re-syncs.
+        val others = (audience + adminId).toSet()
+        if (personId in others) deps.emitToPeople(listOf(personId), RelayEvent.ChatDeleted(chatId))
+        deps.emitToPeople(others - personId, RelayEvent.ChatChanged(chatId, rev))
     }
-    chats.deleted.forEach { (chatId, audience) ->
-        (audience + adminId).toSet().forEach { deps.hub.emit(it, RelayEvent.ChatDeleted(chatId)) }
-    }
-    chats.invites.forEach { deps.hub.emit(it, RelayEvent.ChatInvitesChanged) }
+    chats.deleted.forEach { (chatId, audience) -> deps.emitToPeople(audience + adminId, RelayEvent.ChatDeleted(chatId)) }
+    deps.emitToPeople(chats.invites, RelayEvent.ChatInvitesChanged)
 }
 
 private suspend fun ApplicationCall.error(status: HttpStatusCode, code: String) = respond(status, ErrorResponse(code))
@@ -67,10 +65,13 @@ private fun text(raw: String): String? =
 fun Route.chatRoutes(deps: RelayDeps) {
     val store = deps.store
 
-    /** The caller's view of a chat: it exists for them only as a member or as the space admin. */
+    /** The caller's view of a chat: it exists for them only as a member or as the space admin. [me] is the caller's person. */
     class Access(val chat: ChatRow, val me: String, val isAdmin: Boolean, val isMember: Boolean)
 
-    fun me(call: ApplicationCall) = call.principal<DevicePrincipal>()!!.deviceId
+    /** The calling person: every id in a chat (members, owner, authors, invites, receipts) is a person id. */
+    fun me(call: ApplicationCall) = call.principal<DevicePrincipal>()!!.personId
+
+    fun device(call: ApplicationCall) = call.principal<DevicePrincipal>()!!.deviceId
 
     fun adminOf(chat: ChatRow): String? = store.space(chat.spaceId)?.adminId
 
@@ -90,7 +91,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
         return Access(chat, me, isAdmin, isMember)
     }
 
-    fun peer(id: String): Peer = store.device(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC)
+    fun peer(id: String): Peer = store.person(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC)
 
     fun ChatMessageRow.toWire() = ChatMessage(
         id, chatId, peer(authorId), rev, sentAtMs, editedAtMs, deleted, deletedByAdmin, if (deleted) null else text, event, mentions, createdRev, attachments,
@@ -113,40 +114,44 @@ fun Route.chatRoutes(deps: RelayDeps) {
         return ChatInvite(row.id, chat.id, chat.name, store.space(chat.spaceId)?.name.orEmpty(), peer(row.inviteeId), peer(row.inviterId), row.state)
     }
 
-    /** Tells [to] that a chat changed; the rev is read after the change. */
+    /** Tells the people in [to] (on every device) that a chat changed; the rev is read after the change. */
     fun emitChanged(chatId: String, to: Collection<String>) {
         val rev = store.chat(chatId)?.rev ?: return
-        to.toSet().forEach { deps.hub.emit(it, RelayEvent.ChatChanged(chatId, rev)) }
+        deps.emitToPeople(to, RelayEvent.ChatChanged(chatId, rev))
     }
 
     /**
-     * A message change: event to members and admin, doorbell to the members other than [actor] who haven't muted the chat.
-     * The event to a member in [mentioned] says so, and its doorbell is rung whatever else is going on (mute included).
+     * A message change: event to members and admin (every device), doorbell to every device of the members other than
+     * [actor] (a person: none of their devices rings) who haven't muted the chat (mute is per person). The event to a
+     * member in [mentioned] says so, and their doorbell is rung whatever else is going on (mute included).
      */
     fun fanOut(chat: ChatRow, actor: String, mentioned: Set<String> = emptySet()) {
         val members = store.chatMembers(chat.id).map { it.id }
         val rev = store.chat(chat.id)?.rev ?: return
         val told = mentioned - actor
-        audience(chat).forEach { deps.hub.emit(it, RelayEvent.ChatChanged(chat.id, rev, mentioned = it in told)) }
-        members.filter { it != actor && (it in mentioned || !store.isMuted(chat.id, it)) }.forEach { deps.pingDevice(it) }
+        audience(chat).forEach { deps.emitToPeople(listOf(it), RelayEvent.ChatChanged(chat.id, rev, mentioned = it in told)) }
+        deps.pingPeople(members.filter { it != actor && (it in mentioned || !store.isMuted(chat.id, it)) })
     }
 
-    /** The mentions as a list of distinct device ids, or null unless every one is a current member of [chat]. */
+    /** The mentions as a list of distinct person ids, or null unless every one is a current member of [chat]. */
     fun validMentions(chat: ChatRow, ids: List<String>): List<String>? =
         ids.distinct().takeIf { list -> list.all { store.isChatMember(chat.id, it) } }
 
-    /** Receipts changed, not the chat: a rev-less event for everyone who shows them, other than the reporter. */
-    fun emitReceipts(chat: ChatRow, actor: String) {
+    /**
+     * Receipts changed, not the chat: a rev-less event for every device that shows them, other than the reporting
+     * [device] (the reporter's other devices hear it, so their unread state follows).
+     */
+    fun emitReceipts(chat: ChatRow, actor: String, device: String) {
         val rev = store.chat(chat.id)?.rev ?: return
         val changed = store.receipts(chat.id).filter { it.deviceId == actor }
-        (audience(chat) - actor).forEach { deps.hub.emit(it, RelayEvent.ChatChanged(chat.id, rev, receipts = changed)) }
+        deps.emitToPeople(audience(chat), RelayEvent.ChatChanged(chat.id, rev, receipts = changed), except = device)
     }
 
     fun emitInvites(chat: ChatRow, vararg others: String) {
-        (listOf(chat.ownerId) + others).toSet().forEach { deps.hub.emit(it, RelayEvent.ChatInvitesChanged) }
+        deps.emitToPeople(listOf(chat.ownerId) + others, RelayEvent.ChatInvitesChanged)
     }
 
-    fun emitInvites(parties: Collection<String>) = parties.toSet().forEach { deps.hub.emit(it, RelayEvent.ChatInvitesChanged) }
+    fun emitInvites(parties: Collection<String>) = deps.emitToPeople(parties, RelayEvent.ChatInvitesChanged)
 
     /** The invite and its chat, for a caller that is the chat's member, its space admin or the invitee; else 404. */
     suspend fun ApplicationCall.inviteAccess(): Triple<ChatInviteRow, ChatRow, String>? {
@@ -213,11 +218,12 @@ fun Route.chatRoutes(deps: RelayDeps) {
             val parties = store.inviteParties(a.chat.id)
             store.deleteChat(a.chat.id)
             freeChatBlobs(deps)
-            before.forEach { deps.hub.emit(it, RelayEvent.ChatDeleted(a.chat.id)) }
+            deps.emitToPeople(before, RelayEvent.ChatDeleted(a.chat.id))
             emitInvites(parties)
             call.respond(HttpStatusCode.NoContent)
         }
 
+        // Mute is per person: muting on one device mutes the chat on all of them.
         put("/v1/chats/{id}/mute") {
             val a = call.access() ?: return@put
             if (!a.isMember) return@put call.error(HttpStatusCode.Conflict, "not_member")
@@ -293,6 +299,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
             call.respondChat(a.chat.id, a.me)
         }
 
+        // `{deviceId}` names a person (a member's account id).
         delete("/v1/chats/{id}/members/{deviceId}") {
             val a = call.access() ?: return@delete
             if (call.refuseOpen(a.chat)) return@delete
@@ -311,9 +318,9 @@ fun Route.chatRoutes(deps: RelayDeps) {
                     // A member removed by the admin drops the chat at once; the admin may still see it, so they just re-sync.
                     val dropped = if (self || target == adminOf(a.chat)) emptySet() else setOf(target)
                     emitChanged(a.chat.id, before - dropped)
-                    dropped.forEach { deps.hub.emit(it, RelayEvent.ChatDeleted(a.chat.id)) }
+                    deps.emitToPeople(dropped, RelayEvent.ChatDeleted(a.chat.id))
                 }
-                Store.RemoveResult.LAST_MEMBER_DELETED -> before.forEach { deps.hub.emit(it, RelayEvent.ChatDeleted(a.chat.id)) }
+                Store.RemoveResult.LAST_MEMBER_DELETED -> deps.emitToPeople(before, RelayEvent.ChatDeleted(a.chat.id))
             }
             emitInvites(parties)
             call.respond(HttpStatusCode.NoContent)
@@ -351,7 +358,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
                 val mentions = validMentions(a.chat, req.mentions) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_mention")
                 val maxFile = deps.limits.maxChatFileBytes ?: deps.files.maxFileBytes
                 val row = try {
-                    store.postMessage(a.chat.id, a.me, body, deps.clock.nowMs(), mentions, req.attachments, maxFile)
+                    store.postMessage(a.chat.id, a.me, body, deps.clock.nowMs(), mentions, req.attachments, maxFile, uploaderId = device(call))
                 } catch (e: AttachmentsRejected) {
                     return@post if (e.tooLarge) call.error(HttpStatusCode.PayloadTooLarge, "too_large") else call.error(HttpStatusCode.BadRequest, "invalid_files")
                 } ?: return@post call.error(HttpStatusCode.Forbidden, "not_member")
@@ -386,7 +393,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
         post("/v1/chats/{id}/read") {
             val a = call.access() ?: return@post
             if (!a.isMember) return@post call.error(HttpStatusCode.Forbidden, "not_member")
-            if (store.markRead(a.chat.id, a.me, call.receive<ReadRequest>().rev, deps.clock.nowMs())) emitReceipts(a.chat, a.me)
+            if (store.markRead(a.chat.id, a.me, call.receive<ReadRequest>().rev, deps.clock.nowMs())) emitReceipts(a.chat, a.me, device(call))
             call.respond(HttpStatusCode.NoContent)
         }
 
@@ -399,7 +406,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
         post("/v1/chats/{id}/seen") {
             val a = call.access() ?: return@post
             if (!a.isMember) return@post call.error(HttpStatusCode.Forbidden, "not_member")
-            if (store.markSeen(a.chat.id, a.me, call.receive<SeenRequest>().rev, deps.clock.nowMs())) emitReceipts(a.chat, a.me)
+            if (store.markSeen(a.chat.id, a.me, call.receive<SeenRequest>().rev, deps.clock.nowMs())) emitReceipts(a.chat, a.me, device(call))
             call.respond(HttpStatusCode.NoContent)
         }
     }

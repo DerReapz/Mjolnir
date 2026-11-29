@@ -59,8 +59,8 @@ class SpaceRoutesTest {
         assertEquals(HttpStatusCode.BadRequest, createSpaceResponse(a, "   ").status)
         assertEquals(HttpStatusCode.BadRequest, createSpaceResponse(a, "x".repeat(41)).status)
         val s = createSpace(a, " Friends ")
-        assertEquals("Friends", s.name); assertEquals(a.deviceId, s.adminId)
-        assertEquals(listOf(a.deviceId), s.members.map { it.deviceId })
+        assertEquals("Friends", s.name); assertEquals(accountOf(a), s.adminId)
+        assertEquals(listOf(accountOf(a)), s.members.map { it.deviceId })
         assertEquals(listOf(s), spaces(a))
     }
 
@@ -68,16 +68,16 @@ class SpaceRoutesTest {
         val a = register("A"); val b = register("B"); val c = register("C")
         val s = createSpace(a); join(a, s, b); join(a, s, c)
         assertEquals(HttpStatusCode.Forbidden, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(b.token) }.status)
-        assertEquals(HttpStatusCode.Forbidden, client.delete("/v1/spaces/${s.id}/members/${c.deviceId}") { bearerAuth(b.token) }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.delete("/v1/spaces/${s.id}/members/${accountOf(c)}") { bearerAuth(b.token) }.status)
         assertEquals(HttpStatusCode.Forbidden, client.patch("/v1/spaces/${s.id}") {
             bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(RenameSpaceRequest("Mine"))
         }.status)
         assertEquals(HttpStatusCode.Forbidden, client.delete("/v1/spaces/${s.id}") { bearerAuth(b.token) }.status)
         assertEquals(HttpStatusCode.Forbidden, client.post("/v1/spaces/${s.id}/admin") {
-            bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(b.deviceId))
+            bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(accountOf(b)))
         }.status)
         val after = spaces(a).single()
-        assertEquals("Friends", after.name); assertEquals(a.deviceId, after.adminId); assertEquals(3, after.members.size)
+        assertEquals("Friends", after.name); assertEquals(accountOf(a), after.adminId); assertEquals(3, after.members.size)
     }
 
     @Test fun nonMemberGets404OnEverySpaceRoute() = relayTest {
@@ -86,13 +86,13 @@ class SpaceRoutesTest {
         val json = ContentType.Application.Json
         assertEquals(HttpStatusCode.NotFound, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(out.token) }.status)
         assertEquals(HttpStatusCode.NotFound, client.delete("/v1/spaces/${s.id}") { bearerAuth(out.token) }.status)
-        assertEquals(HttpStatusCode.NotFound, client.delete("/v1/spaces/${s.id}/members/${a.deviceId}") { bearerAuth(out.token) }.status)
+        assertEquals(HttpStatusCode.NotFound, client.delete("/v1/spaces/${s.id}/members/${accountOf(a)}") { bearerAuth(out.token) }.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/v1/spaces/${s.id}/takeover") { bearerAuth(out.token) }.status)
         assertEquals(HttpStatusCode.NotFound, client.patch("/v1/spaces/${s.id}") {
             bearerAuth(out.token); contentType(json); setBody(RenameSpaceRequest("X"))
         }.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/v1/spaces/${s.id}/admin") {
-            bearerAuth(out.token); contentType(json); setBody(TransferAdminRequest(out.deviceId))
+            bearerAuth(out.token); contentType(json); setBody(TransferAdminRequest(accountOf(out)))
         }.status)
         assertTrue(spaces(out).isEmpty())
     }
@@ -107,16 +107,16 @@ class SpaceRoutesTest {
         assertEquals(HttpStatusCode.BadRequest, client.patch("/v1/spaces/${s.id}") {
             bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(RenameSpaceRequest(""))
         }.status)
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${b.deviceId}") { bearerAuth(a.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${accountOf(b)}") { bearerAuth(a.token) }.status)
         assertTrue(spaces(b).isEmpty())
-        assertEquals(HttpStatusCode.NotFound, client.delete("/v1/spaces/${s.id}/members/${b.deviceId}") { bearerAuth(a.token) }.status)
+        assertEquals(HttpStatusCode.NotFound, client.delete("/v1/spaces/${s.id}/members/${accountOf(b)}") { bearerAuth(a.token) }.status)
     }
 
     @Test fun memberCanLeaveItself() = relayTest {
         val a = register("A"); val b = register("B")
         val s = createSpace(a); join(a, s, b)
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${b.deviceId}") { bearerAuth(b.token) }.status)
-        assertEquals(listOf(a.deviceId), spaces(a).single().members.map { it.deviceId })
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${accountOf(b)}") { bearerAuth(b.token) }.status)
+        assertEquals(listOf(accountOf(a)), spaces(a).single().members.map { it.deviceId })
     }
 
     @Test fun joinFlowAddsMemberAndNotifiesAll() = relayTest {
@@ -137,7 +137,7 @@ class SpaceRoutesTest {
             assertEquals(RelayEvent.SpaceChanged(s.id), eb.next())
             assertEquals(RelayEvent.SpaceChanged(s.id), ec.next())
         } } }
-        assertEquals(setOf(a.deviceId, b.deviceId, c.deviceId), spaces(c).single().members.map { it.deviceId }.toSet())
+        assertEquals(setOf(accountOf(a), accountOf(b), accountOf(c)), spaces(c).single().members.map { it.deviceId }.toSet())
         // Joining a space does not pair the devices.
         assertFalse(store.areLinked(a.deviceId, c.deviceId))
     }
@@ -163,16 +163,13 @@ class SpaceRoutesTest {
         val a = register("A"); val b = register("B")
         val s = createSpace(a)
         val invite = inviteCode(a, s.id)
-        val pairing = createCode(a)
-        assertEquals(HttpStatusCode.BadRequest, claimStatus(b, invite)) // default expect = PAIRING
-        assertEquals("wrong_kind_space", client.post("/v1/pairings/claim") {
+        // An app still asking for a device pairing code (the default expect) is told it is a space invite.
+        val r = client.post("/v1/pairings/claim") {
             bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(ClaimRequest(invite))
-        }.body<ErrorResponse>().error)
-        val r = claimInvite(b, pairing)
-        assertEquals(HttpStatusCode.BadRequest, r.status); assertEquals("wrong_kind_pairing", r.body<ErrorResponse>().error)
-        // A wrong-kind attempt must not consume either code.
+        }
+        assertEquals(HttpStatusCode.BadRequest, r.status); assertEquals("wrong_kind_space", r.body<ErrorResponse>().error)
+        // A wrong-kind attempt must not consume the code.
         assertEquals(HttpStatusCode.Accepted, claimInvite(b, invite).status)
-        assertEquals(HttpStatusCode.Accepted, claimStatus(register("C"), pairing))
     }
 
     @Test fun alreadyMember() = relayTest {
@@ -215,43 +212,41 @@ class SpaceRoutesTest {
         val d = register("D")
         val code2 = inviteCode(a, s.id)
         assertEquals(HttpStatusCode.OK, client.post("/v1/spaces/${s.id}/admin") {
-            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(b.deviceId))
+            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(accountOf(b)))
         }.status)
         assertEquals(HttpStatusCode.NotFound, claimInvite(d, code2).status)
         assertEquals(HttpStatusCode.NotFound, accept(a, pending.pairingId))
         assertTrue(spaces(c).isEmpty())
     }
 
-    @Test fun peersListsSpaceMembersOncePerSpaceAndPairedOnlyOnce() = relayTest {
-        val me = register("Me"); val p = register("Paired"); val x = register("X"); val y = register("Y"); val z = register("Z")
-        pair(me, p)
+    @Test fun peersListsEachDeviceOnceUnderItsFirstSpaceByName() = relayTest {
+        val me = register("Me"); val mine = secondDevice(me, "My PC"); val x = register("X"); val y = register("Y"); val z = register("Z")
         val s1 = createSpace(me, "One"); val s2 = createSpace(me, "Two")
-        join(me, s1, p); join(me, s1, x); join(me, s2, x); join(me, s2, y)
+        join(me, s1, x); join(me, s2, x); join(me, s2, y)
         createSpace(z, "Other") // I am not in it
         val peers = peers(me)
         assertEquals(
             setOf(
-                Peer(p.deviceId, "Paired", DeviceKind.PHONE),
-                Peer(x.deviceId, "X", DeviceKind.PHONE, SpaceRef(s1.id, "One")),
-                Peer(x.deviceId, "X", DeviceKind.PHONE, SpaceRef(s2.id, "Two")),
-                Peer(y.deviceId, "Y", DeviceKind.PHONE, SpaceRef(s2.id, "Two")),
+                Peer(mine.deviceId, "My PC", DeviceKind.PC, username = usernameOf(me), accountId = accountOf(me)),
+                Peer(x.deviceId, "X", DeviceKind.PHONE, SpaceRef(s1.id, "One"), username = usernameOf(x), accountId = accountOf(x)),
+                Peer(y.deviceId, "Y", DeviceKind.PHONE, SpaceRef(s2.id, "Two"), username = usernameOf(y), accountId = accountOf(y)),
             ),
             peers.toSet(),
         )
-        assertEquals(4, peers.size)
+        assertEquals(3, peers.size)
         assertTrue(peers.none { it.deviceId == me.deviceId || it.deviceId == z.deviceId })
     }
 
-    @Test fun peersListSpacesInCreationOrderNotJoinOrder() = relayTest {
+    @Test fun peersUseTheFirstSpaceByNameNotByCreationOrJoin() = relayTest {
         val me = register("Me"); val d = register("D")
-        val a = createSpace(d, "A")          // created first
+        val b = createSpace(d, "B")          // created first
         clock.now += 1_000
-        val b = createSpace(me, "B")         // created second, but I joined it first
+        val a = createSpace(me, "A")         // created second, but I joined it first
         clock.now += 1_000
-        join(d, a, me)
-        join(me, b, d)
-        assertEquals(listOf("A", "B"), peers(me).map { it.space!!.name })
-        assertEquals(listOf("A", "B"), spaces(me).map { it.name })
+        join(me, a, d)
+        join(d, b, me)
+        assertEquals(listOf("A"), peers(me).map { it.space!!.name })
+        assertEquals(listOf("B", "A"), spaces(me).map { it.name }) // spaces stay in creation order
     }
 
     @Test fun unpairSpaceOnlyPeerIs404() = relayTest {
@@ -283,12 +278,11 @@ class SpaceRoutesTest {
         assertTrue(inbox(b).isEmpty()); assertTrue(inbox(c).isEmpty())
     }
 
-    @Test fun spaceIdOnPairedSendMustStillBeSharedSpace() = relayTest {
-        val a = register("A"); val b = register("B"); val c = register("C")
-        pair(a, b)
+    @Test fun spaceIdOnOwnDeviceSendMustStillBeSharedSpace() = relayTest {
+        val a = register("A"); val a2 = secondDevice(a); val c = register("C")
         val other = createSpace(c, "Other")
-        assertEquals(HttpStatusCode.Forbidden, sendIn(a, b.deviceId, other.id).status)
-        assertEquals(HttpStatusCode.Accepted, sendIn(a, b.deviceId, null).status)
+        assertEquals(HttpStatusCode.Forbidden, sendIn(a, a2.deviceId, other.id).status)
+        assertEquals(HttpStatusCode.Accepted, sendIn(a, a2.deviceId, null).status)
     }
 
     @Test fun cannotSendToSelfThroughSpace() = relayTest {
@@ -301,7 +295,7 @@ class SpaceRoutesTest {
         val a = register("A"); val b = register("B")
         val s = createSpace(a); join(a, s, b)
         assertEquals(HttpStatusCode.Accepted, sendIn(b, a.deviceId, s.id).status)
-        client.delete("/v1/spaces/${s.id}/members/${b.deviceId}") { bearerAuth(a.token) }
+        client.delete("/v1/spaces/${s.id}/members/${accountOf(b)}") { bearerAuth(a.token) }
         assertEquals(HttpStatusCode.Forbidden, sendIn(b, a.deviceId, s.id).status)
         assertEquals(HttpStatusCode.Forbidden, sendIn(a, b.deviceId, s.id).status)
     }
@@ -316,19 +310,19 @@ class SpaceRoutesTest {
     @Test fun deliveryCarriesSpace() = relayTest {
         val a = register("A", DeviceKind.PC); val b = register("B")
         val s = createSpace(a); join(a, s, b)
-        pair(a, b)
+        val a2 = secondDevice(a)
         withEvents(a) {
             val sent = sendIn(b, a.deviceId, s.id).body<SendResponse>()
             val ev = assertIs<RelayEvent.DeliveryArrived>(next())
             assertEquals(SpaceRef(s.id, "Friends"), ev.delivery.space); assertEquals(sent.deliveryId, ev.delivery.id)
         }
         assertEquals(SpaceRef(s.id, "Friends"), inbox(a).single().space)
-        // A paired send without spaceId carries no label.
-        send(b, a.deviceId, listOf(Tab("https://b.com")))
+        // A send from one's own device carries no label.
+        send(a2, a.deviceId, listOf(Tab("https://b.com")))
         assertEquals(listOf(SpaceRef(s.id, "Friends"), null), inbox(a).map { it.space })
         // The label is the name at send time and survives leaving and renaming.
         client.patch("/v1/spaces/${s.id}") { bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(RenameSpaceRequest("Crew")) }
-        client.delete("/v1/spaces/${s.id}/members/${b.deviceId}") { bearerAuth(a.token) }
+        client.delete("/v1/spaces/${s.id}/members/${accountOf(b)}") { bearerAuth(a.token) }
         assertEquals(SpaceRef(s.id, "Friends"), inbox(a).first().space)
     }
 
@@ -352,15 +346,15 @@ class SpaceRoutesTest {
     @Test fun adminLeaveRefused() = relayTest {
         val a = register("A"); val b = register("B")
         val s = createSpace(a); join(a, s, b)
-        val r = client.delete("/v1/spaces/${s.id}/members/${a.deviceId}") { bearerAuth(a.token) }
+        val r = client.delete("/v1/spaces/${s.id}/members/${accountOf(a)}") { bearerAuth(a.token) }
         assertEquals(HttpStatusCode.Conflict, r.status); assertEquals("admin_must_transfer", r.body<ErrorResponse>().error)
         assertEquals(2, spaces(a).single().members.size)
         // After handing over, the old admin can leave.
         val t = client.post("/v1/spaces/${s.id}/admin") {
-            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(b.deviceId))
+            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(accountOf(b)))
         }
-        assertEquals(b.deviceId, t.body<Space>().adminId)
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${a.deviceId}") { bearerAuth(a.token) }.status)
+        assertEquals(accountOf(b), t.body<Space>().adminId)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${accountOf(a)}") { bearerAuth(a.token) }.status)
         assertEquals(HttpStatusCode.Created, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(b.token) }.status)
         assertEquals(HttpStatusCode.NotFound, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(a.token) }.status)
     }
@@ -369,9 +363,9 @@ class SpaceRoutesTest {
         val a = register("A"); val out = register("Out")
         val s = createSpace(a)
         assertEquals(HttpStatusCode.NotFound, client.post("/v1/spaces/${s.id}/admin") {
-            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(out.deviceId))
+            bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(TransferAdminRequest(accountOf(out)))
         }.status)
-        assertEquals(a.deviceId, spaces(a).single().adminId)
+        assertEquals(accountOf(a), spaces(a).single().adminId)
     }
 
     @Test fun takeoverOnlyAfter30Days() = relayTest {
@@ -383,7 +377,7 @@ class SpaceRoutesTest {
         assertEquals(HttpStatusCode.Conflict, client.post("/v1/spaces/${s.id}/takeover") { bearerAuth(b.token) }.status)
         clock.now += 61_000 // b's own touch refreshed b; a stays silent
         val ok = client.post("/v1/spaces/${s.id}/takeover") { bearerAuth(b.token) }
-        assertEquals(HttpStatusCode.OK, ok.status); assertEquals(b.deviceId, ok.body<Space>().adminId)
+        assertEquals(HttpStatusCode.OK, ok.status); assertEquals(accountOf(b), ok.body<Space>().adminId)
         // The deposed admin is an ordinary member now.
         assertEquals(HttpStatusCode.Forbidden, client.post("/v1/spaces/${s.id}/invites") { bearerAuth(a.token) }.status)
     }
@@ -415,7 +409,7 @@ class SpaceRoutesTest {
             val r = client.post("/v1/spaces/${s.id}/takeover") { bearerAuth(b.token) }
             assertEquals(HttpStatusCode.Conflict, r.status); assertEquals("admin_active", r.body<ErrorResponse>().error)
         }
-        assertEquals(a.deviceId, spaces(b).single().adminId)
+        assertEquals(accountOf(a), spaces(b).single().adminId)
     }
 
     @Test fun liveConnectionBlocksTakeoverEvenWithStaleLastSeen() = relayTest {
@@ -447,7 +441,7 @@ class SpaceRoutesTest {
         assertEquals(2, spaces(a).single().members.size)
     }
 
-    @Test fun spaceLimit() = relayTest(limits = RelayLimits(maxSpacesPerDevice = 2)) {
+    @Test fun spaceLimit() = relayTest(limits = RelayLimits(maxSpacesPerAccount = 2)) {
         val a = register("A"); val b = register("B")
         createSpace(a, "1"); createSpace(a, "2")
         val r = createSpaceResponse(a, "3")
@@ -472,7 +466,7 @@ class SpaceRoutesTest {
         val a = register("A"); val b = register("B"); val c = register("C")
         val s = createSpace(a); join(a, s, b); join(a, s, c)
         withEvents(b) { val eb = this; withEvents(c) { val ec = this
-            client.delete("/v1/spaces/${s.id}/members/${c.deviceId}") { bearerAuth(a.token) }
+            client.delete("/v1/spaces/${s.id}/members/${accountOf(c)}") { bearerAuth(a.token) }
             assertEquals(RelayEvent.SpaceChanged(s.id), ec.next()) // the removed device itself
             assertEquals(RelayEvent.SpaceChanged(s.id), eb.next())
         } }
@@ -486,13 +480,13 @@ class SpaceRoutesTest {
         val a = register("A"); val b = register("B"); val c = register("C")
         val s = createSpace(a); join(a, s, b); join(a, s, c)
         withEvents(a) { val ea = this; withEvents(c) { val ec = this
-            assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${c.deviceId}") { bearerAuth(c.token) }.status)
+            assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${s.id}/members/${accountOf(c)}") { bearerAuth(c.token) }.status)
             assertEquals(RelayEvent.SpaceChanged(s.id), ec.next())
             assertEquals(RelayEvent.SpaceChanged(s.id), ea.next())
         } }
     }
 
-    @Test fun joinerSpaceLimitHoldsAtAccept() = relayTest(limits = RelayLimits(maxSpacesPerDevice = 2)) {
+    @Test fun joinerSpaceLimitHoldsAtAccept() = relayTest(limits = RelayLimits(maxSpacesPerAccount = 2)) {
         val a = register("A"); val b = register("B"); val j = register("J")
         val s1 = createSpace(a, "1"); val s2 = createSpace(a, "2"); val s3 = createSpace(b, "3")
         val c1 = claimInvite(j, inviteCode(a, s1.id)).body<ClaimResponse>()
@@ -506,11 +500,12 @@ class SpaceRoutesTest {
     }
 
     @Test fun acceptInviteOfVanishedClaimerIsNotFound() = relayTest {
-        val a = register("A"); val j = register("J")
+        val a = register("A")
         val s = createSpace(a)
-        val claim = claimInvite(j, inviteCode(a, s.id)).body<ClaimResponse>()
-        store.deleteDevice(j.deviceId)
-        assertEquals(HttpStatusCode.NotFound, accept(a, claim.pairingId))
+        val code = inviteCode(a, s.id)
+        // A claim by someone who is neither an account nor a device any more.
+        val row = assertNotNull(store.claimPairing(code, "gone", clock.now))
+        assertEquals(HttpStatusCode.NotFound, accept(a, row.id))
         assertEquals(1, spaces(a).single().members.size)
     }
 
@@ -552,8 +547,8 @@ class SpaceRoutesTest {
         // A space from before open channels: no chats, default channel not made yet.
         java.sql.DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
             c.createStatement().use {
-                it.executeUpdate("INSERT INTO spaces(id,name,admin_id,created_at) VALUES('old','Old','${a.id}',5)")
-                it.executeUpdate("INSERT INTO space_members(space_id,device_id,joined_at) VALUES('old','${a.id}',5)")
+                it.executeUpdate("INSERT INTO spaces(id,name,admin_id,created_at) VALUES('old','Old','acct-a',5)")
+                it.executeUpdate("INSERT INTO space_members(space_id,device_id,joined_at) VALUES('old','acct-a',5)")
             }
         }
         relayTest(store = st) {

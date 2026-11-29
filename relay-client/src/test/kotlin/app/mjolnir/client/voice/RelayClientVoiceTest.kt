@@ -64,7 +64,7 @@ class RelayClientVoiceTest {
         assertEquals("Lounge", lounge.name); assertEquals(spaceId, lounge.spaceId)
         assertEquals(8, lounge.maxParticipants, "the relay's default MJOLNIR_MAX_VOICE")
         val games = b.api.createVoiceRoom(spaceId, "Games")
-        assertEquals(b.id, games.creatorId)
+        assertEquals(b.accountId, games.creatorId)
         assertEquals(listOf("Lounge", "Games"), a.api.voiceRooms(spaceId).map { it.name })
         assertEquals("Board games", b.api.renameVoiceRoom(games.id, "Board games").name)
         assertKind(RelayErrorKind.NOT_PAIRED) { b.api.renameVoiceRoom(lounge.id, "Mine") } // 403 not_owner

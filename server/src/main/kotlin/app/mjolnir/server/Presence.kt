@@ -24,15 +24,21 @@ class PresenceWatch {
     fun offlinePending(deviceId: String): Boolean = pending.containsKey(deviceId)
 }
 
-/** The devices that share any space with [deviceId], without itself: the only ones told about its presence. */
-fun RelayDeps.coMembers(deviceId: String): Set<String> =
-    store.spacesOf(deviceId).flatMapTo(mutableSetOf()) { s -> store.members(s.id).map { it.id } } - deviceId
+/** The devices of the members (people) of [spaceId]. Presence is still per device; it becomes per person later. */
+internal fun RelayDeps.memberDevices(spaceId: String): Set<String> =
+    store.members(spaceId).flatMapTo(HashSet()) { store.deviceIdsOf(it.id) }
 
-/** The voice room [deviceId] is in and the members of that room's space (the only ones who may learn it), if any. */
+/** The devices of the people that share any space with [deviceId]'s person, without that person's own: the only ones told about its presence. */
+fun RelayDeps.coMembers(deviceId: String): Set<String> {
+    val person = store.device(deviceId)?.accountId ?: deviceId
+    return store.spacesOf(person).flatMapTo(mutableSetOf()) { s -> memberDevices(s.id) } - store.deviceIdsOf(person).toSet() - deviceId
+}
+
+/** The voice room [deviceId] is in and the devices of the members of that room's space (the only ones who may learn it), if any. */
 private fun RelayDeps.voiceRoomOf(deviceId: String): Pair<String, Set<String>>? {
     val roomId = voice.roomOf(deviceId) ?: return null
     val room = store.voiceRoom(roomId) ?: return null
-    return roomId to store.members(room.spaceId).mapTo(HashSet()) { it.id }
+    return roomId to memberDevices(room.spaceId)
 }
 
 /** [deviceId]'s voice room as a member of [spaceId] sees it: set only when the room belongs to that space. */
@@ -68,7 +74,7 @@ fun RelayDeps.onVoiceChanged(deviceId: String, spaceIds: Collection<String>, was
         if (!online) store.setLastSeen(deviceId, clock.nowMs())
         val coMembers = coMembers(deviceId)
         val to = if (!eventOnline && inVoice != wasInVoice) coMembers
-            else spaceIds.toSet().flatMapTo(HashSet()) { s -> store.members(s).map { it.id } }.filter { it in coMembers }
+            else spaceIds.toSet().flatMapTo(HashSet()) { s -> memberDevices(s) }.filter { it in coMembers }
         emitPresence(deviceId, online, if (online) null else store.lastSeen(deviceId), to)
     }
 }

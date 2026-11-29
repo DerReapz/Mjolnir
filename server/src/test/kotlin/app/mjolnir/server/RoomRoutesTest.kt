@@ -342,11 +342,8 @@ class RoomRoutesTest {
         assertEquals(HttpStatusCode.Forbidden, accept.status); assertEquals("guest", accept.error())
         assertEquals(1, store.members(space.id).size)
 
-        // Likewise a pairing code: a guest is never linked to anyone but its owner.
-        val pairCode = createCode(admin)
-        val pairRow = assertNotNull(store.claimPairing(pairCode, guest.deviceId, clock.now))
-        val pairAccept = client.post("/v1/pairings/${pairRow.id}/accept") { bearerAuth(admin.token) }
-        assertEquals(HttpStatusCode.Forbidden, pairAccept.status); assertEquals("guest", pairAccept.error())
+        // And no other code makes a guest anyone's peer: device pairing is gone.
+        assertEquals(HttpStatusCode.Gone, client.post("/v1/pairings") { bearerAuth(admin.token) }.status)
         assertFalse(store.areLinked(admin.deviceId, guest.deviceId))
 
         val room = openRoomResponse(guest)

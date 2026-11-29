@@ -21,7 +21,7 @@ class RelayClientSpacesTest {
     @Test fun createListRenameDelete() = clientTest {
         val admin = newDevice("Admin", DeviceKind.PC)
         val space = admin.api.createSpace("Friends")
-        assertEquals("Friends", space.name); assertEquals(admin.id, space.adminId)
+        assertEquals("Friends", space.name); assertEquals(admin.accountId, space.adminId)
         assertEquals(listOf(space.id), admin.api.spaces().map { it.id })
         assertEquals("Crew", admin.api.renameSpace(space.id, "Crew").name)
         assertEquals("Crew", admin.api.spaces().single().name)
@@ -39,7 +39,7 @@ class RelayClientSpacesTest {
         val admin = newDevice("Admin", DeviceKind.PC); val guest = newDevice("Sam", DeviceKind.PHONE)
         val space = admin.api.createSpace("Friends")
         join(admin, space.id, guest)
-        assertEquals(setOf(admin.id, guest.id), admin.api.spaces().single().members.map { it.deviceId }.toSet())
+        assertEquals(setOf(admin.accountId, guest.accountId), admin.api.spaces().single().members.map { it.deviceId }.toSet())
         val entry = guest.api.peers().single()
         assertEquals(admin.id, entry.deviceId); assertEquals(space.id, entry.space?.id)
         guest.api.send(admin.id, listOf(Tab("https://a.com")), spaceId = space.id)
@@ -69,14 +69,15 @@ class RelayClientSpacesTest {
         val space = admin.api.createSpace("Friends")
         join(admin, space.id, a); join(admin, space.id, b)
         // A plain member cannot remove another member (403 -> NOT_PAIRED).
-        assertKind(RelayErrorKind.NOT_PAIRED) { a.api.removeMember(space.id, b.id) }
-        admin.api.removeMember(space.id, b.id)
+        assertKind(RelayErrorKind.NOT_PAIRED) { a.api.removeMember(space.id, b.accountId) }
+        admin.api.removeMember(space.id, b.accountId)
         assertTrue(b.api.spaces().isEmpty())
         // The admin cannot just leave (409 admin_must_transfer).
-        val e = runCatching { admin.api.leaveSpace(space.id) }.exceptionOrNull() as RelayException
+        val e = runCatching { admin.api.removeMember(space.id, admin.accountId) }.exceptionOrNull() as RelayException
         assertEquals("admin_must_transfer", e.message)
-        assertEquals(a.id, admin.api.transferAdmin(space.id, a.id).adminId)
-        admin.api.leaveSpace(space.id)
+        assertEquals(a.accountId, admin.api.transferAdmin(space.id, a.accountId).adminId)
+        // Members are people now; the client's leaveSpace still names this device, so leave by the account id.
+        admin.api.removeMember(space.id, admin.accountId)
         assertTrue(admin.api.spaces().isEmpty())
         // The admin was seen just now, so taking over is refused.
         val t = runCatching { a.api.takeOverAdmin(space.id) }.exceptionOrNull() as RelayException

@@ -18,7 +18,6 @@ import app.mjolnir.protocol.ClaimResponse
 import app.mjolnir.protocol.ErrorResponse
 import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.PairingCode
-import app.mjolnir.protocol.PairingCodeResponse
 import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.PairingStatus
 import app.mjolnir.protocol.RelayEvent
@@ -46,11 +45,9 @@ fun Route.pairingRoutes(deps: RelayDeps) {
     val hub = deps.hub
 
     authenticate("device") {
+        // Device pairing went with accounts: one's own devices reach each other by signing in, others through a space.
         post("/v1/pairings") {
-            val me = call.me()
-            val now = deps.clock.nowMs()
-            val row = store.createPairing(me.deviceId, PairingCode.generate(), now)
-            call.respond(HttpStatusCode.Created, PairingCodeResponse(row.code, row.expiresAtMs))
+            call.respond(HttpStatusCode.Gone, ErrorResponse("pairing_removed"))
         }
 
         rateLimit(ClaimLimit) {
@@ -60,8 +57,10 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 val req = call.receive<ClaimRequest>()
                 val code = PairingCode.normalize(req.code) ?: return@post call.notFound()
                 val now = deps.clock.nowMs()
-                val open = store.openPairingByCode(code, now) ?: return@post call.notFound()
-                if (open.ownerId == me.deviceId) {
+                // Only space invites are left; a pairing code from before accounts is dead.
+                val open = store.openPairingByCode(code, now)?.takeIf { it.kind == CodeKind.SPACE_INVITE } ?: return@post call.notFound()
+                val person = me.personId
+                if (open.ownerId == person) {
                     return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("own_code"))
                 }
                 if (req.expect != open.kind) {
@@ -74,30 +73,32 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                     val s = open.spaceId?.let { store.space(it) }
                     if (s == null || s.adminId != open.ownerId) return@post call.notFound()
                     space = s.toRef()
-                    if (store.members(s.id).any { it.id == me.deviceId }) {
+                    if (store.members(s.id).any { it.id == person }) {
                         return@post call.respond(HttpStatusCode.Conflict, ErrorResponse("already_member", s.name))
                     }
-                    if (store.spacesOf(me.deviceId).size >= deps.limits.maxSpacesPerDevice) {
+                    if (store.spacesOf(person).size >= deps.limits.maxSpacesPerAccount) {
                         return@post call.respond(HttpStatusCode.Conflict, ErrorResponse("space_limit"))
                     }
                     if (store.members(s.id).size >= deps.limits.maxMembersPerSpace) {
                         return@post call.respond(HttpStatusCode.Conflict, ErrorResponse("member_limit"))
                     }
                 }
-                val row = store.claimPairing(code, me.deviceId, now) ?: return@post call.notFound()
-                val owner = store.device(row.ownerId) ?: return@post call.notFound()
-                hub.emit(row.ownerId, RelayEvent.PairRequested(row.id, DeviceRow(me.deviceId, me.name, me.kind, null).toPeer(), space))
+                // Claimer and owner of a space invite are people: the request shows the person, on every device of the admin.
+                val row = store.claimPairing(code, person, now) ?: return@post call.notFound()
+                val owner = store.person(row.ownerId) ?: return@post call.notFound()
+                val from = store.person(person)?.toPeer() ?: DeviceRow(me.deviceId, me.name, me.kind, null).toPeer()
+                deps.emitToPeople(listOf(row.ownerId), RelayEvent.PairRequested(row.id, from, space))
                 call.respond(HttpStatusCode.Accepted, ClaimResponse(row.id, owner.toPeer(), row.kind, space))
             }
         }
 
         get("/v1/pairings/{id}") {
-            val me = call.me()
+            val me = call.me().personId
             val row = store.pairing(call.parameters["id"]!!)
-            if (row == null || (row.ownerId != me.deviceId && row.claimerId != me.deviceId)) return@get call.notFound()
+            if (row == null || (row.ownerId != me && row.claimerId != me)) return@get call.notFound()
             val state = effectiveState(row, deps.clock.nowMs())
-            val otherId = if (row.ownerId == me.deviceId) row.claimerId else row.ownerId
-            val peer = if (state == PairingState.ACCEPTED) otherId?.let { store.device(it)?.toPeer() } else null
+            val otherId = if (row.ownerId == me) row.claimerId else row.ownerId
+            val peer = if (state == PairingState.ACCEPTED) otherId?.let { store.person(it)?.toPeer() } else null
             val space = if (row.kind == CodeKind.SPACE_INVITE) row.spaceId?.let { store.space(it)?.toRef() } else null
             call.respond(PairingStatus(state, peer, space))
         }
@@ -105,7 +106,7 @@ fun Route.pairingRoutes(deps: RelayDeps) {
         post("/v1/pairings/{id}/accept") {
             val me = call.me()
             val id = call.parameters["id"]!!
-            val result = store.resolvePairing(id, me.deviceId, accept = true, nowMs = deps.clock.nowMs(), maxMembers = deps.limits.maxMembersPerSpace, maxSpaces = deps.limits.maxSpacesPerDevice)
+            val result = store.resolvePairing(id, me.personId, accept = true, nowMs = deps.clock.nowMs(), maxMembers = deps.limits.maxMembersPerSpace, maxSpaces = deps.limits.maxSpacesPerAccount)
             when (result) {
                 Store.Resolved.NOT_FOUND -> call.notFound()
                 Store.Resolved.FULL -> call.respond(HttpStatusCode.Conflict, ErrorResponse("member_limit"))
@@ -114,19 +115,12 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 Store.Resolved.GUEST -> call.respond(HttpStatusCode.Forbidden, ErrorResponse("guest"))
                 Store.Resolved.ALREADY_ACCEPTED -> call.respond(HttpStatusCode.NoContent)
                 Store.Resolved.WON -> {
-                    val row = store.pairing(id)!!
-                    if (row.kind == CodeKind.SPACE_INVITE) {
-                        emitSpaceChanged(deps, row.spaceId!!)
-                        // The joiner is now in every open chat; the MemberJoined entry moved each one's rev for all its members.
-                        for (chat in store.openChatsIn(row.spaceId)) {
-                            val rev = store.chat(chat.id)?.rev ?: continue
-                            store.chatMembers(chat.id).forEach { hub.emit(it.id, RelayEvent.ChatChanged(chat.id, rev)) }
-                        }
-                    } else {
-                        val owner = store.device(row.ownerId) ?: return@post call.notFound()
-                        val claimer = store.device(row.claimerId!!) ?: return@post call.notFound()
-                        hub.emit(owner.id, RelayEvent.Paired(claimer.toPeer()))
-                        hub.emit(claimer.id, RelayEvent.Paired(owner.toPeer()))
+                    val row = store.pairing(id)!! // WON is only ever a space invite
+                    emitSpaceChanged(deps, row.spaceId!!)
+                    // The joiner is now in every open chat; the MemberJoined entry moved each one's rev for all its members.
+                    for (chat in store.openChatsIn(row.spaceId)) {
+                        val rev = store.chat(chat.id)?.rev ?: continue
+                        deps.emitToPeople(store.chatMembers(chat.id).map { it.id }, RelayEvent.ChatChanged(chat.id, rev))
                     }
                     call.respond(HttpStatusCode.NoContent)
                 }
@@ -135,7 +129,7 @@ fun Route.pairingRoutes(deps: RelayDeps) {
 
         post("/v1/pairings/{id}/reject") {
             val me = call.me()
-            when (store.resolvePairing(call.parameters["id"]!!, me.deviceId, accept = false, nowMs = deps.clock.nowMs())) {
+            when (store.resolvePairing(call.parameters["id"]!!, me.personId, accept = false, nowMs = deps.clock.nowMs())) {
                 Store.Resolved.NOT_FOUND, Store.Resolved.ALREADY_ACCEPTED, Store.Resolved.FULL, Store.Resolved.SPACE_LIMIT,
                 Store.Resolved.GUEST -> call.notFound()
                 Store.Resolved.FORBIDDEN -> call.respond(HttpStatusCode.Forbidden, ErrorResponse("forbidden"))
@@ -143,16 +137,19 @@ fun Route.pairingRoutes(deps: RelayDeps) {
             }
         }
 
+        // The devices one may send to: one's own other devices, the devices of the people one shares a space with
+        // (each once, under the first such space by name), and the guest of one's own guest room.
         get("/v1/peers") {
-            val me = call.me().deviceId
-            // A guest is listed only to its own room's owner.
-            val paired = store.peersOf(me).filter { it.kind != DeviceKind.GUEST || store.roomOfGuest(it.id)?.ownerId == me }
-            val pairedIds = paired.map { it.id }.toSet()
-            // A device that is paired shows once, under paired; otherwise once per shared space.
-            val viaSpaces = store.spacesOf(me).flatMap { s ->
-                store.members(s.id).filter { it.id != me && it.id !in pairedIds }.map { Peer(it.id, it.name, it.kind, s.toRef()) }
-            }
-            call.respond(paired.map { it.toPeer() } + viaSpaces)
+            val me = call.me()
+            val person = me.personId
+            val username = me.accountId?.let { store.account(it)?.username }
+            val mine = me.accountId?.let { id ->
+                store.devicesOf(id).filter { it.id != me.deviceId }.map { Peer(it.id, it.name, it.kind, username = username, accountId = id) }
+            }.orEmpty()
+            val people = store.peersOf(person).map { (d, name, s) -> Peer(d.id, d.name, d.kind, s.toRef(), username = name, accountId = d.accountId) }
+            // A guest is listed only to its own room's owner (a device).
+            val guests = store.linkedDevices(me.deviceId).filter { it.kind == DeviceKind.GUEST && store.roomOfGuest(it.id)?.ownerId == me.deviceId }
+            call.respond(mine + people + guests.map { it.toPeer() })
         }
 
         delete("/v1/peers/{deviceId}") {

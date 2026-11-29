@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 
 class SendRoutesTest {
     @Test fun sendStoresDeliveryInRecipientInbox() = relayTest {
-        val pc = register("PC", DeviceKind.PC); val phone = register("Pixel 8"); pair(pc, phone)
+        val pc = register("PC", DeviceKind.PC); val phone = secondDevice(pc, "Pixel 8", DeviceKind.PHONE)
         val tabs = listOf(Tab("https://a.com", "A"), Tab("https://b.com"))
         val sent = send(phone, pc.deviceId, tabs)
         val inbox = inbox(pc)
@@ -49,7 +49,7 @@ class SendRoutesTest {
         assertEquals(listOf(sent.deliveryId), inbox(pc).map { it.id })
     }
 
-    @Test fun sendToUnpairedDeviceIsForbidden() = relayTest {
+    @Test fun sendToAnotherPersonsDeviceIsForbidden() = relayTest {
         val pc = register("PC", DeviceKind.PC); val phone = register("Pixel 8")
         assertEquals(HttpStatusCode.Forbidden, sendStatus(phone, pc.deviceId, listOf(Tab("https://a.com"))))
     }

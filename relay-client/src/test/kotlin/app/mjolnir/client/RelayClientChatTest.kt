@@ -44,7 +44,7 @@ class RelayClientChatTest {
     @Test fun createListRenameDeleteChat() = clientTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "  General ")
-        assertEquals("General", chat.name); assertEquals(c.ann.id, chat.ownerId); assertTrue(chat.member); assertEquals("Crew", chat.spaceName)
+        assertEquals("General", chat.name); assertEquals(c.ann.accountId, chat.ownerId); assertTrue(chat.member); assertEquals("Crew", chat.spaceName)
         assertEquals(listOf(chat.id), c.ann.api.chats(c.spaceId).map { it.id })
         assertTrue(c.bob.api.chats(c.spaceId).isEmpty()) // only members (and the admin) see a chat
         assertEquals(listOf(chat.id), c.admin.api.chats(c.spaceId).map { it.id })
@@ -71,24 +71,24 @@ class RelayClientChatTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "General")
         // The owner invites: approved at once, the invitee sees it.
-        val direct = c.ann.api.inviteToChat(chat.id, c.bob.id)
-        assertEquals(InviteState.APPROVED, direct.state); assertEquals(c.bob.id, direct.invitee.deviceId); assertEquals("General", direct.chatName)
+        val direct = c.ann.api.inviteToChat(chat.id, c.bob.accountId)
+        assertEquals(InviteState.APPROVED, direct.state); assertEquals(c.bob.accountId, direct.invitee.deviceId); assertEquals("General", direct.chatName)
         assertEquals(listOf(direct.id), c.bob.api.chatInvites().map { it.id })
         assertTrue(c.ann.api.chatInvites().isEmpty())
         c.bob.api.declineInvite(direct.id)
         assertTrue(c.bob.api.chatInvites().isEmpty())
         // A re-invite after a decline works; Bob joins.
-        val again = c.ann.api.inviteToChat(chat.id, c.bob.id)
+        val again = c.ann.api.inviteToChat(chat.id, c.bob.accountId)
         val joined = c.bob.api.joinInvite(again.id)
         assertEquals(chat.id, joined.id); assertTrue(joined.member)
-        assertEquals(setOf(c.ann.id, c.bob.id), c.ann.api.syncChat(chat.id, 0).members.map { it.deviceId }.toSet())
+        assertEquals(setOf(c.ann.accountId, c.bob.accountId), c.ann.api.syncChat(chat.id, 0).members.map { it.deviceId }.toSet())
         // A member's invite waits for the owner: Bob invites the admin's... Admin is in the space, so invite Admin.
-        val pending = c.bob.api.inviteToChat(chat.id, c.admin.id)
+        val pending = c.bob.api.inviteToChat(chat.id, c.admin.accountId)
         assertEquals(InviteState.PENDING_APPROVAL, pending.state)
         assertEquals(listOf(pending.id), c.ann.api.chatInvites().map { it.id })
         c.ann.api.denyInvite(pending.id)
         assertTrue(c.ann.api.chatInvites().isEmpty())
-        val second = c.bob.api.inviteToChat(chat.id, c.admin.id)
+        val second = c.bob.api.inviteToChat(chat.id, c.admin.accountId)
         c.ann.api.approveInvite(second.id)
         assertEquals(listOf(second.id), c.admin.api.chatInvites().map { it.id })
     }
@@ -97,11 +97,11 @@ class RelayClientChatTest {
         val c = crew()
         val outsider = newDevice("Out", DeviceKind.PHONE)
         val chat = c.ann.api.createChat(c.spaceId, "General")
-        assertError(RelayErrorKind.INVALID, "not_in_space") { c.ann.api.inviteToChat(chat.id, outsider.id) }
-        assertError(RelayErrorKind.ALREADY_SENT, "already_member") { c.ann.api.inviteToChat(chat.id, c.ann.id) }
-        assertError(RelayErrorKind.NOT_PAIRED, "not_member") { c.admin.api.inviteToChat(chat.id, c.bob.id) } // the admin sees it but isn't in it
-        val invite = c.ann.api.inviteToChat(chat.id, c.bob.id)
-        assertError(RelayErrorKind.ALREADY_SENT, "already_invited") { c.ann.api.inviteToChat(chat.id, c.bob.id) }
+        assertError(RelayErrorKind.INVALID, "not_in_space") { c.ann.api.inviteToChat(chat.id, outsider.accountId) }
+        assertError(RelayErrorKind.ALREADY_SENT, "already_member") { c.ann.api.inviteToChat(chat.id, c.ann.accountId) }
+        assertError(RelayErrorKind.NOT_PAIRED, "not_member") { c.admin.api.inviteToChat(chat.id, c.bob.accountId) } // the admin sees it but isn't in it
+        val invite = c.ann.api.inviteToChat(chat.id, c.bob.accountId)
+        assertError(RelayErrorKind.ALREADY_SENT, "already_invited") { c.ann.api.inviteToChat(chat.id, c.bob.accountId) }
         assertError(RelayErrorKind.NOT_PAIRED, "not_invitee") { c.ann.api.joinInvite(invite.id) }
         assertError(RelayErrorKind.NOT_PAIRED, "not_invitee") { c.ann.api.declineInvite(invite.id) }
         assertError(RelayErrorKind.NOT_PAIRED, "not_owner") { c.bob.api.approveInvite(invite.id) }
@@ -114,35 +114,35 @@ class RelayClientChatTest {
     @Test fun membershipAndOwnership() = clientTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "General")
-        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.id).id)
-        assertError(RelayErrorKind.ALREADY_SENT, "owner_must_transfer") { c.ann.api.removeChatMember(chat.id, c.ann.id) }
-        assertError(RelayErrorKind.NOT_PAIRED, "not_admin") { c.ann.api.removeChatMember(chat.id, c.bob.id) }
-        assertError(RelayErrorKind.NOT_PAIRED, "not_owner") { c.bob.api.transferChatOwner(chat.id, c.bob.id) }
-        assertError(RelayErrorKind.INVALID, "already_owner") { c.ann.api.transferChatOwner(chat.id, c.ann.id) }
-        assertError(RelayErrorKind.INVALID, "not_member") { c.ann.api.transferChatOwner(chat.id, c.admin.id) }
-        assertEquals(c.bob.id, c.ann.api.transferChatOwner(chat.id, c.bob.id).ownerId)
-        c.ann.api.removeChatMember(chat.id, c.ann.id) // leave
+        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.accountId).id)
+        assertError(RelayErrorKind.ALREADY_SENT, "owner_must_transfer") { c.ann.api.removeChatMember(chat.id, c.ann.accountId) }
+        assertError(RelayErrorKind.NOT_PAIRED, "not_admin") { c.ann.api.removeChatMember(chat.id, c.bob.accountId) }
+        assertError(RelayErrorKind.NOT_PAIRED, "not_owner") { c.bob.api.transferChatOwner(chat.id, c.bob.accountId) }
+        assertError(RelayErrorKind.INVALID, "already_owner") { c.ann.api.transferChatOwner(chat.id, c.ann.accountId) }
+        assertError(RelayErrorKind.INVALID, "not_member") { c.ann.api.transferChatOwner(chat.id, c.admin.accountId) }
+        assertEquals(c.bob.accountId, c.ann.api.transferChatOwner(chat.id, c.bob.accountId).ownerId)
+        c.ann.api.removeChatMember(chat.id, c.ann.accountId) // leave
         assertTrue(c.ann.api.chats(c.spaceId).isEmpty())
         // The admin joins directly, then removes Bob (the owner), and the chat remains the admin's.
         assertError(RelayErrorKind.NOT_PAIRED, "not_admin") { c.bob.api.adminJoinChat(chat.id) }
         assertTrue(c.admin.api.adminJoinChat(chat.id).member)
         assertError(RelayErrorKind.ALREADY_SENT, "already_member") { c.admin.api.adminJoinChat(chat.id) }
-        c.admin.api.removeChatMember(chat.id, c.bob.id)
-        assertEquals(c.admin.id, c.admin.api.chats(c.spaceId).single().ownerId)
+        c.admin.api.removeChatMember(chat.id, c.bob.accountId)
+        assertEquals(c.admin.accountId, c.admin.api.chats(c.spaceId).single().ownerId)
         val events = c.admin.api.syncChat(chat.id, 0).messages.mapNotNull { it.event }
         assertTrue(events.any { it is ChatEvent.MemberRemoved && it.byAdmin })
         assertError(RelayErrorKind.NOT_FOUND, "not_found") { c.bob.api.syncChat(chat.id, 0) }
-        assertError(RelayErrorKind.NOT_FOUND, "not_found") { c.admin.api.removeChatMember(chat.id, c.bob.id) }
+        assertError(RelayErrorKind.NOT_FOUND, "not_found") { c.admin.api.removeChatMember(chat.id, c.bob.accountId) }
     }
 
     @Test fun messagesSyncEditDeleteRead() = clientTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "General")
-        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.id).id)
+        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.accountId).id)
         val first = c.ann.api.postMessage(chat.id, "hello")
-        assertEquals("hello", first.text); assertEquals(c.ann.id, first.author.deviceId)
+        assertEquals("hello", first.text); assertEquals(c.ann.accountId, first.author.deviceId)
         val sync = c.bob.api.syncChat(chat.id, 0)
-        assertEquals(chat.id, sync.chatId); assertEquals(c.ann.id, sync.ownerId); assertFalse(sync.hasMore)
+        assertEquals(chat.id, sync.chatId); assertEquals(c.ann.accountId, sync.ownerId); assertFalse(sync.hasMore)
         assertEquals(sync.messages.maxOf { it.rev }, sync.rev)
         assertEquals(listOf("hello"), sync.messages.filter { it.event == null }.map { it.text })
         assertTrue(c.bob.api.syncChat(chat.id, sync.rev).messages.isEmpty())
@@ -158,7 +158,7 @@ class RelayClientChatTest {
     @Test fun messageErrors() = clientTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "General")
-        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.id).id)
+        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.accountId).id)
         assertError(RelayErrorKind.INVALID, "empty") { c.ann.api.postMessage(chat.id, "  ") }
         assertError(RelayErrorKind.INVALID, "too_long") { c.ann.api.postMessage(chat.id, "x".repeat(4001)) }
         val emoji = "😀"
@@ -189,7 +189,7 @@ class RelayClientChatTest {
     @Test fun syncPagesAt200() = clientTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "General")
-        repeat(205) { deps.store.postMessage(chat.id, c.ann.id, "m$it", 1L + it) }
+        repeat(205) { deps.store.postMessage(chat.id, c.ann.accountId, "m$it", 1L + it) }
         val page = c.ann.api.syncChat(chat.id, 0)
         assertEquals(200, page.messages.size); assertTrue(page.hasMore)
         val rest = c.ann.api.syncChat(chat.id, page.messages.maxOf { it.rev })
@@ -199,7 +199,7 @@ class RelayClientChatTest {
     @Test fun attachmentPostDownloadAndDelete() = clientTest {
         val c = crew()
         val chat = c.ann.api.createChat(c.spaceId, "General")
-        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.id).id)
+        c.bob.api.joinInvite(c.ann.api.inviteToChat(chat.id, c.bob.accountId).id)
         val bytes = ByteArray(3000) { (it % 251).toByte() }
         val ref = uploadResumable(c.ann.api, LocalUpload("mem", "doc.pdf", "application/pdf", bytes.size.toLong()), { off -> bytes.inputStream().apply { skip(off) } }, {})
         val posted = c.ann.api.postMessage(chat.id, null, attachments = listOf(Attachment(ref.id, AttachmentKind.FILE, "doc.pdf", 1, "x/y")))
@@ -238,7 +238,7 @@ class RelayClientChatTest {
     @Test fun refusesInviteToChannel() = clientTest {
         val c = crew()
         val channel = c.ann.api.createChannel(c.spaceId, "games")
-        val e = runCatching { c.ann.api.inviteToChat(channel.id, c.bob.id) }.exceptionOrNull()
+        val e = runCatching { c.ann.api.inviteToChat(channel.id, c.bob.accountId) }.exceptionOrNull()
         assertIs<RelayException>(e)
         assertEquals("not_for_open_channels", e.message)
         assertEquals(RelayErrorKind.ALREADY_SENT, e.kind) // what errorFor makes of every 409

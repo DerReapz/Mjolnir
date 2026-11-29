@@ -43,20 +43,30 @@ fun RelayDeps.voiceRoomView(row: VoiceRoomRow): VoiceRoom =
         mutedIds = voice.mutedIn(row.id),
     )
 
-/** Tells every member of the room's space that [row] changed. */
+/** Tells every device of every member of the room's space that [row] changed. */
 fun emitVoiceRoomChanged(deps: RelayDeps, row: VoiceRoomRow) {
-    val event = RelayEvent.VoiceRoomChanged(deps.voiceRoomView(row))
-    deps.store.members(row.spaceId).forEach { deps.hub.emit(it.id, event) }
+    deps.emitToPeople(deps.store.members(row.spaceId).map { it.id }, RelayEvent.VoiceRoomChanged(deps.voiceRoomView(row)))
 }
 
-/** [deviceId] left (or was removed from) [spaceId]: it leaves that space's voice rooms and the remaining members hear it. */
-fun kickFromVoice(deps: RelayDeps, spaceId: String, deviceId: String) {
+/**
+ * Person [personId] left (or was removed from) [spaceId]: each of their devices leaves that space's voice rooms and the
+ * remaining members hear it. (Voice is still per device; it becomes per person later.)
+ */
+fun kickFromVoice(deps: RelayDeps, spaceId: String, personId: String) {
+    val devices = deps.store.deviceIdsOf(personId)
     for (room in deps.store.voiceRoomsIn(spaceId)) {
-        if (deps.voice.leave(room.id, deviceId)) {
-            deps.voice.onRemoved(room.id, listOf(deviceId))
+        val left = devices.filter { deps.voice.leave(room.id, it) }
+        if (left.isNotEmpty()) {
+            deps.voice.onRemoved(room.id, left)
             emitVoiceRoomChanged(deps, room)
         }
     }
+}
+
+/** True when device [deviceId]'s person is a member of [spaceId]. */
+private fun RelayDeps.deviceInSpace(spaceId: String, deviceId: String): Boolean {
+    val person = store.device(deviceId)?.accountId ?: deviceId
+    return store.members(spaceId).any { it.id == person }
 }
 
 /** The close code of every voice socket close the relay makes; the reason text says why. */
@@ -240,13 +250,16 @@ fun Route.voiceRoutes(deps: RelayDeps) {
     val store = deps.store
     deps.voice.onRemoved = { roomId, deviceIds -> deps.kickedFromVoice(roomId, deviceIds) }
 
-    /** The space of [roomId] when [deviceId] may be in it (the room exists and it is a member of the room's space), else null. */
+    /** The space of [roomId] when [deviceId] may be in it (the room exists and its person is a member of the room's space), else null. */
     fun spaceToJoin(roomId: String, deviceId: String): String? =
-        store.voiceRoom(roomId)?.spaceId?.takeIf { s -> store.members(s).any { it.id == deviceId } }
+        store.voiceRoom(roomId)?.spaceId?.takeIf { s -> deps.deviceInSpace(s, deviceId) }
 
-    /** The room for `{id}` when the caller is a member of its space and its creator or the space admin; else answers 404 or 403 `not_owner` and returns null. */
+    /**
+     * The room for `{id}` when the caller (a person) is a member of its space and its creator or the space admin; else
+     * answers 404 or 403 `not_owner` and returns null.
+     */
     suspend fun ApplicationCall.manageable(): Pair<VoiceRoomRow, String>? {
-        val me = principal<DevicePrincipal>()!!.deviceId
+        val me = principal<DevicePrincipal>()!!.personId
         val row = store.voiceRoom(parameters["id"]!!)
         val space = row?.let { store.space(it.spaceId) }
         if (row == null || space == null || store.members(space.id).none { it.id == me }) {
@@ -262,14 +275,14 @@ fun Route.voiceRoutes(deps: RelayDeps) {
 
     authenticate("device") {
         get("/v1/spaces/{id}/voice-rooms") {
-            val me = call.principal<DevicePrincipal>()!!.deviceId
+            val me = call.principal<DevicePrincipal>()!!.personId
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@get call.error(HttpStatusCode.NotFound, "not_found")
             call.respond(store.voiceRoomsIn(space.id).map { deps.voiceRoomView(it) })
         }
 
         post("/v1/spaces/{id}/voice-rooms") {
-            val me = call.principal<DevicePrincipal>()!!.deviceId
+            val me = call.principal<DevicePrincipal>()!!.personId
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@post call.error(HttpStatusCode.NotFound, "not_found")
             val name = validSpaceName(call.receive<CreateVoiceRoomRequest>().name)
@@ -294,8 +307,7 @@ fun Route.voiceRoutes(deps: RelayDeps) {
             val (row, _) = call.manageable() ?: return@delete
             if (!store.deleteVoiceRoom(row.id)) return@delete call.error(HttpStatusCode.NotFound, "not_found")
             deps.voice.closeRoom(row.id)
-            val event = RelayEvent.VoiceRoomDeleted(row.spaceId, row.id)
-            store.members(row.spaceId).forEach { deps.hub.emit(it.id, event) }
+            deps.emitToPeople(store.members(row.spaceId).map { it.id }, RelayEvent.VoiceRoomDeleted(row.spaceId, row.id))
             call.respond(HttpStatusCode.NoContent)
         }
 

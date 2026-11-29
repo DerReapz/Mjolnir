@@ -38,15 +38,16 @@ fun Route.sendRoutes(deps: RelayDeps) {
                 if (me.kind == DeviceKind.GUEST && (req.spaceId != null || req.to != store.roomOfGuest(me.deviceId)?.ownerId)) {
                     return@post call.respond(HttpStatusCode.Forbidden, ErrorResponse("guest"))
                 }
-                // Allowed when paired, or when the card the user clicked names a space both devices are in.
+                // Allowed to one's own other devices, to a guest of one's room (and from it to its owner), or, when the
+                // card the user clicked names a space, to a device of someone in that space with one.
                 // A given spaceId must always hold, since it is stored as the delivery's label.
                 val space = req.spaceId?.let { id ->
-                    if (req.to == me.deviceId || !store.shareSpace(me.deviceId, req.to, id)) {
+                    if (!store.maySend(me.deviceId, req.to, id)) {
                         return@post call.respond(HttpStatusCode.Forbidden, ErrorResponse("not_in_space"))
                     }
                     store.space(id)
                 }
-                if (space == null && !store.areLinked(me.deviceId, req.to)) {
+                if (space == null && !store.maySend(me.deviceId, req.to, null)) {
                     return@post call.respond(HttpStatusCode.Forbidden, ErrorResponse("not_paired"))
                 }
                 val ref = space?.let { SpaceRef(it.id, it.name) }

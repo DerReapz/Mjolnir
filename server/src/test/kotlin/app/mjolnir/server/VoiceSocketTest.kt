@@ -25,8 +25,8 @@ private const val GRACE = 1_500L
 
 class VoiceSocketTest {
     private fun RelayTestScope.spaceOf(admin: RegisterResponse, vararg members: RegisterResponse): String {
-        val s = store.createSpace(admin.deviceId, "Friends", clock.now)
-        members.forEach { store.addMember(s.id, it.deviceId, clock.now) }
+        val s = store.createSpace(accountOf(admin), "Friends", clock.now)
+        members.forEach { store.addMember(s.id, accountOf(it), clock.now) }
         return s.id
     }
 
@@ -70,7 +70,7 @@ class VoiceSocketTest {
         val a = register("A"); val b = register("B"); val c = register("C"); val d = register("D")
         val sid = spaceOf(a, b, c, d)
         val lounge = lounge(sid)
-        val games = store.createVoiceRoom(sid, a.deviceId, "Games", clock.now)!!.id
+        val games = store.createVoiceRoom(sid, accountOf(a), "Games", clock.now)!!.id
         val sa = voice(a, lounge); sa.awaitRoster(a)
         val sb = voice(b, lounge); sb.awaitRoster(a, b)
         val sc = voice(c, lounge); sc.awaitRoster(a, b, c)
@@ -190,7 +190,7 @@ class VoiceSocketTest {
         val a = register("A")
         val sid = spaceOf(a)
         val lounge = lounge(sid)
-        val games = store.createVoiceRoom(sid, a.deviceId, "Games", clock.now)!!.id
+        val games = store.createVoiceRoom(sid, accountOf(a), "Games", clock.now)!!.id
         val first = voice(a, lounge); first.awaitRoster(a)
         first.sendMute(true)
         first.awaitMuted(a, muted = listOf(a))
@@ -262,7 +262,7 @@ class VoiceSocketTest {
         val a = register("A"); val b = register("B")
         val sid = spaceOf(a, b)
         val lounge = lounge(sid)
-        val games = store.createVoiceRoom(sid, b.deviceId, "Games", clock.now)!!.id
+        val games = store.createVoiceRoom(sid, accountOf(b), "Games", clock.now)!!.id
         val sb = voice(b, lounge); sb.awaitRoster(b)
         val first = voice(a, lounge); first.awaitRoster(b, a)
         sb.awaitRoster(b, a)
@@ -375,14 +375,14 @@ class VoiceSocketTest {
         val sa = voice(a, lounge); sa.awaitRoster(a)
         val sb = voice(b, lounge); sb.awaitRoster(a, b)
         sa.awaitRoster(a, b)
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${b.deviceId}") { bearerAuth(a.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${accountOf(b)}") { bearerAuth(a.token) }.status)
         assertEquals(CloseReason(4000, "removed"), sb.closedWith())
         sa.awaitRoster(a)
         assertEquals(listOf(a.deviceId), deps.voice.participants(lounge))
         // Leaving on one's own kicks the same way.
-        store.addMember(sid, b.deviceId, clock.now)
+        store.addMember(sid, accountOf(b), clock.now)
         val again = voice(b, lounge); again.awaitRoster(a, b)
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${b.deviceId}") { bearerAuth(b.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${accountOf(b)}") { bearerAuth(b.token) }.status)
         assertEquals(CloseReason(4000, "removed"), again.closedWith())
         sa.awaitRoster(a)
         sa.close()
@@ -391,7 +391,7 @@ class VoiceSocketTest {
     @Test fun roomDeleteClosesItsSockets() = relayTest(voiceGraceMs = 60_000) {
         val a = register("A"); val b = register("B"); val c = register("C")
         val sid = spaceOf(a, b, c)
-        val games = store.createVoiceRoom(sid, a.deviceId, "Games", clock.now)!!.id
+        val games = store.createVoiceRoom(sid, accountOf(a), "Games", clock.now)!!.id
         val sb = voice(b, games); sb.awaitRoster(b)
         val sc = voice(c, games); sc.awaitRoster(b, c)
         sb.awaitRoster(b, c)
@@ -416,7 +416,7 @@ class VoiceSocketTest {
     @Test fun joinRacingARoomDeleteDoesNotStay() = relayTest(voiceGraceMs = 60_000) {
         val a = register("A"); val b = register("B")
         val sid = spaceOf(a, b)
-        val games = store.createVoiceRoom(sid, a.deviceId, "Games", clock.now)!!.id
+        val games = store.createVoiceRoom(sid, accountOf(a), "Games", clock.now)!!.id
         // The delete commits after the socket's first check, and its hub cleanup ran before the join.
         deps.voice.afterJoin = { roomId, _ -> store.deleteVoiceRoom(roomId) }
         val sb = voice(b, games)
@@ -430,7 +430,7 @@ class VoiceSocketTest {
         val sid = spaceOf(a, b)
         val lounge = lounge(sid)
         val sa = voice(a, lounge); sa.awaitRoster(a)
-        deps.voice.afterJoin = { _, device -> store.removeMember(sid, device, device, clock.now) }
+        deps.voice.afterJoin = { _, device -> val person = store.device(device)!!.accountId!!; store.removeMember(sid, person, person, clock.now) }
         val sb = voice(b, lounge)
         assertEquals(CloseReason(4000, "removed"), sb.closedWith())
         assertEquals(listOf(a.deviceId), deps.voice.participants(lounge))
@@ -472,10 +472,10 @@ class VoiceSocketTest {
                 assertEquals(a.deviceId, seen.deviceId); assertEquals(lounge, seen.voiceRoomId)
                 // Only members of the room's space learn which room it is.
                 val inS1 = client.get("/v1/spaces") { bearerAuth(b.token) }.body<List<Space>>().single { it.id == s1 }.members
-                assertEquals(lounge, inS1.single { it.deviceId == a.deviceId }.voiceRoomId)
-                assertNull(inS1.single { it.deviceId == b.deviceId }.voiceRoomId)
+                assertEquals(lounge, inS1.single { it.deviceId == accountOf(a) }.voiceRoomId)
+                assertNull(inS1.single { it.deviceId == accountOf(b) }.voiceRoomId)
                 val inS2 = client.get("/v1/spaces") { bearerAuth(x.token) }.body<List<Space>>().single { it.id == s2 }.members
-                assertNull(inS2.single { it.deviceId == a.deviceId }.voiceRoomId)
+                assertNull(inS2.single { it.deviceId == accountOf(a) }.voiceRoomId)
                 // X shares a space with A but not the room's, and A was online already: X hears nothing at all.
                 assertNull(ex.nextOrNull(300))
 
@@ -484,7 +484,7 @@ class VoiceSocketTest {
                 while (seen == null) seen = eb.next() as? RelayEvent.PresenceChanged
                 assertEquals(a.deviceId, seen.deviceId); assertNull(seen.voiceRoomId)
                 assertNull(client.get("/v1/spaces") { bearerAuth(b.token) }.body<List<Space>>().single { it.id == s1 }
-                    .members.single { it.deviceId == a.deviceId }.voiceRoomId)
+                    .members.single { it.deviceId == accountOf(a) }.voiceRoomId)
                 assertNull(ex.nextOrNull(300))
             }
         } }
@@ -495,7 +495,7 @@ class VoiceSocketTest {
     }
 
     private suspend fun RelayTestScope.memberView(viewer: RegisterResponse, spaceId: String, of: RegisterResponse): Peer =
-        client.get("/v1/spaces") { bearerAuth(viewer.token) }.body<List<Space>>().single { it.id == spaceId }.members.single { it.deviceId == of.deviceId }
+        client.get("/v1/spaces") { bearerAuth(viewer.token) }.body<List<Space>>().single { it.id == spaceId }.members.single { it.deviceId == accountOf(of) }
 
     @Test fun voiceAloneKeepsADeviceOnline() = relayTest(voiceGraceMs = 60_000) {
         val a = register("A"); val b = register("B"); val x = register("X")

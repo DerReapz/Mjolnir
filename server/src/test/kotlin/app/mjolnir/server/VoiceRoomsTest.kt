@@ -13,8 +13,8 @@ import kotlin.test.*
 
 class VoiceRoomsTest {
     private suspend fun RelayTestScope.spaceOf(admin: RegisterResponse, vararg members: RegisterResponse): String {
-        val s = store.createSpace(admin.deviceId, "Friends", clock.now)
-        members.forEach { store.addMember(s.id, it.deviceId, clock.now) }
+        val s = store.createSpace(accountOf(admin), "Friends", clock.now)
+        members.forEach { store.addMember(s.id, accountOf(it), clock.now) }
         return s.id
     }
 
@@ -32,7 +32,7 @@ class VoiceRoomsTest {
         val s = client.post("/v1/spaces") { bearerAuth(a.token); contentType(ContentType.Application.Json); setBody(CreateSpaceRequest("Home")) }.body<Space>()
         val list = rooms(a, s.id).body<List<VoiceRoom>>()
         assertEquals(listOf("Lounge"), list.map { it.name })
-        assertEquals(a.deviceId, list.single().creatorId)
+        assertEquals(accountOf(a), list.single().creatorId)
         assertEquals(s.id, list.single().spaceId)
         assertTrue(list.single().participants.isEmpty())
     }
@@ -75,7 +75,7 @@ class VoiceRoomsTest {
             val made = create(b, sid, " Games ")
             assertEquals(HttpStatusCode.Created, made.status)
             val room = made.body<VoiceRoom>()
-            assertEquals("Games", room.name); assertEquals(b.deviceId, room.creatorId)
+            assertEquals("Games", room.name); assertEquals(accountOf(b), room.creatorId)
             assertEquals(room, (next() as RelayEvent.VoiceRoomChanged).room)
             assertEquals(HttpStatusCode.BadRequest, create(b, sid, "  ").status)
 
@@ -123,7 +123,7 @@ class VoiceRoomsTest {
         val removed = mutableListOf<Pair<String, List<String>>>()
         deps.voice.onRemoved = { r, d -> removed += r to d }
         withEvents(a) {
-            assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${b.deviceId}") { bearerAuth(b.token) }.status)
+            assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${accountOf(b)}") { bearerAuth(b.token) }.status)
             var changed: VoiceRoom? = null
             while (changed == null) (next() as? RelayEvent.VoiceRoomChanged)?.let { changed = it.room }
             assertTrue(changed!!.participants.isEmpty())

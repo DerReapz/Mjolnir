@@ -33,7 +33,7 @@ class ChatFilesTest {
             bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(CreateChatRequest("Trip"))
         }.body<ChatSummary>()
         val inv = client.post("/v1/chats/${chat.id}/invites") {
-            bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(InviteRequest(c.deviceId))
+            bearerAuth(b.token); contentType(ContentType.Application.Json); setBody(InviteRequest(accountOf(c)))
         }.body<ChatInvite>()
         check(client.post("/v1/chat-invites/${inv.id}/join") { bearerAuth(c.token) }.status == HttpStatusCode.OK)
         return Cast(a, b, c, d, space, chat)
@@ -122,7 +122,7 @@ class ChatFilesTest {
             assertEquals(HttpStatusCode.NotFound, fetch(d, att.thumbFileId!!).status)
         }
         // a member who leaves loses access too
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${k.chat.id}/members/${k.member.deviceId}") { bearerAuth(k.member.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${k.chat.id}/members/${accountOf(k.member)}") { bearerAuth(k.member.token) }.status)
         assertEquals(HttpStatusCode.NotFound, fetch(k.member, att.fileId).status)
     }
 
@@ -165,7 +165,7 @@ class ChatFilesTest {
         val att = photo(k.outsider)
         postOk(k.outsider, solo.id, null, att)
         // only the admin can remove the owner; the last member going deletes the chat
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${solo.id}/members/${k.outsider.deviceId}") { bearerAuth(k.admin.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${solo.id}/members/${accountOf(k.outsider)}") { bearerAuth(k.admin.token) }.status)
         assertNull(deps.store.chat(solo.id))
         assertFalse(blobExists(att.fileId))
         assertFalse(blobExists(att.thumbFileId!!))
@@ -181,12 +181,12 @@ class ChatFilesTest {
         val shared = photo(k.owner)
         postOk(k.owner, k.chat.id, null, shared)
         // the admin removes D from the space: D's chat becomes empty and is deleted; the shared chat is untouched
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${k.outsider.deviceId}") { bearerAuth(k.admin.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.outsider)}") { bearerAuth(k.admin.token) }.status)
         assertFalse(blobExists(soloAtt.fileId))
         assertFalse(blobExists(soloAtt.thumbFileId!!))
         assertTrue(blobExists(shared.fileId))
         // C leaving the space leaves the chat (still has B), so its files stay
-        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${k.member.deviceId}") { bearerAuth(k.member.token) }.status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/${k.space.id}/members/${accountOf(k.member)}") { bearerAuth(k.member.token) }.status)
         assertTrue(blobExists(shared.fileId))
     }
 

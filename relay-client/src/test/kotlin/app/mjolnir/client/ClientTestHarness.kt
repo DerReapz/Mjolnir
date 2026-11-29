@@ -5,6 +5,7 @@ import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.PROTOCOL_HEADER
 import app.mjolnir.protocol.PROTOCOL_VERSION
 import app.mjolnir.protocol.SessionResponse
+import app.mjolnir.protocol.SignInRequest
 import io.ktor.client.call.body
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -35,7 +36,8 @@ import kotlin.test.fail
 
 const val TEST_PIN = "135790"
 
-class TestDevice(val id: String, val api: RelayClient)
+/** [id] is the device; [accountId] its person, the id spaces and chats know it by; [username] signs in more devices. */
+class TestDevice(val id: String, val api: RelayClient, val accountId: String, val username: String)
 
 class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: RelayDeps, scope: CoroutineScope) : CoroutineScope by scope {
     private fun http(): HttpClient = builder.createClient { installMjolnirDefaults() }
@@ -67,16 +69,27 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
     suspend fun newDevice(name: String, kind: DeviceKind): TestDevice {
         val s = createAccount(name, kind)
         val token = s.token!!
-        return TestDevice(s.deviceId, client { token })
+        return TestDevice(s.deviceId, client { token }, s.account.id, s.account.username)
+    }
+
+    /** A new device signed in to [of]'s account: another device of the same person. */
+    suspend fun secondDevice(of: TestDevice, name: String, kind: DeviceKind): TestDevice {
+        val r = http().post("http://localhost/v1/accounts/sign-in") {
+            header(PROTOCOL_HEADER, PROTOCOL_VERSION.toString())
+            contentType(ContentType.Application.Json)
+            setBody(SignInRequest(of.username, TEST_PIN, name, kind))
+        }
+        check(r.status == HttpStatusCode.OK) { "sign-in failed: ${r.status} ${r.bodyAsText()}" }
+        val s = r.body<SessionResponse>()
+        val token = s.token!!
+        return TestDevice(s.deviceId, client { token }, s.account.id, s.account.username)
     }
 }
 
-/** A registered PC and phone that are already paired: (pc, phone). */
+/** A PC and a phone of one person, so they may send to each other (device pairing went with accounts): (pc, phone). */
 suspend fun ClientTestScope.pairedDevices(): Pair<TestDevice, TestDevice> {
     val pc = newDevice("DESKTOP-4F2K", DeviceKind.PC)
-    val phone = newDevice("Pixel 8", DeviceKind.PHONE)
-    val claim = phone.api.claimPairingCode(pc.api.createPairingCode().code)
-    pc.api.acceptPairing(claim.pairingId)
+    val phone = secondDevice(pc, "Pixel 8", DeviceKind.PHONE)
     return pc to phone
 }
 
