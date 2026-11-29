@@ -7,12 +7,32 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import org.slf4j.LoggerFactory
 import java.io.File
+import kotlin.system.exitProcess
 
 private const val MIB = 1_048_576L
 
-fun main() {
+/**
+ * `--reset-pin <username> <pin>`: sets the PIN (which the person must change at next sign-in) without starting the
+ * server. Returns the exit code: 0 on success, 1 for an unknown username, a bad PIN or bad usage.
+ */
+fun resetPinCommand(args: List<String>, store: Store, pins: PinHasher, out: (String) -> Unit): Int {
+    if (args.size != 3) { out("usage: --reset-pin <username> <pin>"); return 1 }
+    val account = store.accountByUsername(args[1]) ?: run { out("No account named ${args[1]}"); return 1 }
+    val pin = args[2]
+    if (!validPinFormat(pin)) { out("The PIN must be exactly ${Limits.PIN_LENGTH} digits"); return 1 }
+    if (weakPin(pin)) { out("That PIN is too easy to guess"); return 1 }
+    store.setPin(account.id, pins.hash(pin), mustChange = true)
+    out("PIN reset for ${account.username}")
+    return 0
+}
+
+fun main(args: Array<String>) {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
     val db = System.getenv("MJOLNIR_DB") ?: "./mjolnir.db"
+    val dataDir = File(db).absoluteFile.parentFile
+    val store = Store("jdbc:sqlite:$db")
+    val pins = PinHasher(loadPepper(System.getenv("MJOLNIR_PIN_PEPPER"), dataDir))
+    if (args.firstOrNull() == "--reset-pin") exitProcess(resetPinCommand(args.toList(), store, pins, ::println))
     val filesDir = System.getenv("MJOLNIR_FILES") ?: "./files"
     val maxFileMb = System.getenv("MJOLNIR_MAX_FILE_MB")?.toLongOrNull() ?: 100L
     val maxStorageMb = System.getenv("MJOLNIR_MAX_STORAGE_MB")?.toLongOrNull() ?: 2048L
@@ -47,6 +67,6 @@ fun main() {
         maxVoicePerRoom = System.getenv("MJOLNIR_MAX_VOICE")?.toIntOrNull()?.coerceIn(1, 16) ?: defaults.maxVoicePerRoom,
         guestMaxBytes = System.getenv("MJOLNIR_GUEST_MAX_MB")?.toLongOrNull()?.coerceAtLeast(1)?.let { it * MIB },
     )
-    val deps = RelayDeps(store = Store("jdbc:sqlite:$db"), limits = limits, files = files, push = push)
+    val deps = RelayDeps(store = store, pins = pins, limits = limits, files = files, push = push)
     embeddedServer(Netty, port = port, host = "0.0.0.0") { relayModule(deps) }.start(wait = true)
 }

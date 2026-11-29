@@ -12,6 +12,10 @@ object Limits {
     const val MAX_TITLE_LENGTH = 300
     const val MAX_DEVICE_NAME_LENGTH = 64
     const val MAX_SPACE_NAME_LENGTH = 40
+    const val MIN_USERNAME_LENGTH = 3
+    const val MAX_USERNAME_LENGTH = 24
+    const val MAX_DISPLAY_NAME_LENGTH = 40
+    const val PIN_LENGTH = 6
     const val MAX_CHAT_TEXT_LENGTH = 4000
     const val MAX_ATTACHMENTS_PER_MESSAGE = 20
     /** A chat attachment's durationMs, when given, is 1..this (24 h). */

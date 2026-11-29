@@ -81,6 +81,8 @@ data class RelayDeps(
     val hub: SessionHub = SessionHub(asyncScope),
     val files: FileStorage = FileStorage(createTempDirectory("mjolnir-files").toFile()),
     val push: PushSender = NoopPushSender,
+    /** Hashes and verifies account PINs. Main passes one built from [loadPepper]; the default has a random pepper for this run only. */
+    val pins: PinHasher = PinHasher(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }),
     /** Interval of the `{"type":"heartbeat"}` text frame sent on every open WebSocket (clients use it to detect dead links). */
     val heartbeatMs: Long = 30_000,
     /** How often expired guest rooms are ended (their guest removed and its sockets closed). */

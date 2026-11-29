@@ -18,11 +18,60 @@ import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.Tab
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
 
 data class DeviceRow(val id: String, val name: String, val kind: DeviceKind, val pushToken: String?)
+
+data class AccountRow(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val pinHash: String,
+    val mustChangePin: Boolean,
+    val pinResetBy: String?,
+    val pinResetAt: Long?,
+    val pinResetSpace: String?,
+    val failedPins: Int,
+    val lockedUntil: Long,
+    val lockLevel: Int,
+    val lastLockAt: Long,
+    val createdAt: Long,
+)
+
+/** A fifth wrong PIN locks for [LOCK_BASE_MS]; each further lockout doubles it, up to [LOCK_MAX_MS]. */
+const val PIN_FAILURES_BEFORE_LOCK = 5
+const val LOCK_BASE_MS = 15L * 60_000
+const val LOCK_MAX_MS = 24L * 60 * 60_000
+
+/**
+ * On the first start against a database from before accounts (a `devices` table but no `accounts` table), copies it to
+ * `<dataDir>/mjolnir.pre-accounts.db` with `VACUUM INTO` before any schema change. Skipped if that file exists; a
+ * fresh database has no `devices` table and is never backed up.
+ */
+fun backupBeforeAccounts(conn: Connection, dataDir: File) {
+    fun tableExists(name: String) = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").use {
+        it.setString(1, name)
+        it.executeQuery().use { rs -> rs.next() }
+    }
+    if (tableExists("accounts") || !tableExists("devices")) return
+    val target = File(dataDir, "mjolnir.pre-accounts.db")
+    if (target.exists()) return
+    dataDir.mkdirs()
+    conn.prepareStatement("VACUUM INTO ?").use {
+        it.setString(1, target.absolutePath)
+        it.execute()
+    }
+}
+
+/** The directory of a file database's URL, or null for an in-memory one. */
+private fun dataDirOf(jdbcUrl: String): File? {
+    val path = jdbcUrl.removePrefix("jdbc:sqlite:").substringBefore('?')
+    if (path.isBlank() || path.startsWith(":memory:") || path.startsWith("file::memory:")) return null
+    return File(path).absoluteFile.parentFile
+}
 
 data class PairingRow(
     val id: String,
@@ -134,10 +183,12 @@ fun DeviceRow.toPeer(): Peer = Peer(id, name, kind)
 /** Unaccepted pairing and invite rows are kept this long past their expiry, then purged. */
 private const val STALE_PAIRING_MS = 86_400_000L
 
-class Store(jdbcUrl: String) {
+class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     private val conn: Connection = DriverManager.getConnection(jdbcUrl)
 
     init {
+        // Before any schema change, so a pre-accounts database is copied untouched.
+        if (dataDir != null) backupBeforeAccounts(conn, dataDir)
         conn.createStatement().use {
             it.executeUpdate(
                 """CREATE TABLE IF NOT EXISTS devices(
@@ -287,7 +338,25 @@ class Store(jdbcUrl: String) {
                     event_json TEXT NULL)"""
             )
             it.executeUpdate("CREATE INDEX IF NOT EXISTS chat_messages_chat_rev ON chat_messages(chat_id, rev)")
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS accounts(
+                    id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL,
+                    pin_hash TEXT NOT NULL,
+                    must_change_pin INTEGER NOT NULL DEFAULT 0,
+                    pin_reset_by TEXT NULL,
+                    pin_reset_at INTEGER NULL,
+                    pin_reset_space TEXT NULL,
+                    failed_pins INTEGER NOT NULL DEFAULT 0,
+                    locked_until INTEGER NOT NULL DEFAULT 0,
+                    lock_level INTEGER NOT NULL DEFAULT 0,
+                    last_lock_at INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL)"""
+            )
         }
+        addColumnIfMissing("devices", "account_id", "TEXT NULL")
+        conn.createStatement().use { it.executeUpdate("CREATE INDEX IF NOT EXISTS devices_account ON devices(account_id)") }
         addColumnIfMissing("devices", "last_seen", "INTEGER NOT NULL DEFAULT 0")
         addColumnIfMissing("pairings", "kind", "TEXT NOT NULL DEFAULT 'PAIRING'")
         addColumnIfMissing("pairings", "space_id", "TEXT NULL")
@@ -341,6 +410,123 @@ class Store(jdbcUrl: String) {
 
     private fun ResultSet.toDevice() =
         DeviceRow(getString("id"), getString("name"), DeviceKind.valueOf(getString("kind")), getString("push_token"))
+
+    private fun ResultSet.toAccount() = AccountRow(
+        getString("id"), getString("username"), getString("display_name"), getString("pin_hash"),
+        getInt("must_change_pin") != 0, getString("pin_reset_by"),
+        getLong("pin_reset_at").takeUnless { wasNull() }, getString("pin_reset_space"),
+        getInt("failed_pins"), getLong("locked_until"), getInt("lock_level"), getLong("last_lock_at"), getLong("created_at"),
+    )
+
+    @Synchronized
+    fun usernameTaken(username: String): Boolean =
+        conn.prepareStatement("SELECT 1 FROM accounts WHERE username=?").use {
+            it.setString(1, Names.key(username))
+            it.executeQuery().use { rs -> rs.next() }
+        }
+
+    /** True when [displayName] (by [Names.key]) equals the username of an account other than [exceptAccount]. */
+    @Synchronized
+    fun displayNameClashes(displayName: String, exceptAccount: String?): Boolean =
+        conn.prepareStatement("SELECT 1 FROM accounts WHERE username=? AND id<>?").use {
+            it.setString(1, Names.key(displayName))
+            it.setString(2, exceptAccount ?: "")
+            it.executeQuery().use { rs -> rs.next() }
+        }
+
+    /** Null when [username] is taken or [displayName] equals another account's username. [username] is already normalised. */
+    @Synchronized
+    fun createAccount(id: String, username: String, displayName: String, pinHash: String, nowMs: Long): AccountRow? =
+        transaction {
+            if (usernameTaken(username) || displayNameClashes(displayName, null)) return@transaction null
+            conn.prepareStatement("INSERT INTO accounts(id,username,display_name,pin_hash,created_at) VALUES(?,?,?,?,?)").use {
+                it.setString(1, id); it.setString(2, username); it.setString(3, displayName)
+                it.setString(4, pinHash); it.setLong(5, nowMs)
+                it.executeUpdate()
+            }
+            account(id)
+        }
+
+    @Synchronized
+    fun account(id: String): AccountRow? =
+        conn.prepareStatement("SELECT * FROM accounts WHERE id=?").use {
+            it.setString(1, id)
+            it.executeQuery().use { rs -> if (rs.next()) rs.toAccount() else null }
+        }
+
+    @Synchronized
+    fun accountByUsername(username: String): AccountRow? =
+        conn.prepareStatement("SELECT * FROM accounts WHERE username=?").use {
+            it.setString(1, Names.key(username))
+            it.executeQuery().use { rs -> if (rs.next()) rs.toAccount() else null }
+        }
+
+    /** False when the account is missing or [name] equals another account's username. Display names need not be unique. */
+    @Synchronized
+    fun setDisplayName(id: String, name: String): Boolean = transaction {
+        if (displayNameClashes(name, id)) return@transaction false
+        conn.prepareStatement("UPDATE accounts SET display_name=? WHERE id=?").use {
+            it.setString(1, name); it.setString(2, id)
+            it.executeUpdate() > 0
+        }
+    }
+
+    @Synchronized
+    fun setPin(id: String, hash: String, mustChange: Boolean) {
+        conn.prepareStatement("UPDATE accounts SET pin_hash=?, must_change_pin=? WHERE id=?").use {
+            it.setString(1, hash); it.setInt(2, if (mustChange) 1 else 0); it.setString(3, id)
+            it.executeUpdate()
+        }
+    }
+
+    /**
+     * Counts a wrong PIN. The [PIN_FAILURES_BEFORE_LOCK]th locks sign-in for 15 min, doubling with each further
+     * lockout up to 24 h; returns the new `locked_until` then, else null. The doubling level starts over after 24 h
+     * with no lockout (counted from when the last lock ended).
+     */
+    @Synchronized
+    fun recordPinFailure(id: String, nowMs: Long): Long? = transaction {
+        val a = account(id) ?: return@transaction null
+        val level = if (a.lastLockAt > 0 && nowMs - maxOf(a.lastLockAt, a.lockedUntil) >= LOCK_MAX_MS) 0 else a.lockLevel
+        val failures = a.failedPins + 1
+        if (failures < PIN_FAILURES_BEFORE_LOCK) {
+            conn.prepareStatement("UPDATE accounts SET failed_pins=?, lock_level=? WHERE id=?").use {
+                it.setInt(1, failures); it.setInt(2, level); it.setString(3, id)
+                it.executeUpdate()
+            }
+            return@transaction null
+        }
+        val lockMs = minOf(LOCK_BASE_MS shl minOf(level, 16), LOCK_MAX_MS)
+        val until = nowMs + lockMs
+        conn.prepareStatement("UPDATE accounts SET failed_pins=0, locked_until=?, lock_level=?, last_lock_at=? WHERE id=?").use {
+            it.setLong(1, until); it.setInt(2, level + 1); it.setLong(3, nowMs); it.setString(4, id)
+            it.executeUpdate()
+        }
+        until
+    }
+
+    @Synchronized
+    fun clearPinFailures(id: String) {
+        conn.prepareStatement("UPDATE accounts SET failed_pins=0 WHERE id=?").use {
+            it.setString(1, id)
+            it.executeUpdate()
+        }
+    }
+
+    @Synchronized
+    fun devicesOf(accountId: String): List<DeviceRow> =
+        conn.prepareStatement("SELECT * FROM devices WHERE account_id=? ORDER BY created_at, id").use {
+            it.setString(1, accountId)
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toDevice()) } }
+        }
+
+    @Synchronized
+    fun setDeviceAccount(deviceId: String, accountId: String) {
+        conn.prepareStatement("UPDATE devices SET account_id=? WHERE id=?").use {
+            it.setString(1, accountId); it.setString(2, deviceId)
+            it.executeUpdate()
+        }
+    }
 
     @Synchronized
     fun createDevice(name: String, kind: DeviceKind, tokenHash: String, nowMs: Long, id: String = newId()): DeviceRow {
