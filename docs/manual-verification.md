@@ -184,3 +184,13 @@ Needs the repository's phone signing secrets set (README → *One-time phone sig
 - **Relay that needs a newer app (426):** point an app at a relay that answers `426` (`update_required`), e.g. the coming accounts relay, with a throw and a chat send with a file queued; the app shows `This relay needs a newer Mjolnir. Install the update.` and the update banner, and the queued sends are kept (not failed or dropped).
 - **Relay older than the apps:** stop Watchtower and keep the relay on 1.0.N while the apps are on 1.0.N+1; the apps show `This version needs a newer relay.` once. Start Watchtower again: once the relay is on 1.0.N+1 the banner goes away.
 - **Tampered file refused:** serve a release whose asset doesn't match its `SHA256SUMS` line (for example a fork's release with an edited `SHA256SUMS`, pointing a test build at it); *Install* ends in `Update failed: checksum mismatch. Try again.` and nothing is installed or left in the updates folder (`%APPDATA%\Mjolnir\updates` on the PC, the app's cache on the phone).
+
+## Accounts and update checks
+Needs the accounts relay, a Windows PC and a phone on the new version.
+- **Update order:** update the relay first: an old app says "Update the app"; a new app against the not-yet-updated relay still works without accounts.
+- **One account, two devices:** create an account on the PC and sign in on the phone: one member, and the same spaces and chats appear on both.
+- **Lockout:** five wrong PINs show the lockout message.
+- **Admin reset:** a space admin resets your PIN: both devices are signed out, and the notice appears at sign-in.
+- **Voice handover:** joining voice on the phone moves you off the PC ("Moved to your other device").
+- **Presence:** dots stay green while either device is open.
+- **Check for updates:** on the PC (Settings and the tray menu) and on the phone (Settings), it reports up to date or finds the newer version.
