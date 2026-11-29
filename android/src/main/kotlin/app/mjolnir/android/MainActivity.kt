@@ -67,6 +67,13 @@ import app.mjolnir.android.ui.PairingViewModel
 import app.mjolnir.android.ui.Screen
 import app.mjolnir.android.ui.SettingsScreen
 import app.mjolnir.android.ui.SettingsViewModel
+import app.mjolnir.android.ui.AccountNotices
+import app.mjolnir.android.ui.AccountViewModel
+import app.mjolnir.android.ui.MustChangePinScreen
+import app.mjolnir.android.ui.WelcomeScreen
+import app.mjolnir.android.ui.accountGate
+import app.mjolnir.client.AccountState
+import androidx.compose.runtime.remember
 import app.mjolnir.android.ui.VoiceSettingsViewModel
 import kotlinx.coroutines.flow.map
 import app.mjolnir.android.ui.SpacesViewModel
@@ -93,7 +100,7 @@ class MainActivity : ComponentActivity() {
                 val voice = voiceVm // in the same store: holding it (not the Activity) is safe
                 @Suppress("UNCHECKED_CAST")
                 return ChatViewModel(
-                    c.chatController, c.api, c.nicknames, { try { c.config.read().deviceId } catch (e: java.io.IOException) { null } },
+                    c.chatController, c.api, c.nicknames, c::selfId,
                     c.appForeground, c.chatsVisible, extras.createSavedStateHandle(),
                     onRead = { chatId -> cancelChatNotification(appContext, chatId) }, media = media, videos = c.chatVideos,
                     onSpacesLoaded = voice::spacesLoaded,
@@ -108,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 c.api, c.nicknames, extras.createSavedStateHandle(),
                 onPeersAffected = { throwing.refreshTargets() }, onUnauthorized = { resetQuietly(c.session) },
                 presence = c.chatController.presence, onSpacesLoaded = { all -> c.chatController.seedPresence(all); voice.spacesLoaded(all) },
+                accounts = c.accountMode, selfId = { withContext(Dispatchers.IO) { c.selfId() } },
             ) as T
         }
 
@@ -128,14 +136,17 @@ class MainActivity : ComponentActivity() {
                 PairingViewModel::class.java -> {
                     // The ThrowViewModel lives in the same store, so holding it (not the Activity) is safe.
                     val throwing = throwVm
-                    PairingViewModel(c.api, c.config, onUnauthorized = { session.reset() }, onPaired = { throwing.refreshTargets() })
+                    PairingViewModel(
+                        c.api, c.config, onUnauthorized = { session.reset() }, onPaired = { throwing.refreshTargets() },
+                        pairingAllowed = { session.deviceMode },
+                    )
                 }
                 CaughtViewModel::class.java -> CaughtViewModel(c.caught, c.caughtChanged, Dispatchers.IO, c.nicknames)
                 GuestRoomViewModel::class.java -> GuestRoomViewModel(c.guestRoom)
                 VoiceViewModel::class.java -> {
                     val appContext = applicationContext
                     VoiceViewModel(
-                        c.voice, selfId = { try { c.config.read().deviceId } catch (e: java.io.IOException) { null } },
+                        c.voice, selfId = c::selfId,
                         hasMicPermission = { appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
                         startService = { room -> startVoiceService(appContext, room.name) }, serviceNotices = c.voiceServiceNotices,
                     )
@@ -149,6 +160,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 SettingsViewModel::class.java -> SettingsViewModel(c.api, c.config, session, onRelayUrlChanged = c::invalidateRelayClient)
+                AccountViewModel::class.java -> AccountViewModel(session, onRelayUrlChanged = c::invalidateRelayClient)
                 else -> error("Unknown ViewModel $modelClass")
             } as T
         }
@@ -157,6 +169,7 @@ class MainActivity : ComponentActivity() {
     private val throwVm: ThrowViewModel by viewModels { factory }
     private val chatVm: ChatViewModel by viewModels { factory }
     private val voiceVm: VoiceViewModel by viewModels { factory }
+    private val accountVm: AccountViewModel by viewModels { factory }
     private val importer by lazy { UriImporter(applicationContext, container.outboxDir) } // never captures the Activity
 
     private var requestedScreen by mutableStateOf<Screen?>(null)
@@ -203,11 +216,31 @@ class MainActivity : ComponentActivity() {
                     onDispose { container.chatsVisible.value = false }
                 }
                 val updateBanner by container.updateFlow.banner.collectAsState()
+                // On an accounts relay: Welcome, or Change PIN after a reset, instead of the app (device mode never gates).
+                val accountState by accountVm.state.collectAsState()
+                val gate = accountGate(accountState)
+                var wasGated by remember { mutableStateOf(gate != null) }
+                LaunchedEffect(gate) {
+                    if (gate == null && wasGated) afterSignIn()
+                    wasGated = gate != null
+                }
+                val accountNotices by accountVm.notices.collectAsState()
+                if (gate != null) {
+                    Column(Modifier.fillMaxSize()) {
+                        UpdateBanner(updateBanner, onInstall = { container.updateFlow.install() })
+                        when (val s = accountState) {
+                            is AccountState.MustChangePin -> MustChangePinScreen(accountVm, s.account)
+                            else -> WelcomeScreen(accountVm)
+                        }
+                    }
+                    return@MjolnirTheme
+                }
                 Scaffold(
                     containerColor = Forge.Background,
                     topBar = {
                         Column {
                             UpdateBanner(updateBanner, onInstall = { container.updateFlow.install() })
+                            AccountNotices(accountNotices, onDismiss = accountVm::dismissNotice)
                             // Wherever the voice panel (at the foot of the chat list) is out of sight: a tap goes back to it.
                             voiceActive?.let { a -> if (screen != Screen.CHATS || chatOpen != null) InVoiceBar(a.roomName, onOpen = { chatVm.close(); screen = Screen.CHATS }) }
                         }
@@ -220,8 +253,8 @@ class MainActivity : ComponentActivity() {
                             Screen.THROW -> ThrowScreen(throwVm, importer, onPairDevice = { screen = Screen.DEVICES })
                             Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings, onVoiceSettings = { focusVoiceSettings = true; screen = Screen.SETTINGS })
                             Screen.CAUGHT -> CaughtScreen(viewModel(factory = factory))
-                            Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory))
-                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings)
+                            Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), account = accountVm)
+                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings, account = accountVm)
                         }
                     }
                 }
@@ -257,11 +290,21 @@ class MainActivity : ComponentActivity() {
         container.chatController.resumeSends() // ruling CM-R2: sends with files go on when the app comes back
         lifecycleScope.launch {
             try {
+                container.session.refresh() // the relay's mode (accounts or not) first: Welcome or registration
                 container.session.ensureRegistered()
-                syncPushToken(applicationContext)
+                if (container.relayUsable.value) syncPushToken(applicationContext)
             } catch (_: Exception) { }
             container.guestRoom.restore() // a room still open on the relay comes back (its secret is stored)
             enqueueInboxDrain(applicationContext) // pick up anything the push didn't announce (or no Firebase)
+            throwVm.refreshTargets()
+        }
+    }
+
+    /** Signed in (or the PIN changed): this phone's push token, its inbox and throw targets, as at a start. */
+    private fun afterSignIn() {
+        lifecycleScope.launch {
+            try { syncPushToken(applicationContext) } catch (_: Exception) { }
+            enqueueInboxDrain(applicationContext)
             throwVm.refreshTargets()
         }
     }

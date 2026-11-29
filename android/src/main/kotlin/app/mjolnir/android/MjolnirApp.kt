@@ -55,6 +55,11 @@ import app.mjolnir.android.update.UpdateFlow
 import app.mjolnir.android.update.forwardingUpdates
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import app.mjolnir.client.AccountState
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -160,6 +165,31 @@ class AppContainer(context: Context) {
     /** Talks to the relay at the current `relayUrl`; the client is rebuilt when the URL changes and reads the token live. */
     val api: RelayApi = SwitchingRelayApi(::currentClient)
 
+    /**
+     * The one registration guard for the whole app, and the account side (it owns the [AccountController]): Welcome or
+     * signed in on an accounts relay, registration and pairing on one from before accounts.
+     */
+    val session = PhoneSession(
+        api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); chatExportDir.deleteRecursively() },
+        nicknames = nicknames, onSignOut = { voice.leave(); chatController.clear(); chatExportDir.deleteRecursively() },
+    )
+
+    /** Who "me" is: the account when signed in, this phone's device id in device mode (see [PhoneSession.selfId]). */
+    fun selfId(): String? = session.selfId()
+
+    /** True on an accounts relay (any account state but device mode): pairing hides, members are people. */
+    val accountMode: kotlinx.coroutines.flow.StateFlow<Boolean> = session.account.state
+        .map { it !is AccountState.DeviceMode }
+        .stateIn(CoroutineScope(SupervisorJob() + Dispatchers.Default), SharingStarted.Eagerly, session.account.state.value !is AccountState.DeviceMode)
+
+    /** True while the app may use the relay: device mode, or signed in (not on Welcome, not while the PIN must change). */
+    val relayUsable: kotlinx.coroutines.flow.StateFlow<Boolean> = session.account.state
+        .map { it is AccountState.DeviceMode || it is AccountState.SignedIn }
+        .stateIn(
+            CoroutineScope(SupervisorJob() + Dispatchers.Default), SharingStarted.Eagerly,
+            session.account.state.value.let { it is AccountState.DeviceMode || it is AccountState.SignedIn },
+        )
+
     /** Downloaded chat photos and files (an LRU cache of 512 MB in the app's cache folder); bubbles pin what they show. */
     val chatMediaCache = ChatMediaCache(File(appContext.cacheDir, "chat-media"))
 
@@ -186,7 +216,7 @@ class AppContainer(context: Context) {
         api = { api }, store = ChatStore(File(filesDir, "chats").also { it.mkdirs() }),
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         outbox = ChatOutbox(File(filesDir, "chat-outbox")), media = chatMediaCache,
-        selfId = { try { config.read().deviceId } catch (e: IOException) { null } },
+        selfId = ::selfId,
     )
 
     init {
@@ -215,7 +245,7 @@ class AppContainer(context: Context) {
 
     val voice: VoiceController = phoneVoiceController(
         api, voiceScope, voiceAudio,
-        selfId = { try { config.read().deviceId } catch (e: IOException) { null } }, audioDispatcher = newVoiceAudioDispatcher(),
+        selfId = ::selfId, audioDispatcher = newVoiceAudioDispatcher(),
         echoMemory = voiceSettings.echoMemory,
     ).also { voiceSettings.start() }
 
@@ -244,11 +274,10 @@ class AppContainer(context: Context) {
      */
     val chatWatcher = ChatWatcher(
         chatController, events = { api.events().forwardingUpdates(updater) }, scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-        active = appForeground, alsoTo = { voice.onEvent(it) },
+        // Not on Welcome or Change PIN: the socket is refused there. Signing in (or changing the PIN) starts it again.
+        active = combine(appForeground, relayUsable) { foreground, usable -> foreground && usable },
+        alsoTo = { voice.onEvent(it); session.account.onEvent(it) },
     )
-
-    /** The one registration guard for the whole app. */
-    val session = PhoneSession(api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); chatExportDir.deleteRecursively() })
 
     /** Call after the relay URL was written to [config]; the next call builds a client for the new address. */
     fun invalidateRelayClient() = synchronized(clientLock) { cachedUrl = null }
@@ -325,7 +354,8 @@ class AppContainer(context: Context) {
         if (existing != null && cachedUrl != null) return existing
         val url = config.read().relayUrl
         existing?.close()
-        RelayClient.create(url, BuildConfig.VERSION_NAME) { config.read().token }.also { c ->
+        // A refused token or a relay that now wants accounts moves the account (Welcome), wherever the call came from.
+        RelayClient.create(url, BuildConfig.VERSION_NAME, onAuthError = { session.account.onAuthError(it) }) { config.read().token }.also { c ->
             client = c
             cachedUrl = url
             // The relay's version header (any response): a relay older than the app is flagged, a newer one means an

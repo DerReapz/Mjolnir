@@ -374,4 +374,45 @@ class SpacesViewModelTest {
         vm.refresh(); runCurrent()
         assertNull(vm.state.value.notice)
     }
+
+    @Test fun resetPinOnlyForAdmin() = runTest {
+        // Signed in as the person acct-1 on device dev-9: "me" is the person, never the device.
+        api.me = Peer("acct-1", "Sam", DeviceKind.PHONE, username = "sam")
+        api.myDeviceId = "dev-9"
+        val fred = Peer("acct-2", "Fred", DeviceKind.PC, username = "fred")
+        val accounts = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val notices = mutableMapOf<String, List<app.mjolnir.protocol.SpaceNotice>>()
+        val relay = object : app.mjolnir.client.RelayApi by api {
+            override suspend fun spaces() = api.spaces().map { it.copy(notices = notices[it.id].orEmpty()) }
+        }
+        val vm = SpacesViewModel(
+            relay, nicknames, SavedStateHandle(), clock = { now }, accounts = accounts, selfId = { "acct-1" },
+        )
+        vm.create("Mine"); runCurrent()
+        val mine = vm.state.value.spaces.single()
+        api.addMember(mine.id, fred)
+        api.asMemberOf("s2", admin, name = "Theirs")
+        notices[mine.id] = listOf(app.mjolnir.protocol.SpaceNotice("pin_reset", "Sam", "Fred", now))
+        vm.refresh(); runCurrent()
+        val ui = vm.state.value
+        val (ownSpace, theirs) = ui.spaces.partition { it.id == mine.id }.let { it.first.single() to it.second.single() }
+        assertEquals("acct-1", ui.selfId)
+        assertTrue(ui.canResetPin(ownSpace, fred), "the admin may reset another member's PIN")
+        assertFalse(ui.canResetPin(ownSpace, api.me), "not their own")
+        assertFalse(ui.canResetPin(theirs, admin), "not as a plain member")
+        assertEquals("Fred (fred)", ui.memberLabel(fred))
+        assertEquals(listOf("Sam reset Fred's PIN"), ui.pinResetNotices(ownSpace))
+
+        vm.askResetPin(ownSpace, fred)
+        val ask = vm.state.value.resetPin!!
+        assertEquals("Reset Fred's PIN? They'll be signed out everywhere and told you did it.", ask.title)
+        vm.confirmResetPin("135790"); runCurrent()
+        assertEquals(listOf(Triple(mine.id, "acct-2", "135790")), api.pinResets)
+        assertNull(vm.state.value.resetPin)
+
+        accounts.value = false; runCurrent() // device mode: no Reset PIN, plain names
+        assertFalse(vm.state.value.canResetPin(ownSpace, fred))
+        assertEquals("Fred", vm.state.value.memberLabel(fred))
+        assertTrue(vm.state.value.pinResetNotices(ownSpace).isEmpty())
+    }
 }

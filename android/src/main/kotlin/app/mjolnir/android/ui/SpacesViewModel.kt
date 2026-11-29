@@ -53,6 +53,9 @@ sealed interface SpaceAction {
     data class TakeOver(val spaceId: String) : SpaceAction
 }
 
+/** A space admin's *Reset PIN…* for [personId], waiting for the temporary PIN; [title] is the confirmation. */
+data class ResetPinAsk(val spaceId: String, val personId: String, val title: String)
+
 /** A destructive or far-reaching action waits for a yes: [title] asks, [confirmLabel] is the button that does it. */
 data class SpaceConfirm(val title: String, val confirmLabel: String, val action: SpaceAction)
 
@@ -66,13 +69,34 @@ data class SpacesUi(
     val notice: String? = null,
     /** Private nicknames by device id. */
     val nicknames: Map<String, String> = emptyMap(),
-    /** This phone's device id (to tell its own admin rights and its own row); null until the first refresh. */
+    /**
+     * Who "me" is (to tell its own admin rights and its own row): the account when signed in, this phone's device id in
+     * device mode; null until the first refresh.
+     */
     val selfId: String? = null,
-    /** Who is online, by device id; a member without an entry falls back to its own online and last seen. */
+    /** Who is online, by member id; a member without an entry falls back to its own online and last seen. */
     val presence: Map<String, Presence> = emptyMap(),
+    /** True on an accounts relay: members are people (with usernames), and an admin can reset their PINs. */
+    val accounts: Boolean = false,
+    /** The open *Reset PIN…* dialog, if any. */
+    val resetPin: ResetPinAsk? = null,
 ) {
     /** The name to show for [peer]: its nickname, else its real name. */
     fun nameOf(peer: Peer): String = nicknames[peer.deviceId] ?: peer.name
+
+    /** A member list's name: `Display name (username)` on an accounts relay, else [nameOf]. */
+    fun memberLabel(peer: Peer): String {
+        val name = nameOf(peer)
+        return if (accounts && peer.username != null && peer.username != name) "$name (${peer.username})" else name
+    }
+
+    /** *Reset PIN…*: only on an accounts relay, only for the space's admin, and never on their own row. */
+    fun canResetPin(space: Space, member: Peer): Boolean =
+        accounts && selfId != null && space.adminId == selfId && member.deviceId != selfId
+
+    /** The space's `{admin} reset {person}'s PIN` notices (accounts only). */
+    fun pinResetNotices(space: Space): List<String> =
+        if (!accounts) emptyList() else space.notices.filter { it.kind == "pin_reset" }.map { Messages.pinResetNotice(it.adminName, it.personName) }
 }
 
 private const val NO_CONNECTION = "Can't reach the relay. Check your connection."
@@ -102,8 +126,12 @@ class SpacesViewModel(
     private val presence: StateFlow<Map<String, Presence>> = MutableStateFlow(emptyMap()),
     /** Runs with every space this phone is in each time the list loads (the presence seed replaces the whole map, so always the full list). */
     private val onSpacesLoaded: (List<Space>) -> Unit = {},
+    /** True on an accounts relay (the session's account state is not device mode). */
+    private val accounts: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Who "me" is, read on every refresh (the app's selfId: the account when signed in); null: asks the relay's `me()` once. */
+    private val selfId: (suspend () -> String?)? = null,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(SpacesUi(nicknames = nicknames.changes.value, presence = presence.value))
+    private val _state = MutableStateFlow(SpacesUi(nicknames = nicknames.changes.value, presence = presence.value, accounts = accounts.value))
     val state: StateFlow<SpacesUi> = _state.asStateFlow()
 
     private var joinJob: Job? = null
@@ -119,6 +147,7 @@ class SpacesViewModel(
     init {
         viewModelScope.launch { nicknames.changes.collect { shown -> _state.update { it.copy(nicknames = shown) } } }
         viewModelScope.launch { presence.collect { live -> _state.update { it.copy(presence = live) } } }
+        viewModelScope.launch { accounts.collect { on -> _state.update { it.copy(accounts = on, resetPin = it.resetPin?.takeIf { on }) } } }
         restoreInvite()
     }
 
@@ -130,7 +159,7 @@ class SpacesViewModel(
     fun remove(spaceId: String, deviceId: String) = act { api.removeMember(spaceId, deviceId) }
     fun leave(spaceId: String) = act {
         leftHere += spaceId
-        try { api.leaveSpace(spaceId) } catch (e: Exception) { leftHere -= spaceId; throw e }
+        try { api.leaveSpace(spaceId, _state.value.selfId?.takeIf { _state.value.accounts }) } catch (e: Exception) { leftHere -= spaceId; throw e }
     }
     fun makeAdmin(spaceId: String, deviceId: String) = act { api.transferAdmin(spaceId, deviceId) }
     fun takeOver(spaceId: String) = act { api.takeOverAdmin(spaceId) }
@@ -222,6 +251,21 @@ class SpacesViewModel(
 
     fun dismissConfirm() = _state.update { it.copy(confirm = null) }
 
+    /** Opens *Reset PIN…* for [member] of [space] (its admin only, on an accounts relay). */
+    fun askResetPin(space: Space, member: Peer) {
+        if (!_state.value.canResetPin(space, member)) return
+        _state.update { it.copy(resetPin = ResetPinAsk(space.id, member.deviceId, Messages.resetPinConfirm(it.nameOf(member)))) }
+    }
+
+    fun dismissResetPin() = _state.update { it.copy(resetPin = null) }
+
+    /** Resets the member's PIN to the temporary [pin] (they are signed out everywhere and told who did it). */
+    fun confirmResetPin(pin: String) {
+        val ask = _state.value.resetPin ?: return
+        dismissResetPin()
+        act { api.resetPin(ask.spaceId, ask.personId, pin) }
+    }
+
     /** Runs the confirmed action and closes the dialog. */
     fun confirm() {
         val action = _state.value.confirm?.action ?: return
@@ -286,7 +330,11 @@ class SpacesViewModel(
         onSpacesLoaded(list)
         if (gone.isNotEmpty()) notify(gone.joinToString(" ") { "You're no longer in ${it.name}." })
         if (_state.value.invite?.let { inv -> list.none { it.id == inv.spaceId } } == true) setInvite(null)
-        if (_state.value.selfId == null) {
+        val self = selfId
+        if (self != null) {
+            val me = self()
+            _state.update { it.copy(selfId = me) }
+        } else if (_state.value.selfId == null) {
             val me = api.me().deviceId
             _state.update { it.copy(selfId = me) }
         }

@@ -174,7 +174,7 @@ class ThrowWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 } catch (e: IOException) {
                     // The outbox entry is gone already; the copies stay on disk but leave the tray.
                 }
-                if (result.kind == RelayErrorKind.UNAUTHORIZED) {
+                if (result.kind == RelayErrorKind.UNAUTHORIZED && container.session.deviceMode) {
                     // The relay forgot this phone: register again so the next throw can work after pairing.
                     notifyResult(item.id, Messages.RESET)
                     resetQuietly(container.session)

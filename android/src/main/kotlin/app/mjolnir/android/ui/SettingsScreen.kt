@@ -95,16 +95,18 @@ class SettingsViewModel(
         val url = RelayUrls.normalize(input) ?: return
         viewModelScope.launch {
             try {
-                val updated = withContext(io) {
-                    if (config.read().relayUrl == url) null else config.update { it.copy(relayUrl = url) }
-                } ?: return@launch
+                val updated = session.writeRelayUrl(url) ?: return@launch
                 onRelayUrlChanged()
                 _state.update { it.copy(config = updated) }
             } catch (e: IOException) {
                 _state.update { it.copy(notice = "Couldn't save the setting.") }
                 return@launch
             }
-            guarded("Couldn't register with the new relay") { session.reset() }
+            // Ruling R-A1d: the token, the revoked token, the mode and the account all go with the old relay.
+            guarded("Couldn't register with the new relay") {
+                val after = session.relayChanged()
+                _state.update { it.copy(config = after) }
+            }
         }
     }
 
@@ -141,7 +143,11 @@ class SettingsViewModel(
 private val THRESHOLDS = listOf(10, 25, 50, 100)
 
 @Composable
-fun SettingsScreen(vm: SettingsViewModel, voiceVm: VoiceSettingsViewModel, modifier: Modifier = Modifier, focusVoice: Boolean = false) {
+fun SettingsScreen(
+    vm: SettingsViewModel, voiceVm: VoiceSettingsViewModel, modifier: Modifier = Modifier, focusVoice: Boolean = false,
+    /** The Account section (shown first while signed in to an accounts relay). */
+    account: AccountViewModel? = null,
+) {
     var licences by rememberSaveable { mutableStateOf(false) }
     if (licences) {
         LicencesScreen(onBack = { licences = false }, modifier)
@@ -162,6 +168,8 @@ fun SettingsScreen(vm: SettingsViewModel, voiceVm: VoiceSettingsViewModel, modif
 
     Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+        account?.let { AccountSection(it) }
 
         OutlinedTextField(
             shape = FieldShape,

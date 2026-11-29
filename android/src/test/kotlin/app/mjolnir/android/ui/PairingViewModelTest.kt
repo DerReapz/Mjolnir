@@ -346,4 +346,14 @@ class PairingViewModelTest {
         advanceTimeBy(300_001)
         assertEquals(PairingUi.Failed("The code expired. Get a new code on the other device."), vm2.state.value)
     }
+
+    @Test fun pairingHiddenInAccountMode() = runTest {
+        var claims = 0
+        api.onClaim = { claims++; app.mjolnir.protocol.ClaimResponse("pair-1", app.mjolnir.protocol.Peer("owner", "Owner", app.mjolnir.protocol.DeviceKind.PC)) }
+        val accounts = PairingViewModel(api, config, io = main.dispatcher, pairingAllowed = { false })
+        accounts.showCode(); runCurrent()
+        accounts.submit("ABC234"); runCurrent()
+        assertEquals(PairingUi.Entering(), accounts.state.value, "nothing starts on an accounts relay")
+        assertEquals(0, claims)
+    }
 }

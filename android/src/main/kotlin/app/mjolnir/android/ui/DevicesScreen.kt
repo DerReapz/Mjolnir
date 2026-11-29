@@ -96,8 +96,16 @@ class DevicesViewModel(private val api: RelayApi, private val session: PhoneSess
 }
 
 @Composable
-fun DevicesScreen(vm: DevicesViewModel, pairing: PairingViewModel, spaces: SpacesViewModel, guestRoom: GuestRoomViewModel, modifier: Modifier = Modifier) {
+fun DevicesScreen(
+    vm: DevicesViewModel, pairing: PairingViewModel, spaces: SpacesViewModel, guestRoom: GuestRoomViewModel, modifier: Modifier = Modifier,
+    /** On an accounts relay: device pairing is hidden, and My devices shows instead. */
+    account: AccountViewModel? = null,
+) {
     val state by vm.state.collectAsState()
+    val accountState = account?.state?.collectAsState()?.value
+    val accountMode = accountState != null && accountState !is app.mjolnir.client.AccountState.DeviceMode
+    val myDevices = account?.devices?.collectAsState()?.value.orEmpty()
+    LaunchedEffect(accountMode) { if (accountMode) account?.loadDevices() }
     val pairingState by pairing.state.collectAsState()
     val spacesState by spaces.state.collectAsState()
     var showPairing by rememberSaveable { mutableStateOf(false) }
@@ -117,11 +125,14 @@ fun DevicesScreen(vm: DevicesViewModel, pairing: PairingViewModel, spaces: Space
         return
     }
     Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (showPairing) {
+        if (showPairing && !accountMode) {
             PairingFlow(pairing, pairingState) { pairing.restart(); showPairing = false }
         } else {
             state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (accountMode) LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { SectionLabel(Messages.MY_DEVICES) }
+                item { MyDevicesList(myDevices, onSignOutDevice = { account?.signOutDevice(it) }) }
+            } else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.peers, key = { it.deviceId }) { peer ->
                     ForgeCard {
                         Column(Modifier.weight(1f)) {
@@ -150,7 +161,7 @@ fun DevicesScreen(vm: DevicesViewModel, pairing: PairingViewModel, spaces: Space
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { pairing.restart(); showPairing = true }, shape = ButtonShape) { Text("Pair a device") }
+                if (!accountMode) Button(onClick = { pairing.restart(); showPairing = true }, shape = ButtonShape) { Text("Pair a device") }
                 Button(onClick = { spacesStart = SpacesStart.NEW }, shape = ButtonShape) { Text("New space") }
                 Button(onClick = { spacesStart = SpacesStart.JOIN }, shape = ButtonShape) { Text("Join a space") }
             }

@@ -60,6 +60,8 @@ class PairingViewModel(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Called each time this device pairs (on either side), so the throw targets can be reloaded. */
     private val onPaired: () -> Unit = {},
+    /** False on an accounts relay: device pairing is a device-mode feature (people link through spaces), so nothing starts. */
+    private val pairingAllowed: () -> Boolean = { true },
 ) : ViewModel() {
     private val _state = MutableStateFlow<PairingUi>(PairingUi.Entering())
     val state: StateFlow<PairingUi> = _state.asStateFlow()
@@ -68,6 +70,7 @@ class PairingViewModel(
     private var requestId: String? = null // the pairing id of Showing.request
 
     fun submit(input: String) {
+        if (!pairingAllowed()) return
         if (PairingCode.normalize(input) == null) {
             _state.value = PairingUi.Entering("That code should be 6 letters and numbers")
             return
@@ -99,6 +102,7 @@ class PairingViewModel(
 
     /** Shows a new code (with [error], if given) and, while it is showing, listens for the device that enters it. */
     fun showCode(error: String? = null) {
+        if (!pairingAllowed()) return
         stopAll()
         job = viewModelScope.launch {
             val created = try {

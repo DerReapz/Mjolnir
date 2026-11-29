@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mjolnir.client.AccountRules
+import app.mjolnir.client.Messages
 import app.mjolnir.client.canTakeOver
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Limits
@@ -97,6 +99,7 @@ fun SpacesScreen(vm: SpacesViewModel, start: SpacesStart, onBack: () -> Unit, mo
             dismissButton = { TextButton(onClick = vm::dismissConfirm) { Text("Cancel") } },
         )
     }
+    state.resetPin?.let { ask -> ResetPinDialog(ask, onReset = vm::confirmResetPin, onCancel = vm::dismissResetPin) }
     state.request?.let { request ->
         AlertDialog(
             onDismissRequest = {}, // answer with a button, so a stray tap can't dismiss it
@@ -132,12 +135,13 @@ private fun SpaceBlock(space: Space, state: SpacesUi, vm: SpacesViewModel, onRen
                 SpaceButton("Leave space") { vm.askLeave(space) }
             }
         }
+        for (notice in state.pinResetNotices(space)) Text(notice, color = Forge.Accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
         if (invite != null) InvitePanel(invite, onNewCode = { vm.invite(space.id) }, onClose = vm::dismissInvite)
         for (member in space.members) {
             val admin = member.deviceId == space.adminId
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(state.nameOf(member), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state.memberLabel(member), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val kind = if (member.kind == DeviceKind.PHONE) "Phone" else "PC"
                     Text(if (admin) "$kind · admin" else kind, style = MaterialTheme.typography.bodySmall, color = Forge.Muted)
                     PresenceStatus(presenceOf(member, state.presence), now)
@@ -146,9 +150,29 @@ private fun SpaceBlock(space: Space, state: SpacesUi, vm: SpacesViewModel, onRen
                     SpaceButton("Make admin") { vm.askMakeAdmin(space, member) }
                     SpaceButton("Remove") { vm.askRemove(space, member) }
                 }
+                if (state.canResetPin(space, member)) SpaceButton(Messages.RESET_PIN) { vm.askResetPin(space, member) }
             }
         }
     }
+}
+
+/** *Reset PIN…*: the confirmation, then the temporary PIN the member signs in with (and must change at once). */
+@Composable
+private fun ResetPinDialog(ask: ResetPinAsk, onReset: (String) -> Unit, onCancel: () -> Unit) {
+    var pin by rememberSaveable { mutableStateOf("") }
+    val ready = AccountRules.isValidPin(pin) && !AccountRules.isWeakPin(pin)
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(ask.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PinField(pin, { pin = it }, Messages.NEW_PIN)
+                pinHint(pin, null)?.let { AccountHint(it) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onReset(pin) }, enabled = ready) { Text(Messages.RESET_PIN.removeSuffix("…")) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
 }
 
 @Composable

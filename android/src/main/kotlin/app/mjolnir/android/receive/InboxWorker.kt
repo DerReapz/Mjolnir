@@ -206,6 +206,8 @@ class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
     private suspend fun outcome(c: AppContainer, failure: Exception?): Result = when {
         failure == null -> Result.success()
+        // On an accounts relay a refused token means Welcome (the account moved there already), not a new registration.
+        failure is RelayException && failure.kind == RelayErrorKind.UNAUTHORIZED && !c.session.deviceMode -> Result.success()
         failure is RelayException && failure.kind == RelayErrorKind.UNAUTHORIZED -> {
             notifyText(RESET_ID, Messages.RESET)
             try {

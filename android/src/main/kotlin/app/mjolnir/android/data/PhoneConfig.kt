@@ -1,6 +1,7 @@
 package app.mjolnir.android.data
 
 import app.mjolnir.android.throwing.Sensitivity
+import app.mjolnir.client.SavedSession
 import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import kotlinx.serialization.Serializable
 
@@ -23,4 +24,6 @@ data class PhoneConfig(
     val voice: VoiceClaritySettings = VoiceClaritySettings(),
     /** The echo leak learned per output route (see [app.mjolnir.android.voice.routeKey]), in dB. */
     val echoLeaks: Map<String, Float> = emptyMap(),
+    /** The account side of the session beside [token] (relay mode, signed-in account, revoked token); see [SavedSession]. */
+    val session: SavedSession = SavedSession(),
 )
