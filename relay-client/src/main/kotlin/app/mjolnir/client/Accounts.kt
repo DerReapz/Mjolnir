@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 
 /** 403: a device from before accounts on an accounts relay; it must create an account or sign in. */
 const val AUTH_SIGN_IN_REQUIRED = "sign_in_required"
@@ -30,15 +31,35 @@ internal fun authCodeOf(status: Int, code: String?): String? = when {
     else -> null
 }
 
-/** Where an app keeps this device's session (its settings file). */
+/**
+ * What [AccountController] remembers across restarts beside the token, so a signed-in device that starts offline (or
+ * while its relay restarts) stays signed in rather than falling back to device mode.
+ */
+@Serializable
+data class SavedSession(
+    /** The relay's mode, as last answered by the relay itself. */
+    val mode: RelayMode = RelayMode.DEVICE,
+    /** The signed-in account as last heard; null when signed out or in device mode. */
+    val account: Account? = null,
+    /**
+     * The token a 401 revoked (an admin's PIN reset, a sign-out from another device), kept until the next successful
+     * sign-in, which sends it as the bearer so this device comes back as itself.
+     */
+    val previousToken: String? = null,
+)
+
+/** Where an app keeps this device's session (its settings file). Every write must be persisted before it returns. */
 interface TokenStore {
     fun token(): String?
     /** Saves the session of [deviceId]; a null [token] keeps the token already saved (a device from before accounts moved over). */
     fun save(deviceId: String, token: String?)
-    /** Forgets the token (revoked, or signed out): the next sign-in makes a new session. */
+    /** Forgets the token (revoked, or signed out). */
     fun clear()
     /** This device's id, when the app knows it (device mode: the id it registered with). */
     fun deviceId(): String? = null
+    /** The rest of the session ([SavedSession]); a store that never saved one answers `SavedSession()`. */
+    fun session(): SavedSession
+    fun saveSession(session: SavedSession)
 }
 
 /** Where the app is with accounts: what it shows (the usual app, Welcome, Change PIN, or the signed-in app). */
@@ -91,11 +112,26 @@ class AccountController(
     /** This device's own id: what [selfId] is in device mode. */
     @Volatile private var deviceId: String? = tokenStore.deviceId()
 
-    private val _state = MutableStateFlow<AccountState>(AccountState.DeviceMode)
-    /** DeviceMode until [refresh] has heard otherwise: the app behaves as today's until the relay says it has accounts. */
+    /** Bumped by every sign-in, sign-out and revoke: a [refresh] that started before one doesn't overwrite it. */
+    @Volatile private var generation = 0
+
+    private val _state = MutableStateFlow(savedState())
+    /**
+     * Starts from the [SavedSession]: the account last signed in to, Welcome for an accounts relay without one, else
+     * DeviceMode (the app behaves as today's until the relay says it has accounts). [refresh] then asks the relay.
+     */
     val state: StateFlow<AccountState> = _state.asStateFlow()
 
-    private val _selfId = MutableStateFlow(deviceId)
+    private fun savedState(): AccountState {
+        val saved = tokenStore.session()
+        return when {
+            saved.mode == RelayMode.DEVICE -> AccountState.DeviceMode
+            saved.account != null && tokenStore.token() != null -> saved.account.toState()
+            else -> AccountState.SignedOut()
+        }
+    }
+
+    private val _selfId = MutableStateFlow(selfOf(_state.value))
     /**
      * Who "me" is in spaces, chats, voice and presence: the account id when signed in (also while the PIN must change),
      * this device's id in device mode, null when signed out. Compare every member, author, owner and admin id with it.
@@ -107,15 +143,29 @@ class AccountController(
     val notices: StateFlow<List<String>> = _notices.asStateFlow()
     private val shownNotices = mutableSetOf<String>()
 
+    private fun selfOf(s: AccountState): String? = when (s) {
+        AccountState.DeviceMode -> deviceId
+        is AccountState.SignedOut -> null
+        is AccountState.MustChangePin -> s.account.id
+        is AccountState.SignedIn -> s.account.id
+    }
+
+    /** Shows [s] and remembers it ([SavedSession.mode] and [SavedSession.account]; the previous token is left alone). */
     private fun set(s: AccountState) = synchronized(lock) {
         _state.value = s
-        _selfId.value = when (s) {
-            AccountState.DeviceMode -> deviceId
-            is AccountState.SignedOut -> null
-            is AccountState.MustChangePin -> s.account.id
-            is AccountState.SignedIn -> s.account.id
+        _selfId.value = selfOf(s)
+        val saved = tokenStore.session()
+        val next = when (s) {
+            AccountState.DeviceMode -> saved.copy(mode = RelayMode.DEVICE, account = null)
+            is AccountState.SignedOut -> saved.copy(mode = RelayMode.ACCOUNTS, account = null)
+            is AccountState.MustChangePin -> saved.copy(mode = RelayMode.ACCOUNTS, account = s.account)
+            is AccountState.SignedIn -> saved.copy(mode = RelayMode.ACCOUNTS, account = s.account)
         }
+        if (next != saved) tokenStore.saveSession(next)
     }
+
+    /** [set], unless a sign-in, sign-out or revoke happened since [gen]. */
+    private fun setIfStill(gen: Int, s: AccountState) = synchronized(lock) { if (gen == generation) set(s) }
 
     private fun Account.toState(): AccountState = if (mustChangePin) AccountState.MustChangePin(this) else AccountState.SignedIn(this)
 
@@ -125,10 +175,13 @@ class AccountController(
         else -> null
     }
 
-    /** Probes the relay's mode ([RelayApi.relayMode]) and applies it ([applyMode]). Never throws for the relay's answers. */
+    /**
+     * Probes the relay's mode ([RelayApi.relayMode], keeping the saved one unless the relay itself answers) and applies
+     * it ([applyMode]). Never throws for the relay's answers.
+     */
     suspend fun refresh() {
         val a = api() ?: return
-        applyMode(a.relayMode())
+        applyMode(a.relayMode(tokenStore.session().mode))
     }
 
     /**
@@ -137,19 +190,20 @@ class AccountController(
      */
     suspend fun applyMode(mode: RelayMode) {
         val a = api() ?: return
+        val gen = generation
         if (mode == RelayMode.DEVICE) {
             if (deviceId == null) deviceId = tokenStore.deviceId() ?: quietly { a.me().deviceId }
-            set(AccountState.DeviceMode)
+            setIfStill(gen, AccountState.DeviceMode)
             return
         }
-        if (tokenStore.token() == null) return set(AccountState.SignedOut())
+        if (tokenStore.token() == null) return setIfStill(gen, AccountState.SignedOut())
         try {
-            set(a.account().toState())
+            setIfStill(gen, a.account().toState())
         } catch (e: RelayException) {
             when {
-                e.kind == RelayErrorKind.UNAUTHORIZED -> revoked()
-                e.needsSignIn -> set(AccountState.SignedOut())
-                // Unreachable for now: keep what is shown, the next reconnect asks again.
+                e.kind == RelayErrorKind.UNAUTHORIZED -> synchronized(lock) { if (gen == generation) revoked() }
+                e.needsSignIn -> setIfStill(gen, AccountState.SignedOut())
+                // Unreachable for now: keep what is shown (the saved account), the next reconnect asks again.
             }
         }
     }
@@ -157,19 +211,27 @@ class AccountController(
     /** Creates an account and signs in; a blank [displayName] leaves it to the relay (the username). */
     suspend fun create(username: String, displayName: String?, pin: String, deviceName: String, kind: DeviceKind): Result<Unit> =
         session {
-            it.createAccount(CreateAccountRequest(AccountRules.username(username), displayName?.trim()?.ifEmpty { null }, pin, deviceName.trim(), kind))
+            a, previous -> a.createAccount(CreateAccountRequest(AccountRules.username(username), displayName?.trim()?.ifEmpty { null }, pin, deviceName.trim(), kind), previous)
         }
 
     suspend fun signIn(username: String, pin: String, deviceName: String, kind: DeviceKind): Result<Unit> =
-        session { it.signIn(SignInRequest(AccountRules.username(username), pin, deviceName.trim(), kind)) }
+        session { a, previous -> a.signIn(SignInRequest(AccountRules.username(username), pin, deviceName.trim(), kind), previous) }
 
-    /** Runs a create or sign-in: saves the session (a null token keeps the device's own) and moves to the account's state. */
-    private suspend fun session(call: suspend (RelayApi) -> SessionResponse): Result<Unit> = action { a ->
-        val r = call(a)
-        tokenStore.save(r.deviceId, r.token)
-        deviceId = r.deviceId
-        nicknames?.keyByPeople()
-        set(r.account.toState())
+    /**
+     * Runs a create or sign-in, giving it the revoked token to send when there's no live one; on success saves the
+     * session (a null token keeps the device's own), uses up the previous token and moves to the account's state.
+     */
+    private suspend fun session(call: suspend (RelayApi, previousToken: String?) -> SessionResponse): Result<Unit> = action { a ->
+        val r = call(a, tokenStore.session().previousToken)
+        // Nicknames are a convenience: a failure to re-key them must not fail a sign-in the relay already made.
+        quietly { nicknames?.keyByPeople() }
+        synchronized(lock) {
+            generation++
+            tokenStore.save(r.deviceId, r.token)
+            deviceId = r.deviceId
+            tokenStore.session().let { if (it.previousToken != null) tokenStore.saveSession(it.copy(previousToken = null)) }
+            set(r.account.toState())
+        }
     }
 
     /** [current] may be null only while the PIN must change (after a reset). */
@@ -189,15 +251,20 @@ class AccountController(
         if (a != null && tokenStore.token() != null) {
             quietly { a.signOutDevice(tokenStore.deviceId() ?: deviceId ?: a.me().deviceId) }
         }
-        tokenStore.clear()
-        set(AccountState.SignedOut())
+        synchronized(lock) {
+            generation++
+            tokenStore.clear()
+            tokenStore.saveSession(tokenStore.session().copy(previousToken = null))
+            set(AccountState.SignedOut())
+        }
     }
 
     /**
      * A refusal from the relay that ends or changes the session; [RelayClient] calls it from the one place it maps
      * errors. [AUTH_SIGN_IN_REQUIRED] shows Welcome (in device mode too: the relay updated under the app), keeping the
-     * token so signing in moves this device over. [AUTH_UNAUTHORIZED] (a revoked token) clears the token and shows
-     * Welcome; device mode leaves it to the app, which registers again as it always has. [AUTH_PIN_CHANGE_REQUIRED]
+     * token so signing in moves this device over. [AUTH_UNAUTHORIZED] (a revoked token) moves the token to
+     * [SavedSession.previousToken] (the next sign-in sends it, so this device comes back as itself) and shows Welcome;
+     * device mode leaves it to the app, which registers again as it always has. [AUTH_PIN_CHANGE_REQUIRED]
      * asks for a new PIN.
      */
     fun onAuthError(code: String) {
@@ -206,7 +273,7 @@ class AccountController(
             when (_state.value) {
                 AccountState.DeviceMode ->
                     if (code == AUTH_SIGN_IN_REQUIRED || code == AUTH_PIN_CHANGE_REQUIRED) set(AccountState.SignedOut())
-                is AccountState.SignedOut -> if (code == AUTH_UNAUTHORIZED) tokenStore.clear()
+                is AccountState.SignedOut -> if (code == AUTH_UNAUTHORIZED) revoked()
                 is AccountState.SignedIn, is AccountState.MustChangePin -> when (code) {
                     AUTH_UNAUTHORIZED -> revoked()
                     AUTH_SIGN_IN_REQUIRED -> set(AccountState.SignedOut())
@@ -227,8 +294,13 @@ class AccountController(
         }
     }
 
+    /** The token was revoked: keep it as the previous token (unless there is none to keep) and show Welcome. */
     private fun revoked() = synchronized(lock) {
-        tokenStore.clear()
+        generation++
+        tokenStore.token()?.let { revokedToken ->
+            tokenStore.saveSession(tokenStore.session().copy(previousToken = revokedToken))
+            tokenStore.clear()
+        }
         set(AccountState.SignedOut())
     }
 
@@ -253,7 +325,12 @@ class AccountController(
         return try {
             block(a)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: RelayException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            // A store that failed to save (disk full, say): reported, not thrown at the screen.
             Result.failure(e)
         }
     }

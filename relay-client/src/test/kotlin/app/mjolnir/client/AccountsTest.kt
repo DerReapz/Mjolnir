@@ -185,16 +185,22 @@ class AccountsTest {
         c.refresh()
         assertTrue(c.signIn(sam.username, TEST_PIN, "Pixel 8", DeviceKind.PHONE).isSuccess)
         assertIs<AccountState.SignedIn>(c.state.value)
+        val device = tokens.deviceId()!!
+        val revokedToken = tokens.token()!!
 
         // The admin resets Sam's PIN from another device while this one is open: the next call is refused.
         admin.api.resetPin(space.id, sam.accountId, "246813")
         assertKind(RelayErrorKind.UNAUTHORIZED) { api.spaces() }
         assertEquals(AccountState.SignedOut(), c.state.value)
-        assertNull(tokens.token(), "the revoked token is cleared")
+        assertNull(tokens.token(), "the revoked token is no longer sent")
+        assertEquals(revokedToken, tokens.session().previousToken, "but kept, so signing in brings this device back")
         assertNull(c.selfId.value)
 
-        // Signing in again shows who reset it.
+        // Signing in again brings this same device back (no new device row) and shows who reset it.
         assertTrue(c.signIn(sam.username, "246813", "Pixel 8", DeviceKind.PHONE).isSuccess)
+        assertEquals(device, tokens.deviceId(), "the same device, not a new one")
+        assertNotEquals(revokedToken, tokens.token())
+        assertNull(tokens.session().previousToken, "used up")
         val must = assertIs<AccountState.MustChangePin>(c.state.value)
         assertEquals("Your PIN was reset by Admin. Choose a new PIN to continue.", Messages.pinResetBy(must.account.pinResetBy!!))
         // Until the PIN is changed, the relay refuses the rest; the state stays.
@@ -203,9 +209,69 @@ class AccountsTest {
         assertTrue(c.changePin(null, "975318").isSuccess)
         assertIs<AccountState.SignedIn>(c.state.value)
         assertEquals(1, api.spaces().size)
+        assertEquals(listOf(device), api.myDevices().map { it.deviceId }, "no extra device row")
         // Everyone in the space sees the notice.
         val notice = admin.api.spaces().single().notices.single()
         assertEquals("Admin reset Sam's PIN", Messages.pinResetNotice(notice.adminName, notice.personName))
+    }
+
+    @Test fun previousTokenIsTheBearerOfTheNextSignInOnly() = runTest {
+        val fake = accountsFake()
+        val tokens = MemoryTokenStore()
+        val c = AccountController(fake, tokens, this)
+        c.refresh()
+        c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE)
+        assertEquals(listOf<String?>(null), fake.sessionBearers, "no previous token the first time")
+        c.onAuthError(AUTH_UNAUTHORIZED)
+        assertEquals(AccountState.SignedOut(), c.state.value)
+        assertNull(tokens.token()); assertEquals("tok-acct", tokens.session().previousToken)
+        assertNull(tokens.session().account)
+        fake.sessionToken = "tok-new"
+        val wrong = RelayException(RelayErrorKind.UNAUTHORIZED, "wrong_username_or_pin")
+        fake.failSignInWith = wrong
+        assertTrue(c.signIn("sam", "864209", "Pixel 8", DeviceKind.PHONE).isFailure)
+        assertEquals("tok-acct", tokens.session().previousToken, "a failed sign-in keeps it")
+        fake.failSignInWith = null
+        c.create("sam2", null, TEST_PIN, "Pixel 8", DeviceKind.PHONE)
+        assertEquals(listOf(null, "tok-acct", "tok-acct"), fake.sessionBearers)
+        assertNull(tokens.session().previousToken)
+        assertEquals("tok-new", tokens.token())
+    }
+
+    @Test fun coldStartOfflineKeepsTheSignedInAccount() = runTest {
+        val account = Account("acct-1", "sam", "Sam")
+        val tokens = MemoryTokenStore("tok", "dev-9", SavedSession(RelayMode.ACCOUNTS, account))
+        val offline = RelayClient.create("http://127.0.0.1:1", "1.0.0") { tokens.token() }
+        val c = AccountController(offline, tokens, this)
+        assertEquals(AccountState.SignedIn(account), c.state.value, "known before the relay answers")
+        assertEquals("acct-1", c.selfId.value)
+        c.refresh()
+        assertEquals(AccountState.SignedIn(account), c.state.value, "an unreachable relay changes nothing")
+        assertEquals("acct-1", c.selfId.value)
+        assertEquals(RelayMode.ACCOUNTS, tokens.session().mode)
+        offline.close()
+        // A device from before accounts that saw the accounts relay starts on Welcome, not in device mode.
+        val legacy = AccountController(FakeRelayApi(), MemoryTokenStore("legacy", "dev-1", SavedSession(RelayMode.ACCOUNTS)), this)
+        assertEquals(AccountState.SignedOut(), legacy.state.value)
+    }
+
+    @Test fun modeAndAccountArePersisted() = runTest {
+        val fake = accountsFake()
+        val tokens = MemoryTokenStore()
+        val c = AccountController(fake, tokens, this)
+        c.refresh()
+        assertEquals(SavedSession(RelayMode.ACCOUNTS), tokens.session())
+        c.signIn("sam", TEST_PIN, "Pixel 8", DeviceKind.PHONE)
+        assertEquals("acct-1", tokens.session().account?.id)
+        c.rename("Sammy")
+        assertEquals("Sammy", tokens.session().account?.displayName)
+        c.signOut()
+        assertEquals(SavedSession(RelayMode.ACCOUNTS), tokens.session())
+        // The relay went back to device mode (a definitive answer): so does the app.
+        fake.relayMode = RelayMode.DEVICE
+        c.refresh()
+        assertEquals(AccountState.DeviceMode, c.state.value)
+        assertEquals(RelayMode.DEVICE, tokens.session().mode)
     }
 
     @Test fun signOutAndPinChangeRequiredFromOtherDevices() = runTest {
@@ -253,6 +319,7 @@ class AccountsTest {
         assertEquals("Pick a less obvious PIN", Messages.accountError("weak_pin"))
         assertEquals("Wrong username or PIN", Messages.accountError("wrong_username_or_pin"))
         assertEquals("Too many tries. Try again in 3 min.", Messages.accountError("locked", 3))
+        assertEquals("Too many attempts. Try again later.", Messages.accountError("locked"), "no minutes: no guess")
         assertEquals("Too many attempts. Try again later.", Messages.accountError("rate_limited"))
         assertEquals(Messages.APP_OUTDATED, Messages.accountError("update_required"))
         assertEquals("The PINs don't match", Messages.PIN_MISMATCH)

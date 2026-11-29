@@ -19,37 +19,46 @@ class RelayModeTest {
     private fun http(handler: MockRequestHandler) = HttpClient(MockEngine { asked += it.url.toString(); handler(it) })
 
     @Test fun noProtocolFieldIsDeviceMode() = runTest {
+        // An old relay's /version: JSON with its version and no protocol. The one answer that says DEVICE.
         val old = http { respond("""{"version":"1.0.150"}""", headers = json) }
         assertEquals(RelayMode.DEVICE, probeRelayMode(old, "https://relay.example/", last = RelayMode.ACCOUNTS))
         assertEquals(listOf("https://relay.example/version"), asked)
-        // Unparsable: not a number, not JSON at all, or a relay with no /version (its 404).
-        val odd = http { respond("""{"version":"1.0.150","protocol":"two"}""", headers = json) }
-        assertEquals(RelayMode.DEVICE, probeRelayMode(odd, "https://relay.example", last = RelayMode.ACCOUNTS))
-        val text = http { respond("ok") }
-        assertEquals(RelayMode.DEVICE, probeRelayMode(text, "https://relay.example", last = RelayMode.ACCOUNTS))
-        val none = http { respond("", HttpStatusCode.NotFound) }
-        assertEquals(RelayMode.DEVICE, probeRelayMode(none, "https://relay.example", last = RelayMode.ACCOUNTS))
+        val older = http { respond("""{"version":"1.0.100","protocol":1}""", headers = json) }
+        assertEquals(RelayMode.DEVICE, probeRelayMode(older, "https://relay.example", last = RelayMode.ACCOUNTS))
     }
 
     @Test fun protocol2IsAccounts() = runTest {
         val relay = http { respond("""{"version":"1.0.200","protocol":2}""", headers = json) }
         assertEquals(RelayMode.ACCOUNTS, probeRelayMode(relay, "https://relay.example"))
         val newer = http { respond("""{"version":"1.0.300","protocol":3}""", headers = json) }
-        assertEquals(RelayMode.ACCOUNTS, probeRelayMode(newer, "https://relay.example"))
-        val older = http { respond("""{"version":"1.0.100","protocol":1}""", headers = json) }
-        assertEquals(RelayMode.DEVICE, probeRelayMode(older, "https://relay.example", last = RelayMode.ACCOUNTS))
+        assertEquals(RelayMode.ACCOUNTS, probeRelayMode(newer, "https://relay.example"), "a later protocol still has accounts")
     }
 
     @Test fun unreachableKeepsLastMode() = runTest {
         val down = http { throw IOException("connection refused") }
         assertEquals(RelayMode.ACCOUNTS, probeRelayMode(down, "https://relay.example", last = RelayMode.ACCOUNTS))
         assertEquals(RelayMode.DEVICE, probeRelayMode(down, "https://relay.example", last = RelayMode.DEVICE))
-        // A relay that is up but failing (or a proxy in front of a stopped one) says nothing about its mode either.
-        val failing = http { respond("", HttpStatusCode.BadGateway) }
-        assertEquals(RelayMode.ACCOUNTS, probeRelayMode(failing, "https://relay.example", last = RelayMode.ACCOUNTS))
+    }
+
+    @Test fun answersThatAreNotTheRelaysVersionKeepLastMode() = runTest {
+        val answers = listOf(
+            http { respond("<html>Sign in to the Wi-Fi</html>", headers = headersOf(HttpHeaders.ContentType, "text/html")) }, // captive portal
+            http { respond("ok") },
+            http { respond("", HttpStatusCode.NotFound) }, // a proxy's page while the relay restarts
+            http { respond("", HttpStatusCode.ProxyAuthenticationRequired) },
+            http { respond("", HttpStatusCode.Forbidden) },
+            http { respond("", HttpStatusCode.TooManyRequests) },
+            http { respond("", HttpStatusCode.BadGateway) },
+            http { respond("""{"status":"ok"}""", headers = json) }, // JSON, but not a relay's version
+            http { respond("""{"version":"1.0.150","protocol":"two"}""", headers = json) },
+        )
+        for (answer in answers) {
+            assertEquals(RelayMode.ACCOUNTS, probeRelayMode(answer, "https://relay.example", last = RelayMode.ACCOUNTS))
+            assertEquals(RelayMode.DEVICE, probeRelayMode(answer, "https://relay.example", last = RelayMode.DEVICE))
+        }
     }
 
     @Test fun relayClientProbesTheRealRelay() = clientTest {
-        assertEquals(RelayMode.ACCOUNTS, anonymousApi.relayMode())
+        assertEquals(RelayMode.ACCOUNTS, anonymousApi.relayMode(RelayMode.DEVICE))
     }
 }

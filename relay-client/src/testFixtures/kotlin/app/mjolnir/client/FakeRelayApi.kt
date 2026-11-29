@@ -165,18 +165,21 @@ class FakeRelayApi : RelayApi {
     /** `(spaceId, personId, pin)` of every [resetPin]. */
     val pinResets = mutableListOf<Triple<String, String, String>>()
 
-    override suspend fun relayMode(): RelayMode = relayMode
+    /** The `previousToken` of every [createAccount] and [signIn], in order (failed ones too). */
+    val sessionBearers = mutableListOf<String?>()
 
-    override suspend fun createAccount(req: CreateAccountRequest): SessionResponse {
-        check(); failSignInWith?.let { throw it }
+    override suspend fun relayMode(last: RelayMode): RelayMode = relayMode
+
+    override suspend fun createAccount(req: CreateAccountRequest, previousToken: String?): SessionResponse {
+        check(); sessionBearers += previousToken; failSignInWith?.let { throw it }
         creates += req
         val a = Account("acct-1", req.username, req.displayName ?: req.username)
         account = a
         return SessionResponse(sessionDeviceId, sessionToken, a)
     }
 
-    override suspend fun signIn(req: SignInRequest): SessionResponse {
-        check(); failSignInWith?.let { throw it }
+    override suspend fun signIn(req: SignInRequest, previousToken: String?): SessionResponse {
+        check(); sessionBearers += previousToken; failSignInWith?.let { throw it }
         signIns += req
         account = accountOnSignIn
         return SessionResponse(sessionDeviceId, sessionToken, accountOnSignIn)

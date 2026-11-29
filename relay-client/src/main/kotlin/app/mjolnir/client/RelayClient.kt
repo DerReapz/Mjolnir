@@ -294,7 +294,12 @@ class RelayClient(
      * session (see [authCodeOf]).
      */
     private suspend fun errorFor(response: HttpResponse): RelayException =
-        mapError(response).also { e -> authCodeOf(response.status.value, e.message)?.let(onAuthError) }
+        mapError(response).also { e ->
+            authCodeOf(response.status.value, e.message)?.let { code ->
+                if (code != AUTH_PIN_CHANGE_REQUIRED) accountId = null // no longer signed in as that account
+                onAuthError(code)
+            }
+        }
 
     private suspend fun mapError(response: HttpResponse): RelayException {
         val code = response.status.value
@@ -368,20 +373,21 @@ class RelayClient(
         }
     }
 
-    @Volatile private var lastMode = RelayMode.DEVICE
-
-    override suspend fun relayMode(): RelayMode = probeRelayMode(http, base, lastMode).also { lastMode = it }
+    override suspend fun relayMode(last: RelayMode): RelayMode = probeRelayMode(http, base, last)
 
     /** The account this client last heard it is signed in to: who [leaveSpace] names when not told. */
     @Volatile private var accountId: String? = null
 
     private fun Account.remember(): Account = also { accountId = it.id }
 
-    override suspend fun createAccount(req: CreateAccountRequest): SessionResponse =
-        callBody<SessionResponse> { http.post("$base/v1/accounts") { auth(); jsonBody(req) } }.also { it.account.remember() }
+    /** The live token, else [previousToken]: the bearer of an account-entry request. */
+    private fun HttpRequestBuilder.sessionAuth(previousToken: String?) { (token() ?: previousToken)?.let { bearerAuth(it) } }
 
-    override suspend fun signIn(req: SignInRequest): SessionResponse =
-        callBody<SessionResponse> { http.post("$base/v1/accounts/sign-in") { auth(); jsonBody(req) } }.also { it.account.remember() }
+    override suspend fun createAccount(req: CreateAccountRequest, previousToken: String?): SessionResponse =
+        callBody<SessionResponse> { http.post("$base/v1/accounts") { sessionAuth(previousToken); jsonBody(req) } }.also { it.account.remember() }
+
+    override suspend fun signIn(req: SignInRequest, previousToken: String?): SessionResponse =
+        callBody<SessionResponse> { http.post("$base/v1/accounts/sign-in") { sessionAuth(previousToken); jsonBody(req) } }.also { it.account.remember() }
 
     override suspend fun account(): Account = callBody<Account> { http.get("$base/v1/accounts/me") { auth() } }.remember()
 

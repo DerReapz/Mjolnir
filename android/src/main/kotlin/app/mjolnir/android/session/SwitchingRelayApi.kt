@@ -7,9 +7,9 @@ import java.io.File
 
 /** Forwards every call to whatever [current] returns at that moment, so the delegate can be swapped. Exceptions pass through unchanged. */
 class SwitchingRelayApi(private val current: () -> RelayApi) : RelayApi {
-    override suspend fun relayMode() = current().relayMode()
-    override suspend fun createAccount(req: app.mjolnir.protocol.CreateAccountRequest) = current().createAccount(req)
-    override suspend fun signIn(req: app.mjolnir.protocol.SignInRequest) = current().signIn(req)
+    override suspend fun relayMode(last: app.mjolnir.client.RelayMode) = current().relayMode(last)
+    override suspend fun createAccount(req: app.mjolnir.protocol.CreateAccountRequest, previousToken: String?) = current().createAccount(req, previousToken)
+    override suspend fun signIn(req: app.mjolnir.protocol.SignInRequest, previousToken: String?) = current().signIn(req, previousToken)
     override suspend fun account() = current().account()
     override suspend fun renameAccount(name: String) = current().renameAccount(name)
     override suspend fun changePin(req: app.mjolnir.protocol.ChangePinRequest) = current().changePin(req)

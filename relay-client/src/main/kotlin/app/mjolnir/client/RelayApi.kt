@@ -73,15 +73,22 @@ val RelayException.needsRelayUpdate: Boolean get() = kind == RelayErrorKind.RELA
 data class FileRequest(val url: String, val headers: Map<String, String>)
 
 interface RelayApi {
-    /** The relay's mode ([probeRelayMode]); one that can't be reached keeps the last answer. An implementation that can't ask answers DEVICE. */
-    suspend fun relayMode(): RelayMode = RelayMode.DEVICE
+    /** The relay's mode ([probeRelayMode]); anything but the relay's own answer keeps [last]. An implementation that can't ask keeps [last]. */
+    suspend fun relayMode(last: RelayMode): RelayMode = last
 
     // ---- Accounts (an accounts relay only; see [AccountController]). Errors carry the relay's code as the message. ----
 
-    /** Creates an account and signs this device in; a bearer from before accounts moves that device (and its data) over. */
-    suspend fun createAccount(req: CreateAccountRequest): SessionResponse
-    /** Signs in; [SessionResponse.token] null means: keep the token you have (a device from before accounts moved over). */
-    suspend fun signIn(req: SignInRequest): SessionResponse
+    /**
+     * Creates an account and signs this device in; a bearer from before accounts moves that device (and its data) over.
+     * With no live token, [previousToken] (a revoked one) is sent as the bearer instead (see [signIn]).
+     */
+    suspend fun createAccount(req: CreateAccountRequest, previousToken: String? = null): SessionResponse
+    /**
+     * Signs in; [SessionResponse.token] null means: keep the token you have (a device from before accounts moved over).
+     * With no live token, [previousToken] is sent as the bearer: a device signed out by an admin's PIN reset then comes
+     * back as itself (an unknown bearer just makes a new device).
+     */
+    suspend fun signIn(req: SignInRequest, previousToken: String? = null): SessionResponse
     /** The signed-in account (403 sign_in_required for a device without one). */
     suspend fun account(): Account
     suspend fun renameAccount(name: String): Account

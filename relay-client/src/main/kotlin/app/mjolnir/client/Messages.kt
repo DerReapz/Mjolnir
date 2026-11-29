@@ -397,7 +397,8 @@ fun Messages.accountError(code: String, retryAfterMinutes: Int? = null): String 
     "invalid_name" -> "That name has characters that aren't allowed"
     "weak_pin" -> "Pick a less obvious PIN"
     "wrong_username_or_pin" -> "Wrong username or PIN"
-    "locked" -> "Too many tries. Try again in ${retryAfterMinutes ?: 15} min."
+    // Without the relay's minutes, no guessed number.
+    "locked" -> if (retryAfterMinutes != null) "Too many tries. Try again in $retryAfterMinutes min." else "Too many attempts. Try again later."
     "rate_limited" -> "Too many attempts. Try again later."
     "update_required" -> APP_OUTDATED
     else -> "Something went wrong. Try again."
