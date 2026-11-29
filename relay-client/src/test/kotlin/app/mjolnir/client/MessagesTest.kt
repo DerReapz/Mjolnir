@@ -139,6 +139,7 @@ class MessagesTest {
         assertEquals("Lounge was deleted", Messages.voiceEnded("room_deleted", "Lounge"))
         assertEquals("You were removed from Lounge", Messages.voiceEnded("removed", "Lounge"))
         assertEquals("You joined Lounge somewhere else", Messages.voiceEnded("replaced", "Lounge"))
+        assertEquals("Moved to your other device", Messages.voiceEnded("moved", "Lounge"))
         assertEquals("Lounge is gone", Messages.voiceEnded("not_found", "Lounge"))
         assertEquals("Can't use the microphone or speaker.", Messages.voiceEnded("audio_error", "Lounge"))
         assertEquals(null, Messages.voiceEnded(null, "Lounge"), "a deliberate leave says nothing")

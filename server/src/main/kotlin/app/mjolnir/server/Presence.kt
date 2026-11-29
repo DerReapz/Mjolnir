@@ -8,111 +8,121 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The pending "offline" reports, one per device whose last connection closed less than the grace period ago, and the
- * locks that serialize each device's presence decisions (a fired offline check and a fresh online report never interleave).
+ * The pending "offline" reports, one per person whose last device dropped less than the grace period ago, and the
+ * locks that serialize each person's presence decisions (a fired offline check and a fresh online report never interleave).
+ * Presence is per person: every key here is a person id (see [RelayDeps.personOf]).
  */
 class PresenceWatch {
     internal val pending = ConcurrentHashMap<String, Job>()
     private val locks = Array(64) { Any() }
 
-    /** Test hook: runs inside the lock after an offline check found the device still gone, just before the report. */
+    /** Test hook: runs inside the lock after an offline check found the person still gone, just before the report. */
     @Volatile internal var beforeOfflineReport: (String) -> Unit = {}
 
-    internal fun lockFor(deviceId: String): Any = locks[Math.floorMod(deviceId.hashCode(), locks.size)]
+    internal fun lockFor(personId: String): Any = locks[Math.floorMod(personId.hashCode(), locks.size)]
 
-    /** True while [deviceId]'s offline report waits out the grace: its co-members still have it as online. */
-    fun offlinePending(deviceId: String): Boolean = pending.containsKey(deviceId)
+    /** True while [personId]'s offline report waits out the grace: their co-members still have them as online. */
+    fun offlinePending(personId: String): Boolean = pending.containsKey(personId)
 }
 
-/** The devices of the members (people) of [spaceId]. Presence is still per device; it becomes per person later. */
+/** Who [deviceId] acts as in presence and voice: its account, or itself for a guest or a device without one. */
+fun RelayDeps.personOf(deviceId: String): String = store.device(deviceId)?.accountId ?: deviceId
+
+/** The devices of the members (people) of [spaceId]. */
 internal fun RelayDeps.memberDevices(spaceId: String): Set<String> =
     store.members(spaceId).flatMapTo(HashSet()) { store.deviceIdsOf(it.id) }
 
-/** The devices of the people that share any space with [deviceId]'s person, without that person's own: the only ones told about its presence. */
-fun RelayDeps.coMembers(deviceId: String): Set<String> {
-    val person = store.device(deviceId)?.accountId ?: deviceId
-    return store.spacesOf(person).flatMapTo(mutableSetOf()) { s -> memberDevices(s.id) } - store.deviceIdsOf(person).toSet() - deviceId
-}
+/** The devices of the people that share any space with person [personId], without that person's own: the only ones told about their presence. */
+fun RelayDeps.coMembers(personId: String): Set<String> =
+    store.spacesOf(personId).flatMapTo(mutableSetOf()) { s -> memberDevices(s.id) } - store.deviceIdsOf(personId).toSet()
 
-/** The voice room [deviceId] is in and the devices of the members of that room's space (the only ones who may learn it), if any. */
-private fun RelayDeps.voiceRoomOf(deviceId: String): Pair<String, Set<String>>? {
-    val roomId = voice.roomOf(deviceId) ?: return null
+/** The voice room [personId] is in and the devices of the members of that room's space (the only ones who may learn it), if any. */
+private fun RelayDeps.voiceRoomOf(personId: String): Pair<String, Set<String>>? {
+    val roomId = voice.roomOf(personId) ?: return null
     val room = store.voiceRoom(roomId) ?: return null
     return roomId to memberDevices(room.spaceId)
 }
 
-/** [deviceId]'s voice room as a member of [spaceId] sees it: set only when the room belongs to that space. */
-fun RelayDeps.voiceRoomIn(spaceId: String, deviceId: String): String? =
-    voice.roomOf(deviceId)?.takeIf { store.voiceRoom(it)?.spaceId == spaceId }
+/** [personId]'s voice room as a member of [spaceId] sees it: set only when the room belongs to that space. */
+fun RelayDeps.voiceRoomIn(spaceId: String, personId: String): String? =
+    voice.roomOf(personId)?.takeIf { store.voiceRoom(it)?.spaceId == spaceId }
 
-/** Sends [deviceId]'s presence to [to] (its co-members by default); its voice room goes only to members of that room's space. */
-private fun RelayDeps.emitPresence(deviceId: String, online: Boolean, lastSeenMs: Long?, to: Collection<String> = coMembers(deviceId)) {
-    val inVoice = voiceRoomOf(deviceId)
+/** Sends [personId]'s presence to [to] (their co-members' devices by default); the voice room goes only to members of that room's space. */
+private fun RelayDeps.emitPresence(personId: String, online: Boolean, lastSeenMs: Long?, to: Collection<String> = coMembers(personId)) {
+    val inVoice = voiceRoomOf(personId)
     for (id in to) {
         val roomId = inVoice?.takeIf { id in it.second }?.first
-        hub.emit(id, RelayEvent.PresenceChanged(deviceId, online, lastSeenMs, roomId))
+        hub.emit(id, RelayEvent.PresenceChanged(personId, online, lastSeenMs, roomId))
     }
 }
 
-/** True while [deviceId] has an open event socket or is in a voice room (its voice link is open, or within its grace). */
-fun RelayDeps.presentNow(deviceId: String): Boolean = hub.isConnected(deviceId) || voice.roomOf(deviceId) != null
+/** How many of [personId]'s devices have an open event socket. */
+private fun RelayDeps.connectedDevices(personId: String): Int = store.deviceIdsOf(personId).count { hub.isConnected(it) }
 
-/** What members see as [deviceId]'s presence: present, or gone for less than the offline grace. */
-fun RelayDeps.isOnline(deviceId: String): Boolean = presentNow(deviceId) || presence.offlinePending(deviceId)
+/** True while any of [personId]'s devices has an open event socket, or they are in a voice room (its link is open, or within its grace). */
+fun RelayDeps.presentNow(personId: String): Boolean = voice.roomOf(personId) != null || connectedDevices(personId) > 0
+
+/** What members see as [personId]'s presence: present, or gone for less than the offline grace. */
+fun RelayDeps.isOnline(personId: String): Boolean = presentNow(personId) || presence.offlinePending(personId)
 
 /**
- * [deviceId] joined, left or switched voice rooms; [spaceIds] are the spaces of the rooms involved and [wasInVoice]
- * whether it was in a room before. Only the co-members in those spaces hear it, with the room it is in now. When the
- * voice link is its only connection (no event socket), its online state changed too, and every co-member hears that;
- * going offline writes its last-seen time. Under the presence lock, so it never interleaves with an online or offline report.
+ * [personId] joined, left or switched voice rooms; [spaceIds] are the spaces of the rooms involved and [wasInVoice]
+ * whether they were in a room before; [deviceId] is the device that held (or holds) the seat. Only the co-members in
+ * those spaces hear it, with the room they are in now. When the voice link is the person's only connection (no device
+ * has an event socket), their online state changed too, and every co-member hears that; going offline writes the
+ * seat device's last-seen time. Under the presence lock, so it never interleaves with an online or offline report.
  */
-fun RelayDeps.onVoiceChanged(deviceId: String, spaceIds: Collection<String>, wasInVoice: Boolean) {
-    synchronized(presence.lockFor(deviceId)) {
-        val inVoice = voice.roomOf(deviceId) != null
-        val eventOnline = hub.isConnected(deviceId) || presence.offlinePending(deviceId)
+fun RelayDeps.onVoiceChanged(personId: String, spaceIds: Collection<String>, wasInVoice: Boolean, deviceId: String? = null) {
+    synchronized(presence.lockFor(personId)) {
+        val inVoice = voice.roomOf(personId) != null
+        val eventOnline = connectedDevices(personId) > 0 || presence.offlinePending(personId)
         val online = eventOnline || inVoice
-        if (!online) store.setLastSeen(deviceId, clock.nowMs())
-        val coMembers = coMembers(deviceId)
+        if (!online && deviceId != null) store.setLastSeen(deviceId, clock.nowMs())
+        val coMembers = coMembers(personId)
         val to = if (!eventOnline && inVoice != wasInVoice) coMembers
             else spaceIds.toSet().flatMapTo(HashSet()) { s -> memberDevices(s) }.filter { it in coMembers }
-        emitPresence(deviceId, online, if (online) null else store.lastSeen(deviceId), to)
-    }
-}
-
-/** [deviceId] opened its first connection: any pending offline report is dropped and its co-members hear it is online. */
-fun RelayDeps.onConnected(deviceId: String) {
-    // The device is already in the hub, so an offline check that runs after this lock sees it connected; one that
-    // holds the lock now reports offline first, and this online report follows it.
-    synchronized(presence.lockFor(deviceId)) {
-        presence.pending.remove(deviceId)?.cancel()
-        emitPresence(deviceId, true, null)
+        emitPresence(personId, online, if (online) null else store.personLastSeen(personId), to)
     }
 }
 
 /**
- * One of [deviceId]'s event connections closed. Its last-seen time is written at once; when no connection is left
- * (and it is in no voice room), its co-members hear it is offline after [RelayDeps.presenceGraceMs], unless it
- * reconnected meanwhile.
+ * One of [personId]'s devices opened its first event socket (it is already in the hub). Any pending offline report is
+ * dropped, and when it is the person's only connected device their co-members hear they are online; a second device
+ * says nothing. A caller that adds the device to the hub inside [PresenceWatch.lockFor] too makes two devices
+ * connecting at once report exactly one online.
  */
-fun RelayDeps.onDisconnected(deviceId: String) {
-    store.setLastSeen(deviceId, clock.nowMs())
-    // A device still in a voice room stays online; leaving voice reports it offline then (see onVoiceChanged).
-    if (presentNow(deviceId)) return
+fun RelayDeps.onConnected(personId: String) {
+    // The device is already in the hub, so an offline check that runs after this lock sees it connected; one that
+    // holds the lock now reports offline first, and this online report follows it.
+    synchronized(presence.lockFor(personId)) {
+        presence.pending.remove(personId)?.cancel()
+        if (connectedDevices(personId) <= 1) emitPresence(personId, true, null)
+    }
+}
+
+/**
+ * One of [personId]'s event connections closed (the caller wrote that device's last-seen time). When none of the
+ * person's devices is connected and they are in no voice room, their co-members hear they are offline after
+ * [RelayDeps.presenceGraceMs], unless one reconnected meanwhile; the report carries the latest last-seen of their devices.
+ */
+fun RelayDeps.onDisconnected(personId: String) {
+    // A person still in a voice room stays online; leaving voice reports them offline then (see onVoiceChanged).
+    if (presentNow(personId)) return
     lateinit var job: Job
     job = asyncScope.launch(start = CoroutineStart.LAZY) {
         try {
             delay(presenceGraceMs)
-            synchronized(presence.lockFor(deviceId)) {
-                if (!presentNow(deviceId)) {
-                    presence.pending.remove(deviceId, job) // from here on a member list says offline too
-                    presence.beforeOfflineReport(deviceId)
-                    emitPresence(deviceId, false, store.lastSeen(deviceId))
+            synchronized(presence.lockFor(personId)) {
+                if (!presentNow(personId)) {
+                    presence.pending.remove(personId, job) // from here on a member list says offline too
+                    presence.beforeOfflineReport(personId)
+                    emitPresence(personId, false, store.personLastSeen(personId))
                 }
             }
         } finally {
-            presence.pending.remove(deviceId, job)
+            presence.pending.remove(personId, job)
         }
     }
-    presence.pending.put(deviceId, job)?.cancel()
+    presence.pending.put(personId, job)?.cancel()
     job.start()
 }

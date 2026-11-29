@@ -68,11 +68,18 @@ internal fun adoptLegacyDevice(deps: RelayDeps, device: DeviceRow, accountId: St
     deps.store.setDeviceAccount(device.id, accountId)
 }
 
-/** Signs [deviceId] out: its row and token go, waiting deliveries are dropped with their files, and its event sockets close. */
-internal suspend fun signOutDevice(deps: RelayDeps, deviceId: String) {
-    val blobs = deps.store.removeDevice(deviceId)
-    deps.hub.disconnect(deviceId, "signed_out")
-    if (blobs.isNotEmpty()) withContext(Dispatchers.IO) { blobs.forEach(deps.files::delete) }
+/**
+ * Signs [deviceId] out: its row and token go, waiting deliveries are dropped with their files, its event sockets close
+ * and, if it holds its person's voice seat, its voice link closes with `removed` and the seat is freed at once (no
+ * grace). Its person's presence follows: the freed seat reports through [onVoiceChanged], and each closed event socket
+ * through [onDisconnected] as its handler ends (the hub drops the device at once), so the person goes offline only
+ * if no other device of theirs is connected or seated.
+ */
+suspend fun RelayDeps.signOutDevice(deviceId: String) {
+    val blobs = store.removeDevice(deviceId)
+    hub.disconnect(deviceId, "signed_out")
+    freeSeatOf(deviceId)
+    if (blobs.isNotEmpty()) withContext(Dispatchers.IO) { blobs.forEach(files::delete) }
 }
 
 fun Route.accountRoutes(deps: RelayDeps) {
@@ -191,7 +198,7 @@ fun Route.accountRoutes(deps: RelayDeps) {
             val p = call.principal<DevicePrincipal>()!!
             val id = call.parameters["id"]!!
             if (store.device(id)?.accountId != p.accountId) return@delete call.error(HttpStatusCode.NotFound, "not_found")
-            signOutDevice(deps, id)
+            deps.signOutDevice(id)
             call.respond(HttpStatusCode.NoContent)
         }
     }

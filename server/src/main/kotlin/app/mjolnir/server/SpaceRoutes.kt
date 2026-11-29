@@ -31,7 +31,7 @@ fun SpaceRow.toRef() = SpaceRef(id, name)
  * be taken over).
  */
 fun RelayDeps.adminSilent(adminId: String): Boolean =
-    store.deviceIdsOf(adminId).none { presentNow(it) } && clock.nowMs() - store.personLastSeen(adminId) > Limits.ADMIN_SILENT_TAKEOVER_MS
+    !presentNow(adminId) && clock.nowMs() - store.personLastSeen(adminId) > Limits.ADMIN_SILENT_TAKEOVER_MS
 
 /**
  * The wire view of [row]: its members (people) with their presence (online while any of their devices is connected or
@@ -40,11 +40,10 @@ fun RelayDeps.adminSilent(adminId: String): Boolean =
  */
 fun RelayDeps.spaceView(row: SpaceRow): Space {
     val members = store.members(row.id).map {
-        val devices = store.deviceIdsOf(it.id)
         it.toPeer().copy(
-            online = devices.any { d -> isOnline(d) },
+            online = isOnline(it.id),
             lastSeenMs = store.personLastSeen(it.id).takeIf { ms -> ms > 0 },
-            voiceRoomId = devices.firstNotNullOfOrNull { d -> voiceRoomIn(row.id, d) },
+            voiceRoomId = voiceRoomIn(row.id, it.id),
         )
     }
     return Space(row.id, row.name, row.adminId, members, adminSilent(row.adminId))

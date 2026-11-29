@@ -149,16 +149,16 @@ class RelayClientVoiceTest {
         val framesB = Collections.synchronizedList(mutableListOf<Triple<Int, Int, List<Byte>>>())
         val rosterB = Collections.synchronizedList(mutableListOf<List<String>>())
         val la = a.api.openVoice(room, { rosterA += it.participants }, { _, _, _ -> })
-        eventually("A's roster") { rosterA.lastOrNull() == listOf(a.id) }
+        eventually("A's roster") { rosterA.lastOrNull() == listOf(a.accountId) }
         val lb = b.api.openVoice(room, { rosterB += it.participants }, { i, s, o -> framesB += Triple(i, s, o.toList()) })
-        eventually("both rosters") { rosterA.lastOrNull() == listOf(a.id, b.id) && rosterB.lastOrNull() == listOf(a.id, b.id) }
+        eventually("both rosters") { rosterA.lastOrNull() == listOf(a.accountId, b.accountId) && rosterB.lastOrNull() == listOf(a.accountId, b.accountId) }
         la.send(65535, byteArrayOf(1, 2, 3))
         eventually("B gets A's frame") { framesB.isNotEmpty() }
         assertEquals(Triple(0, 65535, listOf<Byte>(1, 2, 3)), framesB.single())
         la.close()
         assertEquals(null, withTimeout(10_000) { la.closeReason.await() })
         // A deliberate leave: the relay drops A at once, well inside its 10 s grace.
-        eventually("A left at once", timeoutMs = 5_000) { rosterB.lastOrNull() == listOf(b.id) }
+        eventually("A left at once", timeoutMs = 5_000) { rosterB.lastOrNull() == listOf(b.accountId) }
         lb.close()
     }
 
@@ -168,9 +168,9 @@ class RelayClientVoiceTest {
         val rosterB = Collections.synchronizedList(mutableListOf<VoiceRoster>())
         val la = a.api.openVoice(room, {}, { _, _, _ -> })
         la.sendMuted(true) // queued before the socket is open: goes out once it is
-        eventually("A is in") { deps.voice.participants(room) == listOf(a.id) }
+        eventually("A is in") { deps.voice.participants(room) == listOf(a.accountId) }
         val lb = b.api.openVoice(room, { rosterB += it }, { _, _, _ -> })
-        eventually("B sees A muted") { rosterB.lastOrNull()?.let { it.participants == listOf(a.id, b.id) && it.muted == listOf(a.id) } == true }
+        eventually("B sees A muted") { rosterB.lastOrNull()?.let { it.participants == listOf(a.accountId, b.accountId) && it.muted == listOf(a.accountId) } == true }
         la.sendMuted(false)
         eventually("B sees A unmuted") { rosterB.lastOrNull()?.muted == emptyList<String>() }
         la.close(); lb.close()
@@ -182,7 +182,7 @@ class RelayClientVoiceTest {
         val (a, b, spaceId) = space()
         val room = a.api.voiceRooms(spaceId).single().id
         val la = a.api.openVoice(room, {}, { _, _, _ -> })
-        eventually("A is in") { deps.voice.participants(room) == listOf(a.id) }
+        eventually("A is in") { deps.voice.participants(room) == listOf(a.accountId) }
         val lb = b.api.openVoice(room, {}, { _, _, _ -> })
         assertEquals("room_full", withTimeout(10_000) { lb.closeReason.await() })
         assertEquals("not_found", withTimeout(10_000) { b.api.openVoice("no-such-room", {}, { _, _, _ -> }).closeReason.await() })
@@ -199,7 +199,7 @@ class RelayClientVoiceTest {
         val lb = b.api.openVoice(room, { rosterB += it.participants }, { _, seq, opus ->
             received.incrementAndGet(); receivedBytes.addAndGet(opus.size.toLong()); lastSeq.set(seq)
         })
-        eventually("both in") { rosterB.lastOrNull()?.toSet() == setOf(a.id, b.id) }
+        eventually("both in") { rosterB.lastOrNull()?.toSet() == setOf(a.accountId, b.accountId) }
         val frames = 1_200; val size = 1_275 // 1.46 MiB in all, every packet the largest Opus allows
         var sentBytes = 0L
         for (i in 0 until frames) {

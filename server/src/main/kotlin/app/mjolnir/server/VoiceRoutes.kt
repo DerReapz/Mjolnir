@@ -34,11 +34,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** The wire view of [row] with the members currently in it. */
+/** The wire view of [row] with the people currently in it (their person ids and display names). */
 fun RelayDeps.voiceRoomView(row: VoiceRoomRow): VoiceRoom =
     VoiceRoom(
         row.id, row.spaceId, row.name, row.creatorId,
-        voice.participants(row.id).map { id -> store.device(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC) },
+        voice.participants(row.id).map { id -> store.person(id)?.toPeer() ?: store.device(id)?.toPeer() ?: Peer(id, "Unknown device", DeviceKind.PC) },
         maxParticipants = limits.maxVoicePerRoom,
         mutedIds = voice.mutedIn(row.id),
     )
@@ -49,25 +49,21 @@ fun emitVoiceRoomChanged(deps: RelayDeps, row: VoiceRoomRow) {
 }
 
 /**
- * Person [personId] left (or was removed from) [spaceId]: each of their devices leaves that space's voice rooms and the
- * remaining members hear it. (Voice is still per device; it becomes per person later.)
+ * Person [personId] left (or was removed from) [spaceId]: their seat in that space's voice rooms is freed (whichever
+ * device holds it) and the remaining members hear it.
  */
 fun kickFromVoice(deps: RelayDeps, spaceId: String, personId: String) {
-    val devices = deps.store.deviceIdsOf(personId)
     for (room in deps.store.voiceRoomsIn(spaceId)) {
-        val left = devices.filter { deps.voice.leave(room.id, it) }
-        if (left.isNotEmpty()) {
-            deps.voice.onRemoved(room.id, left)
+        if (deps.voice.leave(room.id, personId)) {
+            deps.voice.onRemoved(room.id, listOf(personId))
             emitVoiceRoomChanged(deps, room)
         }
     }
 }
 
-/** True when device [deviceId]'s person is a member of [spaceId]. */
-private fun RelayDeps.deviceInSpace(spaceId: String, deviceId: String): Boolean {
-    val person = store.device(deviceId)?.accountId ?: deviceId
-    return store.members(spaceId).any { it.id == person }
-}
+/** True when person [personId] is a member of [spaceId]. */
+private fun RelayDeps.personInSpace(spaceId: String, personId: String): Boolean =
+    store.members(spaceId).any { it.id == personId }
 
 /** The close code of every voice socket close the relay makes; the reason text says why. */
 const val VOICE_CLOSE_CODE: Short = 4000
@@ -134,16 +130,16 @@ private fun RelayDeps.voiceParticipantsChanged(roomId: String) {
 private fun RelayDeps.forward(link: VoiceLink, data: ByteArray) {
     if (data.size < 3 || data.size > 2 + MAX_OPUS_BYTES) return
     synchronized(voice.roomLockFor(link.roomId)) {
-        if (voice.linkOf(link.deviceId) !== link) return
+        if (voice.linkOf(link.personId) !== link) return
         // The roster the receivers hold; a sender not in it yet waits until it goes out.
         val roster = voice.sentRosters[link.roomId] ?: return
-        val index = roster.indexOf(link.deviceId)
+        val index = roster.indexOf(link.personId)
         if (index !in 0..255) return
         val out = ByteArray(data.size + 1)
         out[0] = index.toByte()
         data.copyInto(out, 1)
         for (id in roster) {
-            if (id != link.deviceId) voice.linkOf(id)?.takeIf { it.roomId == link.roomId }?.offerAudio(out)
+            if (id != link.personId) voice.linkOf(id)?.takeIf { it.roomId == link.roomId }?.offerAudio(out)
         }
     }
 }
@@ -156,8 +152,8 @@ private fun RelayDeps.voiceText(link: VoiceLink, text: String) {
     } catch (e: Exception) {
         null
     } ?: return
-    val changed = synchronized(voice.lockFor(link.deviceId)) {
-        voice.linkOf(link.deviceId) === link && voice.setMuted(link.roomId, link.deviceId, mute.muted)
+    val changed = synchronized(voice.lockFor(link.personId)) {
+        voice.linkOf(link.personId) === link && voice.setMuted(link.roomId, link.personId, mute.muted)
     }
     if (changed) voiceParticipantsChanged(link.roomId)
 }
@@ -167,92 +163,131 @@ private fun RelayDeps.spaceOfRoom(roomId: String): String? = voice.roomSpaces[ro
 
 private class VoiceJoin(val replaced: VoiceLink?, val movedFrom: String?, val silent: Boolean)
 
-/** Puts [link]'s device in its room and makes [link] its socket; null when the room is full (nothing changes then). */
-private fun RelayDeps.joinVoice(link: VoiceLink): VoiceJoin? = synchronized(voice.lockFor(link.deviceId)) {
-    val already = voice.roomOf(link.deviceId) == link.roomId
-    val result = voice.join(link.roomId, link.deviceId, limits.maxVoicePerRoom)
+/**
+ * Puts [link]'s person in its room and makes [link] their socket; null when the room is full (nothing changes then).
+ * [VoiceJoin.replaced] is the person's previous socket, from this device or another.
+ */
+private fun RelayDeps.joinVoice(link: VoiceLink): VoiceJoin? = synchronized(voice.lockFor(link.personId)) {
+    val already = voice.roomOf(link.personId) == link.roomId
+    val result = voice.join(link.roomId, link.personId, limits.maxVoicePerRoom)
     if (result == VoiceHub.JoinResult.FULL) return null
-    val replaced = voice.links.put(link.deviceId, link)
-    voice.graces.remove(link.deviceId)?.cancel()
+    val replaced = voice.links.put(link.personId, link)
+    voice.graces.remove(link.personId)?.job?.cancel()
     VoiceJoin(replaced, (result as? VoiceHub.JoinResult.MOVED)?.previousRoomId, already)
 }
 
 /**
- * [link] closed. A deliberate leave ([leave]: the client closed with [VOICE_LEAVE]) removes its device at once; a dropped link
- * keeps the device listed for [RelayDeps.voiceGraceMs], so a reconnect within it takes the slot back silently.
- * Nothing happens when the link was already replaced or kicked.
+ * [link] closed. A deliberate leave ([leave]: the client closed with [VOICE_LEAVE]) removes its person at once; a dropped
+ * link keeps the person listed for [RelayDeps.voiceGraceMs], so a reconnect within it (from any of their devices) takes
+ * the seat back silently. Nothing happens when the link was already replaced (`replaced` / `moved`: the person is still
+ * seated on the new link) or kicked.
  */
 private fun RelayDeps.voiceLinkClosed(link: VoiceLink, leave: Boolean) {
-    val deviceId = link.deviceId
+    val personId = link.personId
     val roomId = link.roomId
     var left = false
-    synchronized(voice.lockFor(deviceId)) {
-        if (voice.links[deviceId] !== link) return
-        if (voice.roomOf(deviceId) != roomId) {
-            voice.links.remove(deviceId, link)
+    synchronized(voice.lockFor(personId)) {
+        if (voice.links[personId] !== link) return
+        if (voice.roomOf(personId) != roomId) {
+            voice.links.remove(personId, link)
             return
         }
         if (leave) {
-            voice.links.remove(deviceId, link)
-            left = voice.leave(roomId, deviceId)
+            voice.links.remove(personId, link)
+            left = voice.leave(roomId, personId)
         } else {
-            lateinit var job: Job
-            job = asyncScope.launch(start = CoroutineStart.LAZY) {
+            lateinit var grace: VoiceGrace
+            val job = asyncScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     delay(voiceGraceMs)
                     var gone = false
-                    synchronized(voice.lockFor(deviceId)) {
-                        if (voice.graces[deviceId] === job && voice.links[deviceId] == null) gone = voice.leave(roomId, deviceId)
-                        voice.graces.remove(deviceId, job)
+                    synchronized(voice.lockFor(personId)) {
+                        if (voice.graces[personId] === grace && voice.links[personId] == null) gone = voice.leave(roomId, personId)
+                        voice.graces.remove(personId, grace)
                     }
                     if (gone) {
                         val spaceId = spaceOfRoom(roomId)
                         voiceParticipantsChanged(roomId)
-                        onVoiceChanged(deviceId, listOfNotNull(spaceId), wasInVoice = true)
+                        onVoiceChanged(personId, listOfNotNull(spaceId), wasInVoice = true, deviceId = link.deviceId)
                     }
                 } finally {
-                    voice.graces.remove(deviceId, job)
+                    voice.graces.remove(personId, grace)
                 }
             }
-            voice.graces.put(deviceId, job)?.cancel()
-            voice.links.remove(deviceId, link)
+            grace = VoiceGrace(link.deviceId, job)
+            voice.graces.put(personId, grace)?.job?.cancel()
+            voice.links.remove(personId, link)
             job.start()
         }
     }
     if (left) {
         val spaceId = spaceOfRoom(roomId)
         voiceParticipantsChanged(roomId)
-        onVoiceChanged(deviceId, listOfNotNull(spaceId), wasInVoice = true)
+        onVoiceChanged(personId, listOfNotNull(spaceId), wasInVoice = true, deviceId = link.deviceId)
     }
 }
 
 /**
- * The relay removed [deviceIds] from [roomId] (the room was deleted, or they left or were removed from its space): their
+ * The relay removed [personIds] from [roomId] (the room was deleted, or they left or were removed from its space): their
  * sockets close at once (`room_deleted` / `removed`), with no grace, and the rest of the room gets the new roster.
  */
-private fun RelayDeps.kickedFromVoice(roomId: String, deviceIds: List<String>) {
+private fun RelayDeps.kickedFromVoice(roomId: String, personIds: List<String>) {
     val reason = if (store.voiceRoom(roomId) == null) "room_deleted" else "removed"
     val spaceId = spaceOfRoom(roomId)
-    for (id in deviceIds) {
+    val seatDevices = HashMap<String, String>()
+    for (id in personIds) {
         val link = synchronized(voice.lockFor(id)) {
-            if (voice.roomOf(id) == null) voice.graces.remove(id)?.cancel()
+            if (voice.roomOf(id) == null) voice.graces.remove(id)?.let { it.job.cancel(); seatDevices[id] = it.deviceId }
             voice.links[id]?.takeIf { it.roomId == roomId && voice.links.remove(id, it) }
         }
-        link?.let { closeLink(it, reason) }
+        link?.let { seatDevices[id] = it.deviceId; closeLink(it, reason) }
     }
     sendRoster(roomId)
-    deviceIds.forEach { onVoiceChanged(it, listOfNotNull(spaceId), wasInVoice = true) }
+    personIds.forEach { onVoiceChanged(it, listOfNotNull(spaceId), wasInVoice = true, deviceId = seatDevices[it]) }
+}
+
+/**
+ * Device [deviceId] was signed out: if it holds its person's seat (an open link, or one within its grace), the seat is
+ * freed at once (the link closes with `removed`, no grace) and the room and presence are updated. The device's row may
+ * already be gone: the seat is found from the voice state alone.
+ */
+internal fun RelayDeps.freeSeatOf(deviceId: String) {
+    val personId = voice.links.values.firstOrNull { it.deviceId == deviceId }?.personId
+        ?: voice.graces.entries.firstOrNull { it.value.deviceId == deviceId }?.key
+        ?: return
+    var link: VoiceLink? = null
+    var roomId: String? = null
+    synchronized(voice.lockFor(personId)) {
+        val open = voice.links[personId]
+        val grace = voice.graces[personId]
+        if (open?.deviceId == deviceId) {
+            voice.links.remove(personId, open)
+            link = open
+            roomId = open.roomId
+        } else if (open == null && grace?.deviceId == deviceId) {
+            voice.graces.remove(personId, grace)
+            grace.job.cancel()
+            roomId = voice.roomOf(personId)
+        } else return
+        if (roomId?.let { voice.leave(it, personId) } != true) roomId = null
+    }
+    link?.let { closeLink(it, "removed") }
+    roomId?.let { r ->
+        val spaceId = spaceOfRoom(r)
+        voiceParticipantsChanged(r)
+        onVoiceChanged(personId, listOfNotNull(spaceId), wasInVoice = true, deviceId = deviceId)
+    }
 }
 
 private suspend fun ApplicationCall.error(status: HttpStatusCode, code: String) = respond(status, ErrorResponse(code))
 
 fun Route.voiceRoutes(deps: RelayDeps) {
     val store = deps.store
-    deps.voice.onRemoved = { roomId, deviceIds -> deps.kickedFromVoice(roomId, deviceIds) }
+    deps.voice.onRemoved = { roomId, personIds -> deps.kickedFromVoice(roomId, personIds) }
 
-    /** The space of [roomId] when [deviceId] may be in it (the room exists and its person is a member of the room's space), else null. */
-    fun spaceToJoin(roomId: String, deviceId: String): String? =
-        store.voiceRoom(roomId)?.spaceId?.takeIf { s -> deps.deviceInSpace(s, deviceId) }
+    /** The space of [roomId] when [personId] may be in it (the room exists and they are a member of its space), else null. */
+    fun spaceToJoin(roomId: String, personId: String): String? =
+        store.voiceRoom(roomId)?.spaceId?.takeIf { s -> deps.personInSpace(s, personId) }
 
     /**
      * The room for `{id}` when the caller (a person) is a member of its space and its creator or the space admin; else
@@ -317,11 +352,13 @@ fun Route.voiceRoutes(deps: RelayDeps) {
             timeoutMillis = deps.voicePingMs
             val me = call.principal<DevicePrincipal>()!!
             val roomId = call.parameters["roomId"]!!
+            // The seat is the person's, whichever device holds it.
+            val person = deps.personOf(me.deviceId)
             // A guest is in no space, so it can never be in one of its rooms.
-            val spaceId = if (me.kind == DeviceKind.GUEST) null else spaceToJoin(roomId, me.deviceId)
+            val spaceId = if (me.kind == DeviceKind.GUEST) null else spaceToJoin(roomId, person)
             if (spaceId == null) return@webSocket close(voiceClose("not_found"))
             deps.voice.roomSpaces[roomId] = spaceId
-            val link = VoiceLink(me.deviceId, roomId, this)
+            val link = VoiceLink(me.deviceId, person, roomId, this)
             val joined = deps.joinVoice(link) ?: return@webSocket close(voiceClose("room_full"))
             var leave = false
             var sender: Job? = null
@@ -341,20 +378,21 @@ fun Route.voiceRoutes(deps: RelayDeps) {
                         // The socket is gone; the handler's own receive loop ends and cleans up.
                     }
                 }
-                joined.replaced?.takeIf { it !== link }?.let { deps.closeLink(it, "replaced") }
+                // The person's previous socket: the same device's is `replaced`; another device's seat `moved` here.
+                joined.replaced?.takeIf { it !== link }?.let { deps.closeLink(it, if (it.deviceId == me.deviceId) "replaced" else "moved") }
                 deps.voice.afterJoin(roomId, me.deviceId)
                 // A room delete or a removal from the space may have run between the first check and the join.
                 val spaces = listOfNotNull(spaceId, joined.movedFrom?.let { deps.spaceOfRoom(it) })
-                if (spaceToJoin(roomId, me.deviceId) == null) {
+                if (spaceToJoin(roomId, person) == null) {
                     val reason = if (store.voiceRoom(roomId) == null) "room_deleted" else "removed"
                     var changed = false
-                    synchronized(deps.voice.lockFor(me.deviceId)) {
-                        deps.voice.links.remove(me.deviceId, link)
-                        changed = deps.voice.leave(roomId, me.deviceId)
+                    synchronized(deps.voice.lockFor(person)) {
+                        deps.voice.links.remove(person, link)
+                        changed = deps.voice.leave(roomId, person)
                     }
                     joined.movedFrom?.let { deps.voiceParticipantsChanged(it) }
                     if (changed) deps.voiceParticipantsChanged(roomId)
-                    if (changed || joined.movedFrom != null) deps.onVoiceChanged(me.deviceId, spaces, wasInVoice = joined.movedFrom != null || joined.silent)
+                    if (changed || joined.movedFrom != null) deps.onVoiceChanged(person, spaces, wasInVoice = joined.movedFrom != null || joined.silent, deviceId = me.deviceId)
                     close(voiceClose(reason))
                     return@webSocket
                 }
@@ -363,7 +401,7 @@ fun Route.voiceRoutes(deps: RelayDeps) {
                     deps.sendRoster(roomId, only = link)
                 } else {
                     deps.voiceParticipantsChanged(roomId)
-                    deps.onVoiceChanged(me.deviceId, spaces, wasInVoice = joined.movedFrom != null)
+                    deps.onVoiceChanged(person, spaces, wasInVoice = joined.movedFrom != null, deviceId = me.deviceId)
                 }
                 for (frame in incoming) {
                     when (frame) {

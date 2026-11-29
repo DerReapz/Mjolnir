@@ -46,10 +46,10 @@ class PresenceTest {
     @Test fun coMembersAreTheDevicesSharingASpace() = relayTest(presenceGraceMs = GRACE) {
         val a = register("A"); val b = register("B"); val c = register("C"); val d = register("D")
         spaceWith(a, b); spaceWith(d) // c shares no space
-        assertEquals(setOf(b.deviceId), deps.coMembers(a.deviceId))
-        assertEquals(setOf(a.deviceId), deps.coMembers(b.deviceId))
-        assertTrue(deps.coMembers(c.deviceId).isEmpty())
-        assertTrue(deps.coMembers(d.deviceId).isEmpty())
+        assertEquals(setOf(b.deviceId), deps.coMembers(accountOf(a)))
+        assertEquals(setOf(a.deviceId), deps.coMembers(accountOf(b)))
+        assertTrue(deps.coMembers(accountOf(c)).isEmpty())
+        assertTrue(deps.coMembers(accountOf(d)).isEmpty())
     }
 
     @Test fun connectEmitsOnlineToCoMembersOnly() = relayTest(presenceGraceMs = GRACE) {
@@ -59,7 +59,7 @@ class PresenceTest {
             withEvents(c, presence = true) { val ec = this
                 withEvents(d, presence = true) { val ed = this
                     withEvents(b, presence = true) {
-                        assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), ea.next())
+                        assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), ea.next())
                         assertNull(ec.nextOrNull(200))
                         assertNull(ed.nextOrNull(50))
                         assertNull(ea.nextOrNull(50))
@@ -76,9 +76,9 @@ class PresenceTest {
         withEvents(a, presence = true) {
             withEvents(b) {}
             val closed = System.currentTimeMillis()
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), next())
             assertNull(nextOrNull(300)) // not before the grace period
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, false, clock.now), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), false, clock.now), next())
             // The server closes its side after the client, so the report can only come later than the grace from here.
             assertTrue(System.currentTimeMillis() - closed >= GRACE - 100)
         }
@@ -101,7 +101,7 @@ class PresenceTest {
         spaceWith(a, b)
         withEvents(a, presence = true) { val ea = this
             withEvents(b) {
-                assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), ea.next())
+                assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), ea.next())
                 withEvents(b) {}
                 assertEquals(emptyList(), ea.presenceWithin(GRACE + 1_000))
                 assertTrue(deps.hub.isConnected(b.deviceId))
@@ -118,8 +118,8 @@ class PresenceTest {
                 assertTrue(live.online)
                 assertTrue(members(b, s.id).single { it.deviceId == accountOf(a) }.online)
             }
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, false, clock.now), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), false, clock.now), next())
             val gone = members(a, s.id).single { it.deviceId == accountOf(b) }
             assertFalse(gone.online)
             assertEquals(clock.now, gone.lastSeenMs)
@@ -153,25 +153,26 @@ class PresenceTest {
         }
         // Installed before B ever connects: the race runs whenever the check fires, however long this thread stalls.
         val raced = java.util.concurrent.atomic.AtomicBoolean(false)
+        val person = accountOf(b)
         deps.presence.beforeOfflineReport = { id ->
-            if (id == b.deviceId && raced.compareAndSet(false, true)) {
-                val reconnect = Thread { if (deps.hub.add(id, sink)) deps.onConnected(id) }
+            if (id == person && raced.compareAndSet(false, true)) {
+                val reconnect = Thread { if (deps.hub.add(b.deviceId, sink)) deps.onConnected(person) }
                 reconnect.start()
                 reconnect.join(500) // without the lock it finishes here, reporting online before the offline below
             }
         }
         withEvents(a, presence = true) {
             withEvents(b) {}
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, false, clock.now), next())
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), false, clock.now), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), next())
             assertTrue(raced.get())
             assertTrue(deps.hub.isConnected(b.deviceId))
             deps.hub.remove(b.deviceId, sink)
         }
     }
 
-    /** Within the grace a device that just dropped is still online in the member list, as its co-members were told. */
+    /** Within the grace a person whose only device just dropped is still online in the member list, as its co-members were told. */
     @Test fun membersStayOnlineUntilTheOfflineReport() = relayTest(presenceGraceMs = GRACE) {
         val a = register("A"); val b = register("B")
         val s = spaceWith(a, b)
@@ -179,8 +180,8 @@ class PresenceTest {
             withEvents(b) {}
             withTimeout(5_000) { while (deps.hub.isConnected(b.deviceId)) delay(10) } // the relay saw the close
             assertTrue(members(a, s.id).single { it.deviceId == accountOf(b) }.online) // the offline report is still pending
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, true), next())
-            assertEquals(RelayEvent.PresenceChanged(b.deviceId, false, clock.now), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), true), next())
+            assertEquals(RelayEvent.PresenceChanged(accountOf(b), false, clock.now), next())
             assertFalse(members(a, s.id).single { it.deviceId == accountOf(b) }.online)
         }
     }

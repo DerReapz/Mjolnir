@@ -170,13 +170,17 @@ fun Route.pairingRoutes(deps: RelayDeps) {
         webSocket("/v1/ws") {
             val me = call.me()
             val sink = WebSocketSink(this)
-            // Presence is for devices sharing a space; a guest shares none.
+            // Presence is for people sharing a space; a guest shares none.
             val tracked = me.kind != DeviceKind.GUEST
-            val first = hub.add(me.deviceId, sink)
+            val person = me.personId
             var heartbeat: Job? = null
-            // Everything after the add runs inside the try, so a failure can never leave the sink registered.
+            // Everything from the add on runs inside the try, so a failure can never leave the sink registered.
             try {
-                if (first && tracked) deps.onConnected(me.deviceId)
+                // Added under the person's presence lock, so of two devices connecting at once exactly one reports online.
+                synchronized(deps.presence.lockFor(person)) {
+                    val first = hub.add(me.deviceId, sink)
+                    if (first && tracked) deps.onConnected(person)
+                }
                 // An app older than this relay learns it once on connect; no header (the guest page) means nothing.
                 call.request.headers[APP_VERSION_HEADER]?.takeIf { Versions.isNewer(deps.version, it) }
                     ?.let { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.UpdateAvailable(deps.version)))) }
@@ -194,8 +198,10 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 for (frame in incoming) { /* client frames are ignored; the channel is server-push */ }
             } finally {
                 heartbeat?.cancel()
+                // Written before the removal, so once the hub no longer has the device its last-seen time is final.
+                if (tracked) store.setLastSeen(me.deviceId, deps.clock.nowMs())
                 hub.remove(me.deviceId, sink)
-                if (tracked) deps.onDisconnected(me.deviceId)
+                if (tracked) deps.onDisconnected(person)
             }
         }
     }

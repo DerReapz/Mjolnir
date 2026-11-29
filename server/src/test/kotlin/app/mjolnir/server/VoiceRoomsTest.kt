@@ -108,18 +108,18 @@ class VoiceRoomsTest {
         val a = register("A")
         val sid = spaceOf(a)
         val room = store.voiceRoomsIn(sid).single()
-        deps.voice.join(room.id, a.deviceId, 8)
+        deps.voice.join(room.id, accountOf(a), 8)
         assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid") { bearerAuth(a.token) }.status)
         assertNull(store.voiceRoom(room.id))
         assertTrue(store.voiceRoomsIn(sid).isEmpty())
-        assertNull(deps.voice.roomOf(a.deviceId))
+        assertNull(deps.voice.roomOf(accountOf(a)))
     }
 
     @Test fun leavingTheSpaceLeavesItsRooms() = relayTest {
         val a = register("A"); val b = register("B")
         val sid = spaceOf(a, b)
         val room = store.voiceRoomsIn(sid).single()
-        deps.voice.join(room.id, b.deviceId, 8)
+        deps.voice.join(room.id, accountOf(b), 8)
         val removed = mutableListOf<Pair<String, List<String>>>()
         deps.voice.onRemoved = { r, d -> removed += r to d }
         withEvents(a) {
@@ -128,8 +128,8 @@ class VoiceRoomsTest {
             while (changed == null) (next() as? RelayEvent.VoiceRoomChanged)?.let { changed = it.room }
             assertTrue(changed!!.participants.isEmpty())
         }
-        assertNull(deps.voice.roomOf(b.deviceId))
-        assertEquals(listOf(room.id to listOf(b.deviceId)), removed)
+        assertNull(deps.voice.roomOf(accountOf(b)))
+        assertEquals(listOf(room.id to listOf(accountOf(b))), removed)
     }
 
     @Test fun hubCapsAndMoves() {

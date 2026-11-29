@@ -73,7 +73,7 @@ class VoiceSessionTest {
             }
         }
         val session = VoiceSession(
-            counting, input ?: mic, speaker, scope, selfId = d.id, reconnectLimitMs = reconnectLimitMs,
+            counting, input ?: mic, speaker, scope, selfId = d.accountId, reconnectLimitMs = reconnectLimitMs,
             clarity = clarity, claritySettings = settings,
         )
         session.openMic = openMic
@@ -112,9 +112,9 @@ class VoiceSessionTest {
             pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
             pa.session.setTalking(true)
             eventually("A's tone reaches B") { pb.speaker.recentRms() > loudRms }
-            eventually("B sees A speaking") { a.id in pb.session.speaking.value }
-            eventually("A sees itself speaking") { a.id in pa.session.speaking.value }
-            assertTrue(b.id !in pb.session.speaking.value, "B is silent")
+            eventually("B sees A speaking") { a.accountId in pb.session.speaking.value }
+            eventually("A sees itself speaking") { a.accountId in pa.session.speaking.value }
+            assertTrue(b.accountId !in pb.session.speaking.value, "B is silent")
             assertTrue(pa.speaker.recentRms() < quietRms, "A hears nothing of its own")
         } finally { pa.session.leave(); pb.session.leave() }
     }
@@ -127,7 +127,7 @@ class VoiceSessionTest {
             eventually("A's tone reaches B") { pb.speaker.recentRms() > loudRms }
             pa.session.setMuted(true)
             eventually("muted: B hears silence") { pb.speaker.recentRms() < quietRms }
-            eventually("muted: A no longer speaking for B") { a.id !in pb.session.speaking.value }
+            eventually("muted: A no longer speaking for B") { a.accountId !in pb.session.speaking.value }
             val sent = pa.sent.get(); delay(400)
             assertEquals(sent, pa.sent.get(), "a muted mic sends nothing")
             pa.session.setMuted(false)
@@ -147,7 +147,7 @@ class VoiceSessionTest {
             eventually("held: B hears A") { pb.speaker.recentRms() > loudRms }
             pa.session.setTalking(false)
             eventually("released: silence") { pb.speaker.recentRms() < quietRms }
-            eventually("released: not speaking") { a.id !in pb.session.speaking.value }
+            eventually("released: not speaking") { a.accountId !in pb.session.speaking.value }
         } finally { pa.session.leave(); pb.session.leave() }
     }
 
@@ -184,7 +184,7 @@ class VoiceSessionTest {
         assertEquals(VoiceState.Ended(null), pa.session.state.value)
         eventually("mic and speaker stop") { pa.mic.stopped && pa.speaker.stopped }
         eventually("the relay removed A at once (no grace)") { deps.voice.participants(room).isEmpty() }
-        assertTrue(b.id.isNotEmpty())
+        assertTrue(b.accountId.isNotEmpty())
     }
 
     @Test fun cancellingTheScopeLeaves() = voiceTest { scope ->
@@ -198,7 +198,7 @@ class VoiceSessionTest {
             eventually("mic and speaker stop") { pa.mic.stopped && pa.speaker.stopped }
             assertEquals(VoiceState.Ended(null), pa.session.state.value)
             // Closed as a leave, so the relay drops A at once, well inside its 10 s grace.
-            eventually("the relay removed A at once", timeoutMs = 5_000) { deps.voice.participants(room) == listOf(b.id) }
+            eventually("the relay removed A at once", timeoutMs = 5_000) { deps.voice.participants(room) == listOf(b.accountId) }
         } finally { pb.session.leave() }
     }
 
@@ -210,7 +210,7 @@ class VoiceSessionTest {
         scope.launch { pa.session.state.collect { states += it } }
         try {
             eventually("A's tone reaches B") { pb.speaker.recentRms() > loudRms }
-            deps.voice.linkOf(a.id)!!.session.cancel() // the relay side of A's link goes away
+            deps.voice.linkOf(a.accountId)!!.session.cancel() // the relay side of A's link goes away
             eventually("A reconnects") { VoiceState.Reconnecting in states && pa.session.state.value == VoiceState.Live }
             pb.speaker.frames.clear()
             eventually("audio flows again") { pb.speaker.recentRms() > loudRms }
@@ -319,16 +319,16 @@ class VoiceSessionTest {
             pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
             assertTrue(pb.session.mutedIds.value.isEmpty())
             pa.session.setMuted(true)
-            assertTrue(a.id in pa.session.mutedIds.value, "A shows itself muted at once")
-            eventually("B sees A muted") { pb.session.mutedIds.value == setOf(a.id) }
+            assertTrue(a.accountId in pa.session.mutedIds.value, "A shows itself muted at once")
+            eventually("B sees A muted") { pb.session.mutedIds.value == setOf(a.accountId) }
             pa.session.setMuted(false)
             eventually("B sees A unmuted") { pb.session.mutedIds.value.isEmpty() }
             // Muted before a reconnect that the relay sees as a new join: the new link says so again.
             pa.session.setMuted(true)
-            eventually("B sees A muted again") { pb.session.mutedIds.value == setOf(a.id) }
-            deps.voice.linkOf(a.id)!!.session.cancel()
+            eventually("B sees A muted again") { pb.session.mutedIds.value == setOf(a.accountId) }
+            deps.voice.linkOf(a.accountId)!!.session.cancel()
             pa.session.awaitState(VoiceState.Reconnecting); pa.session.awaitState(VoiceState.Live)
-            eventually("still muted after the reconnect") { deps.voice.mutedIn(room) == listOf(a.id) && pb.session.mutedIds.value == setOf(a.id) }
+            eventually("still muted after the reconnect") { deps.voice.mutedIn(room) == listOf(a.accountId) && pb.session.mutedIds.value == setOf(a.accountId) }
         } finally { pa.session.leave(); pb.session.leave() }
     }
 
@@ -346,7 +346,7 @@ class VoiceSessionTest {
         val pa = party(a, room, scope, openMic = true, reconnectLimitMs = 1_500, links = links)
         try {
             pa.session.awaitState(VoiceState.Live)
-            deps.voice.linkOf(a.id)!!.session.cancel()
+            deps.voice.linkOf(a.accountId)!!.session.cancel()
             pa.session.awaitState(VoiceState.Reconnecting)
             pa.session.awaitState(VoiceState.Ended("connection_lost"))
             eventually("audio stops") { pa.mic.stopped && pa.speaker.stopped }
@@ -366,11 +366,11 @@ class VoiceSessionTest {
             val from = clip.reads
             // 3 s of noise (the whole clip), watching A's own speaking ring meanwhile.
             while (clip.reads < from + 150) {
-                assertTrue(a.id !in pa.session.speaking.value, "A's ring stays off")
+                assertTrue(a.accountId !in pa.session.speaking.value, "A's ring stays off")
                 delay(20)
             }
             assertEquals(0, pa.sent.get(), "noise alone is not sent")
-            assertTrue(a.id !in pb.session.speaking.value)
+            assertTrue(a.accountId !in pb.session.speaking.value)
         } finally { pa.session.leave(); pb.session.leave() }
     }
 
@@ -460,7 +460,7 @@ class VoiceSessionTest {
             assertEquals(1, pa.opens.get(), "no new relay join")
             assertTrue(VoiceState.Reconnecting !in states, "the link never dropped: $states")
             assertEquals(VoiceState.Live, pa.session.state.value)
-            assertEquals(setOf(a.id, b.id), deps.voice.participants(room).toSet())
+            assertEquals(setOf(a.accountId, b.accountId), deps.voice.participants(room).toSet())
         } finally { pa.session.leave(); pb.session.leave() }
         eventually("the new devices stop on leave") { mic2.stopped && speaker2.stopped }
     }
@@ -494,7 +494,7 @@ class VoiceSessionTest {
             val from = clip.reads
             val levels = mutableListOf<Float>()
             while (clip.reads < from + 150) {
-                assertTrue(a.id !in pa.session.speaking.value, "A's ring stays off")
+                assertTrue(a.accountId !in pa.session.speaking.value, "A's ring stays off")
                 levels += c.outputLevelDb
                 delay(20)
             }
@@ -510,7 +510,7 @@ class VoiceSessionTest {
         try {
             pa.session.awaitState(VoiceState.Live); pb.session.awaitState(VoiceState.Live)
             eventually("A's speech is sent") { pa.sent.get() > 10 }
-            eventually("A shows speaking") { a.id in pb.session.speaking.value }
+            eventually("A shows speaking") { a.accountId in pb.session.speaking.value }
         } finally { pa.session.leave(); pb.session.leave() }
     }
 

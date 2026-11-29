@@ -317,6 +317,7 @@ object Messages {
         "room_deleted" -> "$room was deleted"
         "removed" -> "You were removed from $room"
         "replaced" -> "You joined $room somewhere else"
+        "moved" -> "Moved to your other device"
         "not_found" -> "$room is gone"
         "audio_error" -> VOICE_AUDIO_ERROR
         else -> null

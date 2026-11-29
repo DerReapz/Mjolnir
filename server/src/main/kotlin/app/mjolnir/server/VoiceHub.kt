@@ -7,11 +7,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * One open voice socket of [deviceId] in [roomId]. Frames for it are queued here and written by one sender coroutine:
- * [control] carries roster text frames (never dropped; a link that lets them pile up is cut), [audio] at most
- * [AUDIO_QUEUE] frames, a frame that does not fit being dropped for this receiver only.
+ * One open voice socket of device [deviceId], holding person [personId]'s seat in [roomId]. Frames for it are queued
+ * here and written by one sender coroutine: [control] carries roster text frames (never dropped; a link that lets them
+ * pile up is cut), [audio] at most [AUDIO_QUEUE] frames, a frame that does not fit being dropped for this receiver only.
  */
-class VoiceLink(val deviceId: String, val roomId: String, val session: WebSocketServerSession) {
+class VoiceLink(val deviceId: String, val personId: String, val roomId: String, val session: WebSocketServerSession) {
     internal val control = Channel<String>(CONTROL_QUEUE)
     internal val audio = Channel<ByteArray>(AUDIO_QUEUE)
     internal val queued = AtomicInteger()
@@ -33,7 +33,13 @@ class VoiceLink(val deviceId: String, val roomId: String, val session: WebSocket
     }
 }
 
-/** Who is in which voice room. In memory only: rooms are stored, participants are not. Thread-safe. */
+/** The grace timer of person [personId]'s seat after device [deviceId]'s voice socket dropped. */
+internal class VoiceGrace(val deviceId: String, val job: Job)
+
+/**
+ * Who is in which voice room. In memory only: rooms are stored, participants are not. Thread-safe. A seat belongs to a
+ * person: every key here (participants, muted, links, graces, locks) is a person id (see [RelayDeps.personOf]).
+ */
 class VoiceHub {
     sealed interface JoinResult {
         data object JOINED : JoinResult
@@ -43,18 +49,18 @@ class VoiceHub {
 
     private val lock = Any()
     private val rooms = HashMap<String, LinkedHashSet<String>>()
-    private val roomByDevice = HashMap<String, String>()
-    /** Participants that said they are muted; a device is unmuted again when it leaves its room. */
+    private val roomByPerson = HashMap<String, String>()
+    /** Participants that said they are muted; a person is unmuted again when they leave their room. */
     private val muted = HashSet<String>()
 
-    /** Task 2 sets this to close the voice sockets of [deviceIds] that were removed from [roomId] by the relay. */
-    @Volatile var onRemoved: (roomId: String, deviceIds: List<String>) -> Unit = { _, _ -> }
+    /** The voice routes set this to close the voice sockets of [personIds] that were removed from [roomId] by the relay. */
+    @Volatile var onRemoved: (roomId: String, personIds: List<String>) -> Unit = { _, _ -> }
 
-    /** Each device's open voice socket (a device has at most one: a new one replaces it). */
+    /** Each person's open voice socket, on the device holding their seat (a person has at most one: a new one, from any device, replaces it). */
     internal val links = ConcurrentHashMap<String, VoiceLink>()
 
-    /** The grace timers of devices whose voice socket dropped: each removes its device from its room when it fires. */
-    internal val graces = ConcurrentHashMap<String, Job>()
+    /** The grace timers of people whose voice socket dropped: each removes its person from their room when it fires. */
+    internal val graces = ConcurrentHashMap<String, VoiceGrace>()
 
     /**
      * The roster each room's sockets were last sent (written under the room's lock). Audio is indexed by it, not by
@@ -65,81 +71,81 @@ class VoiceHub {
     /** The space of each room someone joined, so its members can be told even after the room is deleted. */
     internal val roomSpaces = ConcurrentHashMap<String, String>()
 
-    private val deviceLocks = Array(64) { Any() }
+    private val personLocks = Array(64) { Any() }
     private val roomLocks = Array(64) { Any() }
 
-    /** Serializes one device's socket decisions (join, drop, grace expiry, kick), as [PresenceWatch] does for presence. */
-    internal fun lockFor(deviceId: String): Any = deviceLocks[Math.floorMod(deviceId.hashCode(), deviceLocks.size)]
+    /** Serializes one person's seat decisions (join, drop, grace expiry, kick), as [PresenceWatch] does for presence. */
+    internal fun lockFor(personId: String): Any = personLocks[Math.floorMod(personId.hashCode(), personLocks.size)]
 
     /** Serializes what a room's sockets are sent, so a roster and the audio indexed by it are queued in order. */
     internal fun roomLockFor(roomId: String): Any = roomLocks[Math.floorMod(roomId.hashCode(), roomLocks.size)]
 
-    /** Test hook: runs on a voice socket right after its join, before the room and membership are checked again. */
+    /** Test hook: runs on a voice socket (of device [deviceId]) right after its join, before the room and membership are checked again. */
     @Volatile internal var afterJoin: (roomId: String, deviceId: String) -> Unit = { _, _ -> }
 
-    fun linkOf(deviceId: String): VoiceLink? = links[deviceId]
+    fun linkOf(personId: String): VoiceLink? = links[personId]
 
-    /** Audio frames accepted for [deviceId]'s socket and not yet written: at most [VoiceLink.AUDIO_QUEUE] queued plus the one being written. */
-    internal fun queued(deviceId: String): Int = links[deviceId]?.queued?.get() ?: 0
+    /** Audio frames accepted for [personId]'s socket and not yet written: at most [VoiceLink.AUDIO_QUEUE] queued plus the one being written. */
+    internal fun queued(personId: String): Int = links[personId]?.queued?.get() ?: 0
 
-    /** Audio frames [deviceId]'s socket missed because its queue was full. */
-    internal fun dropped(deviceId: String): Int = links[deviceId]?.dropped?.get() ?: 0
+    /** Audio frames [personId]'s socket missed because its queue was full. */
+    internal fun dropped(personId: String): Int = links[personId]?.dropped?.get() ?: 0
 
     fun participants(roomId: String): List<String> = synchronized(lock) { rooms[roomId]?.toList() ?: emptyList() }
 
     /** The muted participants of [roomId], in roster order. */
     fun mutedIn(roomId: String): List<String> = synchronized(lock) { rooms[roomId]?.filter { it in muted } ?: emptyList() }
 
-    /** Records whether [deviceId], a participant of [roomId], is muted; true when that changed (false too when it is not in the room). */
-    fun setMuted(roomId: String, deviceId: String, isMuted: Boolean): Boolean = synchronized(lock) {
-        if (roomByDevice[deviceId] != roomId) return false
-        if (isMuted) muted.add(deviceId) else muted.remove(deviceId)
+    /** Records whether [personId], a participant of [roomId], is muted; true when that changed (false too when they are not in the room). */
+    fun setMuted(roomId: String, personId: String, isMuted: Boolean): Boolean = synchronized(lock) {
+        if (roomByPerson[personId] != roomId) return false
+        if (isMuted) muted.add(personId) else muted.remove(personId)
     }
 
-    fun roomOf(deviceId: String): String? = synchronized(lock) { roomByDevice[deviceId] }
+    fun roomOf(personId: String): String? = synchronized(lock) { roomByPerson[personId] }
 
     /**
-     * Puts [deviceId] in [roomId], leaving the room it was in. [JoinResult.FULL] (and no change) when the room already
-     * holds [max] others; joining the room one is already in is [JoinResult.JOINED].
+     * Puts [personId] in [roomId], leaving the room they were in. [JoinResult.FULL] (and no change) when the room already
+     * holds [max] other people; joining the room one is already in (from any device) is [JoinResult.JOINED].
      */
-    fun join(roomId: String, deviceId: String, max: Int): JoinResult = synchronized(lock) {
-        val current = roomByDevice[deviceId]
+    fun join(roomId: String, personId: String, max: Int): JoinResult = synchronized(lock) {
+        val current = roomByPerson[personId]
         if (current == roomId) return JoinResult.JOINED
         val members = rooms.getOrPut(roomId) { LinkedHashSet() }
         if (members.size >= max) {
             if (members.isEmpty()) rooms.remove(roomId)
             return JoinResult.FULL
         }
-        members.add(deviceId)
-        roomByDevice[deviceId] = roomId
+        members.add(personId)
+        roomByPerson[personId] = roomId
         if (current != null) {
-            removeLocked(current, deviceId)
-            muted.remove(deviceId) // a new room starts unmuted (the app says so again if it is muted)
+            removeLocked(current, personId)
+            muted.remove(personId) // a new room starts unmuted (the app says so again if it is muted)
             JoinResult.MOVED(current)
         } else JoinResult.JOINED
     }
 
-    /** Removes [deviceId] from [roomId]; false when it was not there. */
-    fun leave(roomId: String, deviceId: String): Boolean = synchronized(lock) { removeLocked(roomId, deviceId) }
+    /** Removes [personId] from [roomId]; false when they were not there. */
+    fun leave(roomId: String, personId: String): Boolean = synchronized(lock) { removeLocked(roomId, personId) }
 
     /** Empties [roomId] (it was deleted) and tells [onRemoved]; returns who was in it. */
     fun closeRoom(roomId: String): List<String> {
         val gone = synchronized(lock) {
             val members = rooms.remove(roomId)?.toList() ?: emptyList()
-            members.forEach { roomByDevice.remove(it); muted.remove(it) }
+            members.forEach { roomByPerson.remove(it); muted.remove(it) }
             members
         }
         if (gone.isNotEmpty()) onRemoved(roomId, gone)
         return gone
     }
 
-    private fun removeLocked(roomId: String, deviceId: String): Boolean {
+    private fun removeLocked(roomId: String, personId: String): Boolean {
         val members = rooms[roomId] ?: return false
-        if (!members.remove(deviceId)) return false
+        if (!members.remove(personId)) return false
         if (members.isEmpty()) rooms.remove(roomId)
-        if (roomByDevice[deviceId] == roomId) {
-            roomByDevice.remove(deviceId)
-            muted.remove(deviceId)
+        if (roomByPerson[personId] == roomId) {
+            roomByPerson.remove(personId)
+            muted.remove(personId)
         }
         return true
     }
