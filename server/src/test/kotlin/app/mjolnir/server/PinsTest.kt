@@ -101,4 +101,38 @@ class PinsTest {
         pool.shutdown()
         assertEquals(2, peak.get(), "peak concurrent Argon2 derivations")
     }
+
+    @Test fun missingPepperWithAccountsRefusesToStart() {
+        val dir = createTempDirectory().toFile()
+        val e = assertFailsWith<IllegalStateException> { loadPepper(null, dir, accountsExist = true) }
+        val msg = e.message!!
+        assertTrue("pin-pepper" in msg, msg)
+        assertTrue("every PIN" in msg, msg)
+        assertTrue("MJOLNIR_PIN_PEPPER_REGENERATE=1" in msg, msg)
+        assertFalse(File(dir, "pin-pepper").exists())
+    }
+
+    @Test fun missingPepperWithAccountsRegeneratedOnlyOnOptIn() {
+        val dir = createTempDirectory().toFile()
+        val bytes = loadPepper(null, dir, accountsExist = true, regenerate = true)
+        assertEquals(32, bytes.size)
+        assertContentEquals(bytes, loadPepper(null, dir, accountsExist = true))
+    }
+
+    @Test fun envPepperNeedsNoFileEvenWithAccounts() {
+        val dir = createTempDirectory().toFile()
+        val env = "y".repeat(32)
+        assertContentEquals(env.toByteArray(), loadPepper(env, dir, accountsExist = true))
+    }
+
+    @Test fun startupPepperChecksTheStoreAndEnv() {
+        val dir = createTempDirectory().toFile()
+        val store = Store("jdbc:sqlite::memory:")
+        // Fresh database: generated silently.
+        assertEquals(32, startupPepper(store, dir) { null }.size)
+        File(dir, "pin-pepper").delete()
+        store.createAccount("a1", "fred", "Fred", "h", 1L)
+        assertFailsWith<IllegalStateException> { startupPepper(store, dir) { null } }
+        assertEquals(32, startupPepper(store, dir) { if (it == "MJOLNIR_PIN_PEPPER_REGENERATE") "1" else null }.size)
+    }
 }

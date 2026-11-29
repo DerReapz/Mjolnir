@@ -80,14 +80,24 @@ open class PinHasher(private val pepper: ByteArray) {
     }
 }
 
-/** `MJOLNIR_PIN_PEPPER` (at least 32 characters) if set, else 32 random bytes kept in `<dataDir>/pin-pepper`. */
-fun loadPepper(env: String?, dataDir: File): ByteArray {
+/**
+ * `MJOLNIR_PIN_PEPPER` (at least 32 characters) if set, else 32 random bytes kept in `<dataDir>/pin-pepper`, created on
+ * the first start. When the file is missing but [accountsExist], a new pepper would silently break every PIN, so this
+ * refuses ([IllegalStateException]) unless the owner opted in with [regenerate].
+ */
+fun loadPepper(env: String?, dataDir: File, accountsExist: Boolean = false, regenerate: Boolean = false): ByteArray {
     if (!env.isNullOrBlank()) {
         require(env.length >= 32) { "MJOLNIR_PIN_PEPPER must be at least 32 characters" }
         return env.toByteArray(Charsets.UTF_8)
     }
     val file = File(dataDir, "pin-pepper")
     if (!file.exists()) {
+        check(!accountsExist || regenerate) {
+            "The PIN pepper file ${file.absolutePath} is missing, but this database has accounts. A new pepper would make " +
+                "every PIN stop working. Restore the pin-pepper file from your backup (or set MJOLNIR_PIN_PEPPER to the " +
+                "pepper the relay used). Only if the old pepper is lost for good, start once with " +
+                "MJOLNIR_PIN_PEPPER_REGENERATE=1 to make a new one, then reset each person's PIN with --reset-pin."
+        }
         dataDir.mkdirs()
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val path = file.toPath()
@@ -115,3 +125,12 @@ fun weakPin(pin: String): Boolean {
     val steps = pin.zipWithNext { a, b -> b - a }
     return steps.all { it == 0 } || steps.all { it == 1 } || steps.all { it == -1 }
 }
+
+/** The pepper for `main` and `--reset-pin`: [loadPepper], refusing a silent new pepper when [store] has accounts. */
+fun startupPepper(store: Store, dataDir: File, getenv: (String) -> String?): ByteArray =
+    loadPepper(
+        getenv("MJOLNIR_PIN_PEPPER"),
+        dataDir,
+        accountsExist = store.rowCount("accounts") > 0,
+        regenerate = getenv("MJOLNIR_PIN_PEPPER_REGENERATE") == "1",
+    )

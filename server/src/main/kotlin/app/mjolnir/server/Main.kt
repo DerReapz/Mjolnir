@@ -31,7 +31,14 @@ fun main(args: Array<String>) {
     val db = System.getenv("MJOLNIR_DB") ?: "./mjolnir.db"
     val dataDir = File(db).absoluteFile.parentFile
     val store = Store("jdbc:sqlite:$db")
-    val pins = PinHasher(loadPepper(System.getenv("MJOLNIR_PIN_PEPPER"), dataDir))
+    val pepper = try {
+        startupPepper(store, dataDir, System::getenv)
+    } catch (e: IllegalStateException) {
+        LoggerFactory.getLogger("app.mjolnir.server.Main").error(e.message)
+        System.err.println(e.message)
+        exitProcess(1)
+    }
+    val pins = PinHasher(pepper)
     if (args.firstOrNull() == "--reset-pin") exitProcess(resetPinCommand(args.toList(), store, pins, ::println))
     val filesDir = System.getenv("MJOLNIR_FILES") ?: "./files"
     val maxFileMb = System.getenv("MJOLNIR_MAX_FILE_MB")?.toLongOrNull() ?: 100L
