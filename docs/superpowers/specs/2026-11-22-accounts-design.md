@@ -1,6 +1,6 @@
 # Accounts: username and PIN sign-in
 
-Status: draft for the owner's approval (2026-11-22), updated with the owner's answers to the builder check.
+Status: approved 2026-11-23. Revised 2026-11-29 for channels, presence and voice rooms (built after approval) and the owner's answers of 2026-11-28; the revision awaits the owner's OK.
 
 ## Why
 
@@ -43,8 +43,10 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
 - **Authenticator:** username + 6-digit PIN (owner's choice, 2026-11-23), replacing the draft's password.
 - **Accounts:** one account per person, across all their devices.
 - **PIN reset:** done by the space admin, scoped to their own space (see PIN reset).
-- **Names:** every identity is unique. Display names can't copy anyone else's display name or username.
-- **Cross-person pairings:** dropped at the move-over. People re-connect through spaces where needed.
+- **Names (revised 2026-11-28):** the **username** is the identity: unique, permanent, used to sign in, and later the ID friends add you by. The **display name** is free text, can be changed, and two people may share one. Wherever a name could mislead, the username is shown beside it.
+- **Voice seats (2026-11-28):** one seat per person. Joining a room from a second device moves the seat there; the first device leaves with `Moved to your other device`.
+- **New app, old relay (2026-11-28):** a new app talking to a relay from before accounts keeps working as today's device-only app. Once the relay updates, it asks the person to create an account or sign in.
+- **Cross-person pairings:** dropped at the move-over, with a notice (confirmed 2026-11-28). People re-connect through spaces now and through friend requests later.
 - **Approach:** option 1, "accounts become the identity" (below).
 
 ## Approaches considered
@@ -65,13 +67,14 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
 
 - **The account record** holds:
   - `username`: 3–24 characters, from `a–z`, `0–9`, `.`, `_` and `-`. It is stored lower-case, compared case-insensitively, unique, and can never be changed.
-  - `displayName`: at most 40 characters, changeable. It is optional and defaults to the username. **Unique across the relay (owner's decision):** compared case-insensitively after trimming and collapsing whitespace. It may not equal any other account's display name or any other account's username, and a new username may not equal an existing display name. A clash gives `name_taken` on create, sign-up and rename. Lookalike characters (homoglyphs) are left to the builder: at minimum, refuse invisible and bidi control characters.
+  - `displayName`: at most 40 characters after trimming and collapsing whitespace, changeable, optional (defaults to the username). **Not unique (owner's decision, 2026-11-28).** To keep impersonation out, it may not be *exactly* another account's username (case-insensitive), invisible and bidi control characters are refused, and every place that shows a display name to someone else also shows the username (see "How people are shown"). A username clash on create gives `name_taken`.
   - The PIN hash.
   - The creation time, plus `pinResetBy` / `pinResetAt` (see PIN reset).
 - **PIN rules (owner's decision: a 6-digit PIN, chosen to be easy to type, store and still safe):**
   - Exactly 6 digits. Obvious PINs are refused with `weak_pin`: all the same digit (`000000`, `111111`, …) and straight runs up or down (`123456`, `654321`, `012345`, …).
   - **Stored safely:** hashed with a slow, salted hash (Argon2id or bcrypt, whichever runs on the JVM without native pain; builder's call) **plus a relay-wide secret "pepper"** kept outside the database. The relay generates it on first start into its data folder, or reads `MJOLNIR_PIN_PEPPER`. A copied database alone then can't be brute-forced through the small PIN space. A PIN is never logged.
   - **Guessing protection (what makes a 6-digit PIN safe):** per account, 5 wrong PINs lock sign-in for 15 minutes. Each further lockout doubles the wait, up to 24 hours. A correct PIN resets the count. There is also a per-IP limit. A wrong PIN gives the generic `wrong_username_or_pin`. A locked account answers `locked` with the minutes left, shown as `Too many tries. Try again in {m} min.`
+  - **Hashing (builder decision):** Argon2id via a pure-JVM library, with parameters recorded in the README. The pepper is in `MJOLNIR_PIN_PEPPER` or generated once into `<data>/pin-pepper`. **If the pepper is lost every PIN stops working**; the README says to back it up with the database and gives the recovery path (an admin resets each member's PIN; a relay owner without an admin uses a one-off `--reset-pin <username>` command).
   - **On the device:** after sign-in the device keeps its token as today, so the PIN is only typed when adding a new device, after a reset, or to change it.
 - **Endpoints:**
   - **Create account:** the request carries username, PIN, display name, and this device's name and kind. It creates the account and the device and returns the device token. The response is the same shape as today's register, plus the account.
@@ -95,6 +98,8 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
   - records who reset it and when.
 - **What the person sees on next sign-in:** `Your PIN was reset by {admin name}`. They must then choose a new PIN before using the app.
 - **Who else sees it (owner's decision):** only the space where the reset was done. That space's card shows `{admin} reset {person}'s PIN` for 7 days. Other spaces the person is in are not told. The owner accepted this: an admin who resets a PIN could use the account elsewhere without the other spaces being told, but the real person always finds out at their next sign-in.
+- **The rule in code** is one function, `canResetPin(admin, person, space)`: the admin is that space's admin, the person is a member, and they are different accounts.
+- **Signing out everywhere** (reset, or signing out a device) also closes that person's open voice sockets on the signed-out devices and recomputes their presence, so nobody stays "online" or in a room on a revoked token.
 - **Limits:**
   - An admin can't reset their own PIN this way; they use Change PIN.
   - A reset is rate-limited per admin.
@@ -110,7 +115,13 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
   - Chat owners hand over or delete.
   - The 30-day admin takeover now counts the account's most recent activity on any device.
 - **Removing a member** removes the account, and so every one of its devices, from the space and from that space's chats.
+- **Open channels:** membership follows the space per account, and mute is per account (muted on one device is muted on all).
+- **Who's online (presence):** a person is online while **any** of their devices is connected; "last seen" is the latest across their devices. `PresenceChanged` and `Peer` carry the account. The 30-second offline grace applies to the person's last device.
+- **Voice rooms:** seats, the room roster, speaker ids and "In voice: {room}" are per person. One seat per person (owner's decision): joining from a second device moves the seat and closes the first device's voice socket with reason `moved` (`Moved to your other device`). The relay's 8-person limit counts people.
+- **Space invite notices** go to every device of the invited account.
+- **Guest rooms stay per device** (no account needed for the host either).
 - **Limits:** `MJOLNIR_MAX_MEMBERS` counts accounts. `MJOLNIR_MAX_SPACES` is per account.
+- **Builder rule:** relay tests create accounts whose ids differ from their device ids, so a device id passed where an account id belongs fails a test instead of looking right for the first device.
 
 ### Your own devices and sending
 
@@ -126,7 +137,9 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
 ### Moving existing installs over
 
 - **Relay upgrade (my call):** there is no read-only in-between mode. A device without an account can only create an account or sign in, using its existing device token so the relay knows which device's data to move. Every other request gets `sign_in_required`. Deliveries addressed to it wait on the relay as usual (7-day limit) and arrive once it signs in.
-- **Telling app versions apart:** apps send a protocol version header. An app from before accounts sends none, so it gets `update_required` on every request, and both apps show that as "Update the app".
+- **Telling app versions apart:** apps send `Mjolnir-Protocol: 2`. An app from before accounts sends none, so it gets 426 `update_required` on every route, including the voice socket `/v1/voice/{roomId}`, `/version` and the guest-room routes used by the host app, and both apps show that as "Update the app".
+- **New app, old relay (owner's decision):** the app reads the relay's version and protocol. Against a relay from before accounts it runs exactly as today's device-only app (pairing, spaces, chats, voice) and shows no account screens. When the relay updates, the next connection shows the Welcome screen to create an account or sign in, with the device's data moved as below.
+- **Before migrating** the relay backs up the database with `VACUUM INTO 'mjolnir.pre-accounts.db'` in its data folder. The README says there is no automatic rollback: to go back, stop the relay, restore that file and run the old image.
 - **On first launch after the update, each app shows:**
   - *Create account*. The device's existing memberships, admin roles, chat ownership, messages, receipts and read positions move onto the new account.
   - *Sign in*. For a second device of the same person, the device joins the existing account, and its memberships are **merged** into the account:
@@ -134,6 +147,11 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
     - **Same chat in both:** kept once. The owner role is kept if either device had it. The read position is the further one.
     - **Messages the device wrote:** re-attributed to the account.
     - **Anything only the device had:** moves to the account.
+    - **Muted chats:** muted if either device had muted it.
+    - **Voice rooms the device created** move to the account (`voice_rooms.creator_id`).
+    - **Join events:** a merge doesn't announce the person joining a space or chat a second time.
+    - A merge runs in one transaction; if it would exceed a limit (spaces per account), the sign-in still succeeds and the extra memberships are kept (limits apply to new joins only).
+- **No account merge:** two accounts can't be combined later. Someone who made a second account by mistake leaves its spaces and stops using it.
 - **During the move-over,** people who haven't moved yet still appear as their old device name, marked as not yet signed in, for example "Fred's phone (not signed in)".
 - **Mixed old and new versions:** see "Telling app versions apart" above. Old apps don't need to keep working beyond that.
 
@@ -157,15 +175,14 @@ The groups are small (friends and family on a self-hosted relay), so the goal is
 - **The relay stays a single self-hosted Ktor + SQLite process.** No new external services.
 - **The schema changes in place,** with `CREATE TABLE IF NOT EXISTS` and added columns as before. A relay upgrade must never lose data, and must work from any database the current relay may have.
 - **Copy is shared through relay-client `Messages`,** so the PC and phone read the same.
-- **Both apps ship together with the relay.** The owner must replace the relay jar on the relay host, as for previous features.
+- **Relay and both apps ship in one release** (one merge to main). Watchtower updates the relay on its own within 6 hours; old apps then see "Update the app", and new apps that update before the relay keep working as devices until it does.
 
 ## Left to the builder / open
 
-- **PIN hashing:** Argon2id or bcrypt, its parameters, and how the pepper is stored. Builder's call, documented in the README.
+- **Settings-file race (carried over, voice clarity ruling C16):** the PC app's settings save and its re-read from disk aren't under one lock, so a rare token revert is possible. Sign-in state must be written under one lock with the rest of the settings.
 - **Session lifetime:** device tokens don't expire, as today. A reset or sign-out revokes them. This is the builder's call; the owner may revisit.
 - How the move-over identifies the old device, how stored ids inside message bodies and events are rewritten, merges that hit limits, and local caches and nicknames keyed by device id.
 - Lockout handling for the per-username sign-in limit.
-- **Plan split:** expected to be about three plans, done in order:
-  1. Relay accounts, sign-in and migration.
-  2. Spaces and chats keyed by account, in the relay and the shared client.
-  3. App screens on PC and phone, plus docs.
+- **Plan split:** two plans, built in order and released together:
+  1. Relay: accounts, sign-in, lockout, reset, migration, and spaces, chats, presence and voice keyed by account.
+  2. Apps: shared client, device-mode fallback, Welcome/Account/reset screens on PC and phone, plus docs.
