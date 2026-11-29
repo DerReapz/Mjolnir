@@ -95,7 +95,8 @@ class SettingsViewModel(
         val url = RelayUrls.normalize(input) ?: return
         viewModelScope.launch {
             try {
-                val updated = session.writeRelayUrl(url) ?: return@launch
+                // The new address and the forgotten session are one write, before the client is rebuilt (R-A1d).
+                val updated = session.moveToRelay(url) ?: return@launch
                 onRelayUrlChanged()
                 _state.update { it.copy(config = updated) }
             } catch (e: IOException) {

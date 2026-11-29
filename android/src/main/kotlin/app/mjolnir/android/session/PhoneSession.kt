@@ -14,6 +14,11 @@ import app.mjolnir.client.TokenStore
 import app.mjolnir.protocol.DeviceKind
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import app.mjolnir.client.ChatController
+import app.mjolnir.client.voice.VoiceController
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
@@ -52,9 +57,27 @@ class PhoneTokenStore(private val config: JsonFileStore<PhoneConfig>) : TokenSto
     }
     override fun deviceId(): String? = readOr(null) { it.deviceId }
     override fun session(): SavedSession = readOr(SavedSession()) { it.session }
+    /**
+     * A previous token is only recorded if it is the token saved right now (or already the previous one): a revoke that
+     * read the token just before a relay change ([PhoneSession.moveToRelay]) can't carry it over to the new relay.
+     */
     override fun saveSession(session: SavedSession) {
-        config.update { it.copy(session = session) }
+        config.update {
+            val previous = session.previousToken
+            val kept = if (previous == null || previous == it.token || previous == it.session.previousToken) session else session.copy(previousToken = it.session.previousToken)
+            it.copy(session = kept)
+        }
     }
+}
+
+/**
+ * What the app forgets when the account signs out (from any cause): it leaves the voice room (the VoiceService stops
+ * with it, its notification too) and drops the cached chats and the files staged for sharing. Safe to run twice.
+ */
+fun signedOutCleanup(voice: VoiceController, chats: ChatController, exportDir: File): () -> Unit = {
+    voice.leave()
+    chats.clear()
+    exportDir.deleteRecursively()
 }
 
 /**
@@ -70,7 +93,11 @@ class PhoneSession(
     private val onReset: () -> Unit = {},
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     nicknames: Nicknames? = null,
-    /** Runs after this phone signed out here: what the last person saw (chats, a voice room) goes. */
+    /**
+     * Runs once each time the account moves into SignedOut, whatever the cause: Sign out here, a token the relay revoked
+     * (signed out from another device, an admin's PIN reset), or a relay that now wants accounts. What the last person
+     * had (a voice room and its service, the chats) goes; see [signedOutCleanup].
+     */
     private val onSignOut: () -> Unit = {},
 ) {
     private val lock = Mutex()
@@ -79,6 +106,22 @@ class PhoneSession(
 
     /** Accounts: the relay's mode, Welcome or signed in, and who "me" is. */
     val account = AccountController({ api }, tokens, scope, nicknames)
+
+    private val cleanupLock = Any()
+    /** True once [onSignOut] ran for the current SignedOut; false again as soon as the state leaves it. */
+    private var cleanedUp = account.state.value is AccountState.SignedOut
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            account.state.collect { s -> if (s is AccountState.SignedOut) cleanUpOnce() else synchronized(cleanupLock) { cleanedUp = false } }
+        }
+    }
+
+    /** [onSignOut], once per SignedOut (the button and the state change both ask for it). */
+    private fun cleanUpOnce() {
+        val run = synchronized(cleanupLock) { if (cleanedUp) false else { cleanedUp = true; true } }
+        if (run) onSignOut()
+    }
 
     /** True while the relay is one from before accounts (the app as it has always been: registration and pairing). */
     val deviceMode: Boolean get() = account.state.value == AccountState.DeviceMode
@@ -96,9 +139,23 @@ class PhoneSession(
     fun selfId(): String? =
         if (deviceMode) try { config.read().deviceId } catch (e: IOException) { null } else account.selfId.value
 
-    /** Writes the relay address [url] when it differs from the saved one; null when it was the same. */
-    suspend fun writeRelayUrl(url: String): PhoneConfig? =
-        withContext(io) { if (config.read().relayUrl == url) null else config.update { it.copy(relayUrl = url) } }
+    /**
+     * Moves to the relay at [url] when it differs from the saved one (null when it was the same): the new address and
+     * the forgotten session (token, device id, chosen PC, revoked token, mode and account; ruling R-A1d) are one write,
+     * so no client built for the new address can ever read the old token. Rebuild the client after this, then call
+     * [relayChanged].
+     */
+    suspend fun moveToRelay(url: String): PhoneConfig? = withContext(io) {
+        var moved = false
+        val after = config.update {
+            if (it.relayUrl == url) it
+            else {
+                moved = true
+                it.copy(relayUrl = url, deviceId = null, token = null, targetPcId = null, targetSpaceId = null, session = SavedSession())
+            }
+        }
+        after.takeIf { moved }
+    }
 
     suspend fun relayUrl(): String = withContext(io) { config.read().relayUrl }
 
@@ -131,7 +188,7 @@ class PhoneSession(
     }
 
     /**
-     * The relay address changed (it is in [config] already, and the client was rebuilt): forgets the token, device id,
+     * The relay address changed ([moveToRelay], and the client was rebuilt): forgets the token, device id,
      * chosen PC and the whole account session (the revoked token, the mode and the account; ruling R-A1d), asks the new
      * relay its mode, then registers if it is from before accounts.
      */
@@ -147,7 +204,7 @@ class PhoneSession(
     /** Signs this phone out of the account (best effort on the relay) and shows Welcome. */
     suspend fun signOut() = withContext(io) {
         account.signOut()
-        onSignOut()
+        cleanUpOnce() // at once, rather than when the state collector gets to it
     }
 
     private suspend fun registerLocked(): PhoneConfig {

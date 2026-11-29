@@ -15,6 +15,7 @@ import app.mjolnir.android.receive.syncPushToken
 import app.mjolnir.android.send.createSendingChannels
 import app.mjolnir.android.send.scheduleOutgoing
 import app.mjolnir.android.session.PhoneSession
+import app.mjolnir.android.session.signedOutCleanup
 import app.mjolnir.android.session.SwitchingRelayApi
 import app.mjolnir.android.voice.AndroidAudioFactory
 import app.mjolnir.android.voice.VoiceSettingsStore
@@ -171,7 +172,7 @@ class AppContainer(context: Context) {
      */
     val session = PhoneSession(
         api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); chatExportDir.deleteRecursively() },
-        nicknames = nicknames, onSignOut = { voice.leave(); chatController.clear(); chatExportDir.deleteRecursively() },
+        nicknames = nicknames, onSignOut = { signedOutCleanup(voice, chatController, chatExportDir)() },
     )
 
     /** Who "me" is: the account when signed in, this phone's device id in device mode (see [PhoneSession.selfId]). */
@@ -355,7 +356,11 @@ class AppContainer(context: Context) {
         val url = config.read().relayUrl
         existing?.close()
         // A refused token or a relay that now wants accounts moves the account (Welcome), wherever the call came from.
-        RelayClient.create(url, BuildConfig.VERSION_NAME, onAuthError = { session.account.onAuthError(it) }) { config.read().token }.also { c ->
+        // Only while this client's address is still the relay's: a late refusal from the old relay after a relay change
+        // must not revoke a session made on the new one.
+        RelayClient.create(url, BuildConfig.VERSION_NAME, onAuthError = { code ->
+            if (try { config.read().relayUrl == url } catch (e: IOException) { false }) session.account.onAuthError(code)
+        }) { config.read().token }.also { c ->
             client = c
             cachedUrl = url
             // The relay's version header (any response): a relay older than the app is flagged, a newer one means an

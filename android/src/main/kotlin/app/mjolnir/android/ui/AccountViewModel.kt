@@ -103,8 +103,15 @@ class AccountViewModel(
     /** Signs this phone out (best effort on the relay) and shows Welcome. */
     fun signOut() {
         viewModelScope.launch {
-            session.signOut()
-            _ui.update { it.copy(error = null, message = null) }
+            val error = try {
+                session.signOut()
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { // the session couldn't be written (disk full, say): reported, not a crash
+                Messages.accountError("")
+            }
+            _ui.update { it.copy(error = error, message = null) }
         }
     }
 
@@ -112,7 +119,10 @@ class AccountViewModel(
     fun signOutDevice(device: MyDevice) {
         if (device.current) return signOut()
         call {
-            runCatching { session.api.signOutDevice(device.deviceId) }.also { if (it.isSuccess) loadDevicesNow() }
+            session.api.signOutDevice(device.deviceId)
+            // The sign-out worked; a list that fails to reload is not a refusal (the next visit loads it).
+            try { loadDevicesNow() } catch (e: CancellationException) { throw e } catch (_: RelayException) { }
+            Result.success(Unit)
         }
     }
 
@@ -141,7 +151,7 @@ class AccountViewModel(
         val url = RelayUrls.normalize(input) ?: return
         viewModelScope.launch {
             try {
-                session.writeRelayUrl(url) ?: return@launch
+                session.moveToRelay(url) ?: return@launch
                 onRelayUrlChanged()
                 readRelayUrl()
                 session.relayChanged()

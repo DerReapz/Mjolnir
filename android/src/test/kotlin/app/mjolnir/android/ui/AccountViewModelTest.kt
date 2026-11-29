@@ -7,6 +7,7 @@ import app.mjolnir.client.AccountState
 import app.mjolnir.client.FakeRelayApi
 import app.mjolnir.client.JsonFileStore
 import app.mjolnir.client.Messages
+import app.mjolnir.client.RelayApi
 import app.mjolnir.client.RelayClient
 import app.mjolnir.client.RelayErrorKind
 import app.mjolnir.client.RelayException
@@ -119,6 +120,7 @@ class AccountViewModelTest {
         api.accountOnSignIn = Account("acct-1", "sam", "Sam", mustChangePin = true, pinResetBy = "Fred")
         vm.signIn("sam", "135792")
         eventually("must change") { vm.state.value is AccountState.MustChangePin }
+        eventually("idle") { !vm.ui.value.busy } // one account call at a time (the buttons are disabled meanwhile)
         assertEquals(AccountGate.CHANGE_PIN, accountGate(vm.state.value))
         assertEquals("Fred", (vm.state.value as AccountState.MustChangePin).account.pinResetBy)
         assertEquals("Your PIN was reset by Fred. Choose a new PIN to continue.", Messages.pinResetBy("Fred"))
@@ -224,6 +226,7 @@ class AccountViewModelTest {
         vm.signOutDevice(vm.devices.value.last())
         eventually("other signed out") { api.signedOutDevices == listOf("pc-1") }
         eventually("list reloaded") { vm.devices.value.map { it.deviceId } == listOf("dev-9") }
+        eventually("idle again") { !vm.ui.value.busy }
         vm.rename("Sammy")
         eventually("renamed") { (vm.state.value as? AccountState.SignedIn)?.account?.displayName == "Sammy" }
         eventually("saved") { vm.ui.value.message == SAVED }
@@ -233,5 +236,110 @@ class AccountViewModelTest {
         assertEquals(listOf("pc-1", "dev-9"), api.signedOutDevices)
         assertNull(config.read().token)
         assertTrue(vm.devices.value.isEmpty())
+    }
+
+    /** A voice room joined and a chat listed (on their own fake relay), and the app's sign-out cleanup over them. */
+    private class Joined(val voice: app.mjolnir.client.voice.VoiceController, val chats: app.mjolnir.client.ChatController, val exportDir: File) {
+        val cleanup = app.mjolnir.android.session.signedOutCleanup(voice, chats, exportDir)
+    }
+
+    private suspend fun joinedVoiceAndChats(): Joined {
+        val other = FakeRelayApi()
+        val space = other.createSpace("Crew")
+        other.createChat(space.id, "General")
+        val voice = app.mjolnir.android.voice.phoneVoiceController(other, scope, SilentAudio(), selfId = { other.me.deviceId }, audioDispatcher = Dispatchers.IO)
+        val chats = app.mjolnir.client.ChatController({ other }, app.mjolnir.client.ChatStore(tmp.newFolder("chats")), scope) { other.me.deviceId }
+        chats.refresh()
+        voice.join(other.addVoiceRoom(space.id, "Lounge"))
+        eventually("in voice") { voice.active.value != null }
+        assertEquals(listOf("General"), chats.chats.value.map { it.name })
+        return Joined(voice, chats, tmp.newFolder("chat-export").also { File(it, "a.jpg").writeText("x") })
+    }
+
+    private fun refusingClient(config: JsonFileStore<PhoneConfig>, status: HttpStatusCode, error: String, session: () -> PhoneSession) = RelayClient(
+        HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/version") respond("""{"version":"1.0.999","protocol":2}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            else respond("""{"error":"$error"}""", status, headersOf(HttpHeaders.ContentType, "application/json"))
+        }),
+        "https://relay.example", "1.0.999", onAuthError = { session().account.onAuthError(it) }, token = { config.read().token },
+    )
+
+    @Test fun aRevokedTokenLeavesVoiceAndClearsChats() = runBlocking {
+        // Signed in; then signed out from another device (or an admin reset the PIN): the next call is a 401.
+        val config = config(
+            PhoneConfig("https://relay.example", "dev-9", "tok-acct", "Pixel 8", session = SavedSession(RelayMode.ACCOUNTS, Account("acct-1", "sam", "Sam"))),
+        )
+        val joined = joinedVoiceAndChats()
+        lateinit var session: PhoneSession
+        val client = refusingClient(config, HttpStatusCode.Unauthorized, "unauthorized") { session }
+        session = PhoneSession(client, config, scope = scope, onSignOut = joined.cleanup)
+        try {
+            assertTrue(session.account.state.value is AccountState.SignedIn)
+            runCatching { client.spaces() }
+            assertEquals(AccountGate.WELCOME, accountGate(session.account.state.value))
+            eventually("voice left (the VoiceService stops with it)") { joined.voice.active.value == null }
+            eventually("chats cleared") { joined.chats.chats.value.isEmpty() }
+            eventually("staged files gone") { !joined.exportDir.exists() }
+            assertEquals("tok-acct", config.read().session.previousToken)
+        } finally { joined.voice.leave() }
+    }
+
+    @Test fun signInRequiredLeavesVoiceAndClearsChats() = runBlocking {
+        // A phone from before accounts, in a voice room; the relay updates and answers 403 sign_in_required.
+        val config = config(PhoneConfig("https://relay.example", "dev-1", "legacy-tok", "Pixel 8"))
+        val joined = joinedVoiceAndChats()
+        lateinit var session: PhoneSession
+        val client = refusingClient(config, HttpStatusCode.Forbidden, "sign_in_required") { session }
+        var cleanups = 0
+        session = PhoneSession(client, config, scope = scope, onSignOut = { cleanups++; joined.cleanup() })
+        try {
+            assertEquals(AccountState.DeviceMode, session.account.state.value)
+            runCatching { client.spaces() }
+            runCatching { client.spaces() } // a second refusal: still one cleanup
+            assertEquals(AccountGate.WELCOME, accountGate(session.account.state.value))
+            eventually("voice left") { joined.voice.active.value == null }
+            eventually("chats cleared") { joined.chats.chats.value.isEmpty() }
+            assertEquals(1, cleanups)
+            assertEquals("legacy-tok", config.read().token, "the token is kept so the data moves over")
+        } finally { joined.voice.leave() }
+    }
+
+    @Test fun relayChangeNeverSendsTheOldTokenToTheNewRelay() = runBlocking {
+        val config = config(
+            PhoneConfig(
+                "https://relay.example", "dev-9", "tok-acct", "Pixel 8",
+                session = SavedSession(RelayMode.ACCOUNTS, Account("acct-1", "sam", "Sam"), previousToken = "old-revoked"),
+            ),
+        )
+        val bearers = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        var current: RelayApi = api
+        lateinit var session: PhoneSession
+        session = PhoneSession(object : RelayApi by api {
+            override suspend fun relayMode(last: RelayMode) = current.relayMode(last)
+            override suspend fun account() = current.account()
+            override suspend fun me() = current.me()
+            override suspend fun register(name: String, kind: DeviceKind) = current.register(name, kind)
+        }, config, scope = scope)
+        assertTrue(session.moveToRelay("https://other.example") != null)
+        // The app rebuilds its client now (onRelayUrlChanged); it reads the token live, and every request is recorded.
+        current = RelayClient(
+            HttpClient(MockEngine { request ->
+                bearers += request.headers[HttpHeaders.Authorization]
+                if (request.url.encodedPath == "/version") respond("""{"version":"1.0.999","protocol":2}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                else respond("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/json"))
+            }),
+            "https://other.example", "1.0.999", onAuthError = { session.account.onAuthError(it) }, token = { config.read().token },
+        )
+        assertNull(config.read().token, "the old token went in the same write as the new address")
+        session.relayChanged()
+        runCatching { current.spaces() }
+        assertTrue(bearers.isNotEmpty())
+        assertTrue(bearers.none { it != null && ("tok-acct" in it || "old-revoked" in it) }, "no old token reached the new relay: $bearers")
+        assertNull(config.read().session.previousToken)
+        assertEquals(AccountGate.WELCOME, accountGate(session.account.state.value))
+
+        // A revoke that read the old token just before the change can't carry it over as the previous token.
+        session.tokens.saveSession(config.read().session.copy(previousToken = "tok-acct"))
+        assertNull(config.read().session.previousToken)
     }
 }
