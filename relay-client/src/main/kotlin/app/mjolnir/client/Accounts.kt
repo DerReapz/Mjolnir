@@ -86,6 +86,13 @@ object AccountRules {
     fun isValidDisplayName(name: String): Boolean = name.trim().length <= Limits.MAX_DISPLAY_NAME_LENGTH
 
     fun isValidPin(pin: String): Boolean = pin.length == Limits.PIN_LENGTH && pin.all { it in '0'..'9' }
+
+    /** The relay's `weak_pin` rule: a valid PIN of one digit repeated, or a straight run up or down (`123456`, `654321`). */
+    fun isWeakPin(pin: String): Boolean {
+        if (!isValidPin(pin)) return false
+        val steps = pin.zipWithNext { a, b -> b - a }
+        return steps.all { it == 0 } || steps.all { it == 1 } || steps.all { it == -1 }
+    }
 }
 
 /**

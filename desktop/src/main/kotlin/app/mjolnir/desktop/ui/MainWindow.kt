@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.rememberWindowState
+import app.mjolnir.client.AccountState
 import app.mjolnir.client.GuestRoomUi
 import app.mjolnir.client.Messages
 import app.mjolnir.client.UpdateState
@@ -103,6 +104,8 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
     val guestLeft = rememberRoomCountdown(guestUi)
     val update by c.updateState.collectAsState()
     val relayTooOld by c.relayTooOld.collectAsState()
+    val accountState by c.account.state.collectAsState()
+    val accountNotices by c.account.notices.collectAsState()
     var pairOnOpen by remember { mutableStateOf(false) } // the Send tab's *Pair a device* opens Devices with pairing started
     val scope = rememberCoroutineScope()
     val previews = remember { mutableStateMapOf<String, ItemPreview>() }
@@ -186,7 +189,11 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
         MjolnirTheme {
             Column(Modifier.fillMaxSize()) {
                 UpdateBanner(update, relayTooOld, onInstall = { c.installUpdate() }) // runs in the controller's scope
-                Row(Modifier.fillMaxWidth().weight(1f).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)) {
+                for (notice in accountNotices) NoticeStrip(notice, onClose = { c.account.dismissNotice(notice) })
+                // On an accounts relay, not signed in (or a PIN to change after a reset): that screen instead of the app.
+                if (accountState is AccountState.SignedOut || accountState is AccountState.MustChangePin) {
+                    Box(Modifier.fillMaxWidth().weight(1f)) { SignInGate(c, accountState) }
+                } else Row(Modifier.fillMaxWidth().weight(1f).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)) {
                     Sidebar(selected = tab, relayStatus = relayStatus.label, guestBadge = guestLeft, onSelect = onTab, chatsBadge = chatUnread.values.sum())
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (tab) {
@@ -205,7 +212,7 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
                                     val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
                                     if (chooser.showOpenDialog(awtWindow) == JFileChooser.APPROVE_OPTION) addFiles(listOf(chooser.selectedFile))
                                 },
-                                onPair = { pairOnOpen = true; onTab(MainTab.DEVICES) },
+                                onPair = { pairOnOpen = accountState == AccountState.DeviceMode; onTab(MainTab.DEVICES) },
                                 onSend = { c.sendSelected() }, // runs in the controller's scope, so closing this window cannot cancel it
                                 onOpen = ::openPreview,
                                 onShowInFolder = ::showPreviewInFolder,
@@ -237,6 +244,45 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
                 }
             }
         }
+    }
+}
+
+/** Welcome or Must change PIN, wired to the controller: each call runs in its scope; a refusal shows on the screen. */
+@Composable
+private fun SignInGate(c: AppController, state: AccountState) {
+    val config by c.config.collectAsState()
+    var error by remember(state) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var changingRelay by remember { mutableStateOf(false) }
+    val done: (String?) -> Unit = { e -> busy = false; error = e }
+    when (state) {
+        is AccountState.MustChangePin -> MustChangePinScreen(
+            state.account, onChangePin = { busy = true; error = null; c.changePin(null, it, done) }, error = error, busy = busy,
+            onSignOut = { c.signOut() },
+        )
+        else -> WelcomeScreen(
+            state, relayUrl = config.relayUrl,
+            onCreate = { u, d, p -> busy = true; error = null; c.createAccount(u, d, p, done) },
+            onSignIn = { u, p -> busy = true; error = null; c.signIn(u, p, done) },
+            onChangeRelay = { changingRelay = true },
+            error = error, busy = busy,
+            upgrading = config.token != null, // a device from before accounts keeps its token: its data moves over
+        )
+    }
+    if (changingRelay) RelayAddressDialog(config.relayUrl, onSave = { changingRelay = false; c.changeRelay(it) }, onCancel = { changingRelay = false })
+}
+
+/** A one-time notice under the update banner (a link removed when devices moved onto accounts), with *Close*. */
+@Composable
+private fun NoticeStrip(text: String, onClose: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Forge.surface)
+            .drawBehind { drawLine(Forge.border, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.text), modifier = Modifier.weight(1f))
+        ForgeTextButton("Close", muted = true, onClick = onClose)
     }
 }
 

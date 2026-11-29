@@ -798,7 +798,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
     val unreadMentions by c.chats.unreadMentions.collectAsState()
     val selectedId by c.selectedChat.collectAsState()
     val spaces by c.spaces.spaces.collectAsState()
-    val config by c.config.collectAsState()
+    val selfId by c.selfId.collectAsState() // the person when signed in, this PC in device mode
     val nicknames by c.nicknames.changes.collectAsState()
     val notice by c.chatNotice.collectAsState()
     val showing by c.windowShowing.collectAsState()
@@ -820,7 +820,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
     SideEffect { c.chatOverlayOpen = dialog != null || conversationOverlay }
     DisposableEffect(c) { onDispose { c.chatOverlayOpen = false } }
     val nicknameOf = { p: Peer -> nicknames.nicknameOr(p.deviceId, p.name) }
-    val adminSpaceIds = spaces.filter { it.adminId == config.deviceId }.mapTo(HashSet()) { it.id }
+    val adminSpaceIds = spaces.filter { it.adminId == selfId }.mapTo(HashSet()) { it.id }
 
     LaunchedEffect(Unit) { c.chats.refresh(); c.chats.refreshInvites(); c.spaces.refresh() }
     // The chat on screen is open: its messages are read, and do not notify.
@@ -868,7 +868,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
     Box(Modifier.fillMaxSize()) {
         ChatsTabContent(
             ChatsUi(
-                chats, invites, unread, config.deviceId, adminSpaceIds, selectedId, messages, members, nicknameOf, notice, receipts, unreadMentions,
+                chats, invites, unread, selfId, adminSpaceIds, selectedId, messages, members, nicknameOf, notice, receipts, unreadMentions,
                 pending = pending, media = c.chatMediaSource, animate = showing, info = info, video = JavaFxVideo,
                 overlayOpen = dialog != null, presence = presence,
                 voice = VoiceUi(voiceSupported, spaces, voiceRooms, voiceActive, voiceNotice),
@@ -882,8 +882,8 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
             ChatDialog.Invite -> if (selected != null) {
                 val space = spaces.firstOrNull { it.id == selected.spaceId }
                 ChatInviteDialog(
-                    selected.name, selected.spaceName, isOwner = selected.ownerId == config.deviceId,
-                    candidates = space?.let { inviteCandidates(it, members, config.deviceId) }.orEmpty(), nicknameOf = nicknameOf,
+                    selected.name, selected.spaceName, isOwner = selected.ownerId == selfId,
+                    candidates = space?.let { inviteCandidates(it, members, selfId) }.orEmpty(), nicknameOf = nicknameOf,
                     onInvite = { picked -> picked.forEach { p -> run { inviteToChat(selected.id, p.deviceId) } }; close() },
                     onClose = close,
                 )
@@ -891,7 +891,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
             ChatDialog.Settings -> if (selected != null) {
                 ChatSettingsDialog(
                     ChatSettings(
-                        selected, members, invites.filter { it.chatId == selected.id }, config.deviceId, selected.spaceId in adminSpaceIds, nicknameOf,
+                        selected, members, invites.filter { it.chatId == selected.id }, selfId, selected.spaceId in adminSpaceIds, nicknameOf,
                         ChatSettingsActions(
                             onMute = { muted -> run { setMuted(selected.id, muted) } },
                             onRename = { name -> run { renameChat(selected.id, name) } },

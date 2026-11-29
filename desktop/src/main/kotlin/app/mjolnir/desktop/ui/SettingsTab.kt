@@ -43,6 +43,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mjolnir.client.AccountState
 import app.mjolnir.client.Messages
 import app.mjolnir.desktop.appVersion
 import app.mjolnir.client.RelayCheck
@@ -107,6 +108,11 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
     val voiceStatus by c.voice.clarityStatus.collectAsState()
     val micLevels by c.micCheck.levels.collectAsState()
     val inCall by c.voice.active.collectAsState()
+    val accountState by c.account.state.collectAsState()
+    val myDevices by c.myDevices.collectAsState()
+    var accountMessage by remember { mutableStateOf<String?>(null) }
+    val signedIn = accountState as? AccountState.SignedIn
+    LaunchedEffect(signedIn != null) { if (signedIn != null) c.loadMyDevices() }
     // The devices are listed when the tab opens, off the UI thread (the sound system can be slow to answer).
     var mics by remember { mutableStateOf<List<String>>(emptyList()) }
     var speakers by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -166,6 +172,18 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             message = message, isError = messageIsError, saving = saving,
             onLicences = c::openLicences, onSave = ::save, liveStatus = liveStatus,
             version = remember { appVersion() }, updateCheck = updateCheck, onCheckUpdates = { c.checkForUpdates() },
+            accountCard = signedIn?.let { s ->
+                {
+                    AccountSection(
+                        s.account, myDevices,
+                        onRename = { name -> c.renameAccount(name) { accountMessage = it ?: "Saved" } },
+                        onChangePin = { current, new -> c.changePin(current, new) { accountMessage = it ?: "PIN changed" } },
+                        onSignOutDevice = { d -> c.signOutDevice(d) { accountMessage = it } },
+                        onSignOut = { c.signOut() },
+                        message = accountMessage,
+                    )
+                }
+            },
             voiceCard = {
                 VoiceSettingsCard(
                     settings = config.voice, status = voiceStatus, mics = mics, speakers = speakers, micCheck = micLevels,
@@ -210,11 +228,14 @@ fun SettingsTabContent(
     onCheckUpdates: () -> Unit = {},
     /** The Voice card, under the others; it applies at once, not with Save. */
     voiceCard: (@Composable () -> Unit)? = null,
+    /** The Account card ([AccountSection]), first, while signed in to an accounts relay; it applies at once, not with Save. */
+    accountCard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             TabTitle("Settings")
+            accountCard?.invoke()
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 SettingsCard("Connection", Modifier.weight(1f).fillMaxHeight()) {
                     FieldLabel("Relay address")

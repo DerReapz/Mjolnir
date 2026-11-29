@@ -31,6 +31,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mjolnir.client.AccountState
 import app.mjolnir.client.ClaimOutcome
 import app.mjolnir.client.DestinationGroup
 import app.mjolnir.client.Messages
@@ -67,6 +68,7 @@ fun formatRemaining(ms: Long): String {
 /**
  * The Devices tab: paired devices with *Rename…* and *Unpair*, and the pairing flow inline. [openPairing] starts
  * with the pair panel open (the Send tab's *Pair a device* route); [onPairingOpened] tells the caller it did.
+ * Signed in to an accounts relay there is no pairing: *My devices* (with *Sign out*) takes its place.
  */
 @Composable
 fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: () -> Unit = {}) {
@@ -78,7 +80,12 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
     val join by c.spaces.join.collectAsState()
     val notice by c.spaces.notice.collectAsState()
     val presence by c.chats.presence.collectAsState()
-    var pairing by remember { mutableStateOf(openPairing) }
+    val accountState by c.account.state.collectAsState()
+    val selfId by c.selfId.collectAsState()
+    val myDevices by c.myDevices.collectAsState()
+    val accountMode = accountState !is AccountState.DeviceMode
+    var accountNotice by remember { mutableStateOf<String?>(null) }
+    var pairing by remember { mutableStateOf(openPairing && !accountMode) }
     var renaming by remember { mutableStateOf<Peer?>(null) }
     var spaceDialog by remember { mutableStateOf<SpaceDialog?>(null) }
     LaunchedEffect(Unit) {
@@ -86,6 +93,7 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
         c.spaces.refresh()
         if (openPairing) onPairingOpened()
     }
+    LaunchedEffect(accountMode) { if (accountMode) c.loadMyDevices() }
     val actions = remember(c) {
         SpacesActions(
             onCreate = c.spaces::create, onJoin = { c.spaces.join(it) },
@@ -94,8 +102,9 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
             onLeave = { c.spaces.leave(it.id) }, onRename = { space, name -> c.spaces.rename(space.id, name) },
             onDelete = { c.spaces.delete(it.id) }, onMakeAdmin = { space, member -> c.spaces.makeAdmin(space.id, member.deviceId) },
             onTakeOver = { c.spaces.takeOver(it.id) },
-            onDismissNotice = c.spaces::dismissNotice, onDismissJoin = c.spaces::dismissJoin,
+            onDismissNotice = { c.spaces.dismissNotice(); accountNotice = null }, onDismissJoin = c.spaces::dismissJoin,
             onCreateChat = c::createChat,
+            onResetPin = { space, member, pin -> c.resetPin(space.id, member.deviceId, pin) { accountNotice = it } },
         )
     }
 
@@ -104,14 +113,16 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
             // Space members are not paired: they are listed in their space's card, not here (Unpair would not apply).
             groups = groupDestinations(peers.filter { it.isPaired }, config.lastPhoneId) { nicknames.nicknameOr(it.deviceId, it.name) }, nicknames = nicknames,
             onRename = { renaming = it }, onUnpair = { c.startUnpair(it) }, onPair = { pairing = true },
-            pairPanel = if (pairing) ({ PairPanel(c, onClose = { pairing = false }) }) else null,
+            pairPanel = if (pairing && !accountMode) ({ PairPanel(c, onClose = { pairing = false }) }) else null,
+            accountMode = accountMode,
+            myDevices = { MyDevicesList(myDevices, onSignOutDevice = { c.signOutDevice(it) { e -> accountNotice = e } }) },
             spacesSection = {
                 SpacesSection(
-                    spaces, selfId = config.deviceId, nicknameOf = { nicknames.nicknameOr(it.deviceId, it.name) },
-                    invite = invite, notice = notice, onDialog = {
+                    spaces, selfId = selfId, nicknameOf = { nicknames.nicknameOr(it.deviceId, it.name) },
+                    invite = invite, notice = notice ?: accountNotice, onDialog = {
                         if (it == SpaceDialog.Join) c.spaces.dismissJoin()
                         spaceDialog = it
-                    }, actions = actions, presence = presence,
+                    }, actions = actions, presence = presence, accounts = accountMode,
                 )
             },
         )
@@ -137,19 +148,23 @@ fun DevicesTabContent(
     pairPanel: (@Composable () -> Unit)? = null,
     /** The *Spaces* section ([SpacesSection]), shown after the paired devices. */
     spacesSection: (@Composable () -> Unit)? = null,
+    /** Signed in to an accounts relay: no pairing; [myDevices] ([MyDevicesList]) is shown first instead. */
+    accountMode: Boolean = false,
+    myDevices: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TabTitle("Devices", Modifier.weight(1f))
-            if (pairPanel == null) ForgePrimaryButton("Pair a device", onClick = onPair)
+            if (pairPanel == null && !accountMode) ForgePrimaryButton("Pair a device", onClick = onPair)
         }
-        pairPanel?.invoke()
-        if (groups.all { it.peers.isEmpty() }) {
+        if (!accountMode) pairPanel?.invoke()
+        if (!accountMode && groups.all { it.peers.isEmpty() }) {
             Text("No devices are paired yet.", style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 14.sp, color = Forge.muted))
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (group in groups) {
+            if (accountMode) myDevices?.let { section -> item(key = "my-devices") { section() } }
+            for (group in if (accountMode) emptyList() else groups) { // an accounts relay has no pairings: My devices instead
                 group.title?.let { title -> item(key = "group:${group.key}") { ForgeSectionLabel(title) } }
                 items(group.peers, key = { "${group.key}:${it.deviceId}" }) { peer ->
                     val nickname = nicknames[peer.deviceId]

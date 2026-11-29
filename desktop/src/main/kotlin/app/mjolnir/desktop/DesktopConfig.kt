@@ -1,5 +1,6 @@
 package app.mjolnir.desktop
 
+import app.mjolnir.client.SavedSession
 import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import java.io.File
 import java.util.Properties
@@ -24,6 +25,8 @@ data class DesktopConfig(
     val voice: VoiceClaritySettings = VoiceClaritySettings(),
     /** How much each speaker (by device name, or "default") leaks into the microphone, in dB, as the echo reducer learned it. */
     val echoLeaks: Map<String, Float> = emptyMap(),
+    /** The relay's mode, the signed-in account and a revoked token kept for the next sign-in ([app.mjolnir.client.AccountController]). */
+    val session: SavedSession = SavedSession(),
 )
 
 /** The save folder: the configured one, else `%USERPROFILE%\Downloads\Mjolnir`; created on demand. */

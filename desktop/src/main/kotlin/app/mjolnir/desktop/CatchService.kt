@@ -28,6 +28,8 @@ class CatchService(
     private val onUpdateAvailable: (version: String) -> Unit = {},
     /** Runs for the voice rooms' events and on each (re)connect (which refreshes the room lists). */
     private val onVoiceEvent: (RelayEvent) -> Unit = {},
+    /** Runs for the events the account side lives on: each (re)connect (which probes the relay's mode) and removed links. */
+    private val onAccountEvent: (RelayEvent) -> Unit = {},
 ) {
     /** Collects relay events until cancelled; RelayException(UNAUTHORIZED) and any drain failure propagate. */
     suspend fun run() {
@@ -41,14 +43,14 @@ class CatchService(
     private suspend fun collect() {
         api.events().collect { event ->
             when (event) {
-                is RelayEvent.Connected -> { onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event) }
+                is RelayEvent.Connected -> { onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event) }
                 is RelayEvent.Disconnected -> onConnectionChange(false)
                 is RelayEvent.DeliveryArrived -> drain()
                 is RelayEvent.PairRequested -> onPairRequest(event)
                 is RelayEvent.Paired -> onPeersChanged()
                 is RelayEvent.Unpaired -> { onUnpaired(event.deviceId); onPeersChanged() }
-                // A link that went when devices moved onto accounts; the accounts apps plan shows the notice.
-                is RelayEvent.LinkRemoved -> onPeersChanged()
+                // A link that went when devices moved onto accounts: a one-time notice.
+                is RelayEvent.LinkRemoved -> { onAccountEvent(event); onPeersChanged() }
                 is RelayEvent.SpaceChanged -> { onSpaceChanged(event.spaceId); onChatEvent(event); onPeersChanged() }
                 is RelayEvent.SpaceDeleted -> { onSpaceDeleted(event); onChatEvent(event); onPeersChanged() }
                 // The guest joining or the room ending also changes the peer list (the guest peer comes and goes).

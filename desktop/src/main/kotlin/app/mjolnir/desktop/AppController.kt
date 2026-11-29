@@ -92,6 +92,15 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import app.mjolnir.client.ClaimOutcome
+import app.mjolnir.client.AccountController
+import app.mjolnir.client.AccountState
+import app.mjolnir.client.SavedSession
+import app.mjolnir.client.TokenStore
+import app.mjolnir.client.accountError
+import app.mjolnir.protocol.MyDevice
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import app.mjolnir.client.claimAndAwait
 import app.mjolnir.client.spaceErrorCopy
 import kotlinx.coroutines.sync.Mutex
@@ -142,7 +151,8 @@ class AppController(
     /** Builds the voice audio devices from the live voice settings; tests inject fakes. The callback hears a chosen device that is gone. */
     private val newVoiceAudio: (settings: () -> VoiceClaritySettings, onFallback: (String) -> Unit) -> VoiceAudioFactory =
         { settings, onFallback -> DesktopAudioFactory(settings, onFallback) },
-    private val apiFactory: (url: String, token: () -> String?) -> RelayApi = { url, token -> RelayClient.create(url, appVersion(), token = token) },
+    /** Builds the relay client; null (the app) builds a [RelayClient] whose auth refusals go to [account]. Tests inject fakes. */
+    private val apiFactory: ((url: String, token: () -> String?) -> RelayApi)? = null,
 ) {
     private val exitApp: () -> Unit = exitApp ?: { shutdown(); exitProcess(0) }
 
@@ -168,6 +178,48 @@ class AppController(
      * meanwhile is never put back to an older one. Every assignment of [_config] from the store goes through here.
      */
     private fun adoptFromDisk(disk: DesktopConfig): DesktopConfig = _config.updateAndGet { disk.copy(voice = it.voice) }
+
+    /**
+     * Ruling C16: every config write and every re-read into memory run under this one lock, write and adopt together.
+     * Otherwise a write that read the disk before a sign-in (a voice-settings save, the echo memory) could be adopted
+     * after it and put the old token back in memory.
+     */
+    private val configLock = Any()
+
+    /** Changes the config on disk and adopts it, under [configLock]; the only way the config is written. */
+    private fun writeConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig =
+        synchronized(configLock) { adoptFromDisk(store.update(change)) }
+
+    /** Re-reads the config from disk into memory (under [configLock], like every adopt). */
+    internal fun reloadConfigFromDisk(): DesktopConfig = synchronized(configLock) { adoptFromDisk(store.read()) }
+
+    /** This device's session, kept in config.json with the rest of the settings and written through [writeConfig]. */
+    private val tokenStore = object : TokenStore {
+        override fun token(): String? = store.read().token
+        override fun save(deviceId: String, token: String?) { updateConfig { it.copy(deviceId = deviceId, token = token ?: it.token) } }
+        override fun clear() { updateConfig { it.copy(token = null) } }
+        override fun deviceId(): String? = store.read().deviceId
+        override fun session(): SavedSession = store.read().session
+        override fun saveSession(session: SavedSession) { updateConfig { it.copy(session = session) } }
+    }
+
+    /**
+     * Accounts: the relay's mode (device mode against a relay from before accounts: the app works as it always has),
+     * whether this PC is signed in, and who "me" is. The relay client reports its auth refusals here.
+     */
+    val account = AccountController(::api, tokenStore, scope, nicknames)
+
+    /** Who "me" is in chats, voice, spaces and presence: the person when signed in, this PC in device mode, null signed out. */
+    fun currentSelfId(): String? =
+        if (account.state.value == AccountState.DeviceMode) _config.value.deviceId else account.selfId.value
+
+    /** [currentSelfId] as a flow, for the screens. */
+    val selfId: StateFlow<String?> = combine(account.state, account.selfId, _config) { s, id, c -> if (s == AccountState.DeviceMode) c.deviceId else id }
+        .stateIn(scope, SharingStarted.Eagerly, currentSelfId())
+
+    private val _myDevices = MutableStateFlow<List<MyDevice>>(emptyList())
+    /** This account's signed-in devices (Settings and the Devices tab); [loadMyDevices] fetches them. */
+    val myDevices: StateFlow<List<MyDevice>> = _myDevices.asStateFlow()
 
     private val connected = MutableStateFlow(false)
     private fun statusOf(config: DesktopConfig, up: Boolean) = when {
@@ -200,7 +252,7 @@ class AppController(
     val chats = ChatController(
         api = ::api, store = ChatStore(File(dataDir, "chats").also { it.mkdirs() }), scope = scope,
         outbox = ChatOutbox(File(dataDir, "chat-outbox")), media = chatMedia,
-        selfId = { _config.value.deviceId },
+        selfId = ::currentSelfId,
     )
 
     /** Capture and playout block on the audio devices: their own small pool, closed in [shutdown]. */
@@ -220,14 +272,14 @@ class AppController(
     internal val echoMemory: EchoMemory = object : EchoMemory {
         override fun leakDb(speakerKey: String): Float? = _config.value.echoLeaks[speakerKey]
         override fun remember(speakerKey: String, leakDb: Float) {
-            adoptFromDisk(store.update { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb)) })
+            writeConfig { it.copy(echoLeaks = it.echoLeaks + (speakerKey to leakDb)) }
         }
     }
 
     /** Voice rooms: the PC is push to talk by default (hold ` or the on-screen button); one room at a time. */
     val voice = VoiceController(
         apiProvider = { api() ?: throw RelayException(RelayErrorKind.NETWORK, "no relay configured") },
-        scope = scope, audio = voiceAudio, selfId = { _config.value.deviceId },
+        scope = scope, audio = voiceAudio, selfId = ::currentSelfId,
         openMicByDefault = false, audioDispatcher = audioPool.asCoroutineDispatcher(), echoMemory = echoMemory,
     ).also { it.setClarity(_config.value.voice) }
 
@@ -521,7 +573,8 @@ class AppController(
         val url = RelayUrls.normalize(_config.value.relayUrl) ?: return null
         if (client == null || clientUrl != url) {
             (client as? AutoCloseable)?.close()
-            client = apiFactory(url) { store.read().token }
+            val token = { store.read().token }
+            client = apiFactory?.invoke(url, token) ?: RelayClient.create(url, appVersion(), onAuthError = account::onAuthError, token = token)
             clientUrl = url
             // The relay's version header (any response) tells the updater whether this relay is older than the app.
             relayVersionJob?.cancel()
@@ -533,7 +586,7 @@ class AppController(
     }
 
     private fun updateConfig(change: (DesktopConfig) -> DesktopConfig): DesktopConfig =
-        adoptFromDisk(store.update(change)).also { syncTargets() } // the voice settings in memory may be ahead of the disk (see [setVoiceSettings])
+        writeConfig(change).also { syncTargets() } // the voice settings in memory may be ahead of the disk (see [setVoiceSettings])
 
     // ---- service ------------------------------------------------------------------------------------------------
 
@@ -592,13 +645,35 @@ class AppController(
         serviceJob = scope.launch { serviceLoop() }
     }
 
+    init {
+        // Signed out or a PIN to change, from anywhere (another device, an admin's reset, the relay updating): stop the
+        // service, whose events stream may still be open on the old token; it starts again and waits on Welcome.
+        scope.launch {
+            account.state.map(::canRun).distinctUntilChanged().drop(1).collect { runnable ->
+                if (!runnable) serviceSwitch.withLock { if (serviceJob != null) { serviceJob?.cancelAndJoin(); serviceJob = scope.launch { serviceLoop() } } }
+            }
+        }
+    }
+
+    /** The service runs in device mode and signed in; on Welcome or Change PIN the relay refuses everything else. */
+    private fun canRun(s: AccountState) = s == AccountState.DeviceMode || s is AccountState.SignedIn
+
     private suspend fun serviceLoop() {
         while (true) {
             _config.first { RelayUrls.normalize(it.relayUrl) != null }
             val api = api() ?: continue
             var token: String? = null
             try {
-                adoptFromDisk(ensureRegistered(store, api))
+                account.refresh() // the relay's mode, asked at every (re)start; a reconnect asks again (onAccountEvent)
+                when (account.state.value) {
+                    AccountState.DeviceMode -> ensureRegistered(store, api, ::writeConfig) // device mode only
+                    is AccountState.SignedIn -> {}
+                    else -> {
+                        // Welcome or Change PIN: the events stream starts again once signed in (it stopped for good).
+                        account.state.first(::canRun)
+                        continue
+                    }
+                }
                 token = _config.value.token
                 refreshPeers()
                 spaces.refresh()
@@ -618,11 +693,14 @@ class AppController(
                     onSpaceDeleted = { onSpaceDeleted(it.space) },
                     onGuestRoomEvent = ::onGuestRoomEvent,
                     onUpdateAvailable = updater::onUpdateAvailable,
+                    onAccountEvent = account::onEvent,
                 ).run()
+                if (!canRun(account.state.value)) continue // the relay asked to sign in: Welcome, then start again
                 delay(RETRY_DELAY_MS) // the events flow ended (client closed): start over
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RelayException) {
+                if (!canRun(account.state.value)) continue // signed out or a PIN to change: wait for it, not 30 s
                 if (e.kind == RelayErrorKind.UNAUTHORIZED) {
                     if (!reRegisterIfStill(token)) delay(RETRY_DELAY_MS)
                 } else {
@@ -662,10 +740,12 @@ class AppController(
      * Returns false only when re-registering failed (e.g. no connection).
      */
     private suspend fun reRegisterIfStill(rejectedToken: String?): Boolean = reRegistering.withLock {
+        // Device mode only: on an accounts relay a revoked token means Welcome (AccountController), never a new device.
+        if (account.state.value != AccountState.DeviceMode) return@withLock true
         val api = api() ?: return@withLock false
         if (store.read().token != rejectedToken) return@withLock true
         try {
-            adoptFromDisk(reRegister(store, api))
+            reRegister(store, api, ::writeConfig)
             nicknames.clear() // the new registration has no pairings
             spaces.clear()
             clearChats()
@@ -1064,7 +1144,9 @@ class AppController(
         if (RelayUrls.normalize(url) == RelayUrls.normalize(_config.value.relayUrl)) return@withLock
         serviceSwitch.withLock { serviceJob?.cancelAndJoin(); serviceJob = null }
         connected.value = false
-        updateConfig { it.copy(relayUrl = url, deviceId = null, token = null, lastPhoneId = null, lastSpaceId = null) }
+        // Ruling R-A1d: the session (mode, account, the revoked token kept for a sign-in) belongs to the old relay too.
+        updateConfig { it.copy(relayUrl = url, deviceId = null, token = null, session = SavedSession(), lastPhoneId = null, lastSpaceId = null) }
+        _myDevices.value = emptyList()
         nicknames.clear() // every pairing is gone
         spaces.clear()
         clearChats()
@@ -1073,6 +1155,71 @@ class AppController(
     }
 
     private val relaySwitch = Mutex()
+
+    // ---- account ------------------------------------------------------------------------------------------------
+
+    /** Runs an account action in [scope]; [onResult] gets the refusal as a sentence, or null when it worked. */
+    private fun accountCall(onResult: (String?) -> Unit, block: suspend () -> Result<Unit>): Job = scope.launch {
+        onResult(block().exceptionOrNull()?.let(::accountMessage))
+    }
+
+    private fun accountMessage(e: Throwable): String =
+        if (e is RelayException) spaceErrorCopy(e) ?: Messages.accountError(e) else Messages.accountError("")
+
+    /** Welcome's *Create account*, as this PC (its device name); a device from before accounts moves over. */
+    fun createAccount(username: String, displayName: String?, pin: String, onResult: (String?) -> Unit = {}): Job =
+        accountCall(onResult) { account.create(username, displayName, pin, _config.value.deviceName, DeviceKind.PC) }
+
+    fun signIn(username: String, pin: String, onResult: (String?) -> Unit = {}): Job =
+        accountCall(onResult) { account.signIn(username, pin, _config.value.deviceName, DeviceKind.PC) }
+
+    /** [current] is null on the Must change PIN screen (after an admin's reset). */
+    fun changePin(current: String?, new: String, onResult: (String?) -> Unit = {}): Job =
+        accountCall(onResult) { account.changePin(current, new) }
+
+    fun renameAccount(name: String, onResult: (String?) -> Unit = {}): Job = accountCall(onResult) { account.rename(name) }
+
+    fun loadMyDevices(): Job = scope.launch {
+        try {
+            _myDevices.value = (api() ?: return@launch).myDevices()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // keep the old list; the next visit asks again
+        }
+    }
+
+    /** *Sign out* in My devices: another device of this account (a lost phone), or this one ([signOut]). */
+    fun signOutDevice(device: MyDevice, onResult: (String?) -> Unit = {}): Job {
+        if (device.current) return signOut()
+        return accountCall(onResult) {
+            relayResult { it.signOutDevice(device.deviceId) }.also { loadMyDevices() }
+        }
+    }
+
+    /** *Sign out of this device*: Welcome; this account's spaces and chats leave this PC (queued sends stay). */
+    fun signOut(): Job = scope.launch {
+        account.signOut()
+        spaces.clear()
+        clearChats()
+        setPeers(emptyList())
+        _myDevices.value = emptyList()
+    }
+
+    /** A space admin's *Reset PIN…* for member [personId], with the temporary PIN [pin]. */
+    fun resetPin(spaceId: String, personId: String, pin: String, onResult: (String?) -> Unit = {}): Job = accountCall(onResult) {
+        relayResult { it.resetPin(spaceId, personId, pin) }.also { if (it.isSuccess) spaces.refresh() }
+    }
+
+    /** [block] on the relay client as a [Result]: a refusal (or no relay) fails it, a cancellation still cancels. */
+    private suspend fun relayResult(block: suspend (RelayApi) -> Unit): Result<Unit> = try {
+        block(api() ?: throw RelayException(RelayErrorKind.NETWORK, "no relay configured"))
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     /** Renames this device on the relay (when registered) and in the config; returns an error message or null. */
     suspend fun rename(name: String): String? {

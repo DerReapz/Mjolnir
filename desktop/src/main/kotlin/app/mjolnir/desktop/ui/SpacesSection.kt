@@ -50,6 +50,8 @@ class SpacesActions(
     val onDismissNotice: () -> Unit = {},
     val onDismissJoin: () -> Unit = {},
     val onCreateChat: (Space, String) -> Unit = { _, _ -> },
+    /** The admin's *Reset PIN…* for a member: the space, the member (a person) and the temporary PIN chosen. */
+    val onResetPin: (Space, Peer, String) -> Unit = { _, _, _ -> },
 )
 
 /** A dialog the Spaces section opens over the Devices tab. */
@@ -58,6 +60,8 @@ sealed interface SpaceDialog {
     data object Join : SpaceDialog
     data class Rename(val space: Space) : SpaceDialog
     data class NewChat(val space: Space) : SpaceDialog
+    /** The admin's *Reset PIN…* for [member]: the confirmation, with the temporary PIN to give them. */
+    data class ResetPin(val space: Space, val member: Peer, val name: String) : SpaceDialog
     /** A destructive or far-reaching action waits for a yes: [title] asks, [confirmLabel] is the button that does it. */
     data class Confirm(val title: String, val confirmLabel: String, val action: () -> Unit) : SpaceDialog
 }
@@ -69,6 +73,8 @@ private val nameStyle = TextStyle(fontFamily = ForgeFonts.inter600, fontSize = 1
  * The *Spaces* section of the Devices tab: *New space…* and *Join a space*, then one card per space. The admin's card
  * has *Invite…*, *Rename space*, *Delete space* and per member *Remove* and *Make admin*; a member's card has
  * *Leave space* and, once the admin has been silent for 30 days, *Take over as admin*. [clock] says what time it is.
+ * On an accounts relay ([accounts]) members are people: the admin also has *Reset PIN…* on each other member, members
+ * show as "Display name (username)", and a space's notices (an admin's PIN reset) show on its card.
  */
 @Composable
 fun SpacesSection(
@@ -81,6 +87,7 @@ fun SpacesSection(
     actions: SpacesActions,
     clock: () -> Long = System::currentTimeMillis,
     presence: Map<String, Presence> = emptyMap(),
+    accounts: Boolean = false,
 ) {
     val now = rememberMinuteClock(clock)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -97,7 +104,7 @@ fun SpacesSection(
             }
         }
         for (space in spaces) {
-            SpaceCard(space, isAdmin = space.adminId == selfId, selfId, nicknameOf, invite?.takeIf { it.spaceId == space.id }, onDialog, actions, clock, presence, now)
+            SpaceCard(space, isAdmin = space.adminId == selfId, selfId, nicknameOf, invite?.takeIf { it.spaceId == space.id }, onDialog, actions, clock, presence, now, accounts)
         }
     }
 }
@@ -106,7 +113,7 @@ fun SpacesSection(
 private fun SpaceCard(
     space: Space, isAdmin: Boolean, selfId: String?, nicknameOf: (Peer) -> String, invite: InviteUi?,
     onDialog: (SpaceDialog) -> Unit, actions: SpacesActions, clock: () -> Long,
-    presence: Map<String, Presence>, now: Long,
+    presence: Map<String, Presence>, now: Long, accounts: Boolean,
 ) {
     fun confirm(title: String, label: String, action: () -> Unit) = onDialog(SpaceDialog.Confirm(title, label, action))
     Column(Modifier.fillMaxWidth().forgeCard(selected = false).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -125,15 +132,21 @@ private fun SpaceCard(
             }
         }
         if (invite != null) InvitePanel(invite, onNewCode = { actions.onInvite(space) }, onClose = actions.onDismissInvite, clock)
+        if (accounts) for (n in space.notices.filter { it.kind == "pin_reset" }) {
+            Text(Messages.pinResetNotice(n.adminName, n.personName), style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.accent))
+        }
         for (member in space.members) {
             val admin = member.deviceId == space.adminId
             val self = member.deviceId == selfId
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(nicknameOf(member), style = TextStyle(fontFamily = ForgeFonts.inter500, fontSize = 14.sp, color = Forge.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(memberLabel(member, nicknameOf, accounts), style = TextStyle(fontFamily = ForgeFonts.inter500, fontSize = 14.sp, color = Forge.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val kind = if (member.kind == DeviceKind.PHONE) "Phone" else "PC"
                     Text(if (admin) "$kind · admin" else kind, style = MaterialTheme.typography.bodySmall.copy(color = Forge.muted))
                     PresenceStatus(presence[member.deviceId] ?: Presence(member.online, member.lastSeenMs), now)
+                }
+                if (isAdmin && !self && accounts) {
+                    ForgeTextButton(Messages.RESET_PIN, onClick = { onDialog(SpaceDialog.ResetPin(space, member, nicknameOf(member))) })
                 }
                 if (isAdmin && !self) {
                     ForgeTextButton("Make admin", onClick = {
@@ -146,6 +159,12 @@ private fun SpaceCard(
             }
         }
     }
+}
+
+/** A member as listed: "Display name (username)" for a person on an accounts relay, else the (nick)name as before. */
+internal fun memberLabel(member: Peer, nicknameOf: (Peer) -> String, accounts: Boolean): String {
+    val name = nicknameOf(member)
+    return if (accounts && member.username != null && member.username != name) "$name (${member.username})" else name
 }
 
 /** The admin's invite code with its countdown; once it runs out, *Get a new code*. */
@@ -190,6 +209,23 @@ fun SpaceDialogHost(dialog: SpaceDialog?, join: JoinUi, actions: SpacesActions, 
             }
         }
         SpaceDialog.Join -> JoinDialog(join, actions, onClose)
+        is SpaceDialog.ResetPin -> ResetPinDialog(dialog, actions, onClose)
+    }
+}
+
+/** *Reset PIN…*: says what it does, and takes the temporary PIN the admin will give the member (the relay's rules apply). */
+@Composable
+private fun ResetPinDialog(dialog: SpaceDialog.ResetPin, actions: SpacesActions, onClose: () -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    val ready = newPinReady(pin, pin)
+    ForgeModal(onDismiss = onClose) {
+        Text(Messages.resetPinConfirm(dialog.name), style = MaterialTheme.typography.titleMedium)
+        PinField(pin, { pin = it }, Messages.NEW_PIN)
+        pinHint(pin, null)?.let { AccountHint(it, Forge.error) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+            ForgeSecondaryButton("Cancel", onClick = onClose)
+            ForgePrimaryButton(Messages.RESET_PIN.removeSuffix("…"), enabled = ready, onClick = { actions.onResetPin(dialog.space, dialog.member, pin); onClose() })
+        }
     }
 }
 
