@@ -129,14 +129,35 @@ class AccountStoreTest {
                 st.executeQuery("PRAGMA table_info(devices)").use { rs -> while (rs.next()) assertFalse(rs.getString("name") == "account_id") }
             }
         }
-        // The live database was migrated.
+        // The live database was migrated, and no temporary file is left behind.
         assertEquals("old", s.device("old")!!.id)
-        // A second start does not rewrite the backup.
-        val stamp = backup.lastModified()
+        assertFalse(File(db.parentFile, "mjolnir.pre-accounts.db.tmp").exists())
+    }
+
+    @Test fun existingBackupIsNotRewritten() {
+        // Still a pre-accounts database (no accounts table), so the start reaches the exists() guard.
+        val db = preAccountsDb()
+        val backup = File(db.parentFile, "mjolnir.pre-accounts.db")
         backup.writeText("sentinel")
-        Store("jdbc:sqlite:$db")
+        val s = Store("jdbc:sqlite:$db")
         assertEquals("sentinel", backup.readText())
-        assertTrue(stamp > 0)
+        assertEquals("old", s.device("old")!!.id)
+    }
+
+    @Test fun leftoverTmpIsDeletedAndBackupRedone() {
+        // A start killed mid-backup left a partial .tmp and no backup.
+        val db = preAccountsDb()
+        val backup = File(db.parentFile, "mjolnir.pre-accounts.db")
+        val tmp = File(db.parentFile, "mjolnir.pre-accounts.db.tmp")
+        tmp.writeText("partial")
+        Store("jdbc:sqlite:$db")
+        assertFalse(tmp.exists())
+        assertTrue(backup.isFile)
+        DriverManager.getConnection("jdbc:sqlite:$backup").use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT COUNT(*) FROM devices").use { rs -> rs.next(); assertEquals(1, rs.getInt(1)) }
+            }
+        }
     }
 
     @Test fun freshDatabaseWritesNoBackup() {

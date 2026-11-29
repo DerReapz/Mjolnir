@@ -20,6 +20,8 @@ import app.mjolnir.protocol.Tab
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
@@ -57,8 +59,8 @@ const val LOCK_MAX_MS = 24L * 60 * 60_000
 
 /**
  * On the first start against a database from before accounts (a `devices` table but no `accounts` table), copies it to
- * `<dataDir>/mjolnir.pre-accounts.db` with `VACUUM INTO` before any schema change. Skipped if that file exists; a
- * fresh database has no `devices` table and is never backed up.
+ * `<dataDir>/mjolnir.pre-accounts.db` with `VACUUM INTO` (via a `.tmp` and an atomic rename) before any schema change.
+ * Skipped if that file exists; a fresh database has no `devices` table and is never backed up.
  */
 fun backupBeforeAccounts(conn: Connection, dataDir: File) {
     fun tableExists(name: String) = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").use {
@@ -69,10 +71,15 @@ fun backupBeforeAccounts(conn: Connection, dataDir: File) {
     val target = File(dataDir, "mjolnir.pre-accounts.db")
     if (target.exists()) return
     dataDir.mkdirs()
+    // Written to a .tmp and renamed, so a start killed mid-copy never leaves a partial file under the real name; a
+    // leftover .tmp from such a start is thrown away and the copy redone.
+    val tmp = File(dataDir, "mjolnir.pre-accounts.db.tmp")
+    Files.deleteIfExists(tmp.toPath())
     conn.prepareStatement("VACUUM INTO ?").use {
-        it.setString(1, target.absolutePath)
+        it.setString(1, tmp.absolutePath)
         it.execute()
     }
+    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
 }
 
 /** The directory of a file database's URL, or null for an in-memory one. */
