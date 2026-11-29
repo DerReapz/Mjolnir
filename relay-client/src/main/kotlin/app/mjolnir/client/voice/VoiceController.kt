@@ -38,21 +38,22 @@ data class ActiveVoice(
     val roomId: String,
     val roomName: String,
     val state: VoiceState,
-    /** Device ids speaking now, this device included. */
+    /** Member ids speaking now (people on an accounts relay, devices before), this device's own [selfId] included. */
     val speaking: Set<String>,
     val muted: Boolean,
     val talking: Boolean,
     val openMic: Boolean,
-    /** Device ids in the room that are muted, this device included while it is. */
+    /** Member ids in the room that are muted, this device's own [selfId] included while it is. */
     val mutedIds: Set<String> = emptySet(),
 ) {
-    /** Whether [deviceId] shows 🔇: this device ([selfId]) as set here, anyone else as the relay last said. */
+    /** Whether [deviceId] (a member id) shows 🔇: me ([selfId]) as set here, anyone else as the relay last said. */
     fun showsMuted(deviceId: String, selfId: String?): Boolean = if (deviceId == selfId) muted else deviceId in mutedIds
 }
 
 /**
  * Voice rooms for the apps: the room list of every space, kept current from relay events, and the one [VoiceSession]
- * this device has open. [audio] opens the devices for each session; [selfId] is this device's id (for [ActiveVoice.speaking]).
+ * this device has open. [audio] opens the devices for each session; [selfId] is who "me" is in rosters
+ * ([app.mjolnir.client.AccountController.selfId]: the account id when signed in, the device id in device mode).
  * Open mic starts as [openMicByDefault] (the phone) or push to talk (the PC), and [setOpenMic] carries over between rooms.
  */
 class VoiceController(

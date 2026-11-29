@@ -500,8 +500,8 @@ class UpdatesTest {
     @Test fun checkCopy() {
         assertEquals("Check for updates", Messages.CHECK_FOR_UPDATES)
         assertEquals("Checking for updates…", Messages.CHECKING_FOR_UPDATES)
-        assertEquals("Mjolnir is up to date (1.0.7).", Messages.upToDate("1.0.7"))
-        assertEquals("Couldn't check for updates. Try again later.", Messages.CHECK_FAILED)
+        assertEquals("Up to date (1.0.7)", Messages.upToDate("1.0.7"))
+        assertEquals("Couldn't check for updates", Messages.CHECK_FAILED)
     }
 
     @Test fun updateCopy() {

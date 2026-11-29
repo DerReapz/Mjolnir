@@ -1,6 +1,15 @@
 package app.mjolnir.client
 
+import app.mjolnir.protocol.Account
 import app.mjolnir.protocol.Attachment
+import app.mjolnir.protocol.ChangePinRequest
+import app.mjolnir.protocol.CreateAccountRequest
+import app.mjolnir.protocol.LockedResponse
+import app.mjolnir.protocol.MyDevice
+import app.mjolnir.protocol.RenameAccountRequest
+import app.mjolnir.protocol.ResetPinRequest
+import app.mjolnir.protocol.SessionResponse
+import app.mjolnir.protocol.SignInRequest
 import app.mjolnir.protocol.ChatInvite
 import app.mjolnir.protocol.ChatMessage
 import app.mjolnir.protocol.ChatSummary
@@ -202,6 +211,12 @@ class RelayClient(
      * headers as [http] (see [installRelayInterceptors]). Defaults to [http] (tests).
      */
     internal val voiceHttp: HttpClient = http,
+    /**
+     * Hears every refusal that means the session is over or must change: [AUTH_SIGN_IN_REQUIRED],
+     * [AUTH_PIN_CHANGE_REQUIRED] (403) and [AUTH_UNAUTHORIZED] (a 401 other than a wrong PIN: the token was revoked).
+     * The apps pass [AccountController.onAuthError]. Called on the calling thread, from the one place errors are mapped.
+     */
+    private val onAuthError: (String) -> Unit = {},
     private val token: () -> String?,
 ) : RelayApi, AutoCloseable {
     private val base = baseUrl.trimEnd('/')
@@ -250,12 +265,13 @@ class RelayClient(
     companion object {
         private val UNMARKED_KINDS = setOf(RelayErrorKind.UNAUTHORIZED, RelayErrorKind.RATE_LIMITED, RelayErrorKind.NOT_FOUND, RelayErrorKind.APP_OUTDATED)
 
-        fun create(baseUrl: String, appVersion: String, token: () -> String?): RelayClient =
+        fun create(baseUrl: String, appVersion: String, onAuthError: (String) -> Unit = {}, token: () -> String?): RelayClient =
             RelayClient(
                 newMjolnirHttpClient(),
                 baseUrl,
                 appVersion,
                 voiceHttp = newMjolnirHttpClient(VOICE_PING_SECONDS),
+                onAuthError = onAuthError,
                 token = token,
             )
 
@@ -273,17 +289,34 @@ class RelayClient(
 
     private fun networkError(e: Exception) = RelayException(RelayErrorKind.NETWORK, e.message ?: "network error", e)
 
-    /** Maps a non-2xx response to its [RelayException]. */
-    private suspend fun errorFor(response: HttpResponse): RelayException {
+    /**
+     * Maps a non-2xx response to its [RelayException], and tells [onAuthError] of a refusal that ends or changes the
+     * session (see [authCodeOf]).
+     */
+    private suspend fun errorFor(response: HttpResponse): RelayException =
+        mapError(response).also { e -> authCodeOf(response.status.value, e.message)?.let(onAuthError) }
+
+    private suspend fun mapError(response: HttpResponse): RelayException {
         val code = response.status.value
+        val body = try {
+            response.bodyAsText()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
         val parsed = try {
-            MjolnirJson.decodeFromString(ErrorResponse.serializer(), response.bodyAsText())
+            MjolnirJson.decodeFromString(ErrorResponse.serializer(), body)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         }
-        val message = parsed?.error ?: "HTTP $code"
+        val retryAfterMinutes = if (parsed?.error == "locked") {
+            runCatching { MjolnirJson.decodeFromString(LockedResponse.serializer(), body).retryAfterMinutes }.getOrNull()
+        } else null
+        // The relay's rate limiter answers a bare 429.
+        val message = parsed?.error ?: if (code == 429) "rate_limited" else "HTTP $code"
         val kind = when (code) {
             401 -> RelayErrorKind.UNAUTHORIZED
             403 -> RelayErrorKind.NOT_PAIRED
@@ -301,7 +334,7 @@ class RelayClient(
         // Answers whose copy stays specific whatever the relay's age (reset, rate limit, the relay's own not-found) aren't marked.
         val olderRelay = kind !in UNMARKED_KINDS &&
             response.headers[RELAY_VERSION_HEADER]?.let { Versions.isNewer(appVersion, it) } == true
-        return RelayException(kind, message, detail = parsed?.detail, fromOlderRelay = olderRelay)
+        return RelayException(kind, message, detail = parsed?.detail, fromOlderRelay = olderRelay, retryAfterMinutes = retryAfterMinutes)
     }
 
     /** Runs [block]; 2xx and any status in [okCodes] are returned, everything else becomes a [RelayException]. */
@@ -333,6 +366,50 @@ class RelayClient(
         } catch (e: Exception) {
             throw RelayException(RelayErrorKind.SERVER, "unreadable response: ${e.message}", e)
         }
+    }
+
+    @Volatile private var lastMode = RelayMode.DEVICE
+
+    override suspend fun relayMode(): RelayMode = probeRelayMode(http, base, lastMode).also { lastMode = it }
+
+    /** The account this client last heard it is signed in to: who [leaveSpace] names when not told. */
+    @Volatile private var accountId: String? = null
+
+    private fun Account.remember(): Account = also { accountId = it.id }
+
+    override suspend fun createAccount(req: CreateAccountRequest): SessionResponse =
+        callBody<SessionResponse> { http.post("$base/v1/accounts") { auth(); jsonBody(req) } }.also { it.account.remember() }
+
+    override suspend fun signIn(req: SignInRequest): SessionResponse =
+        callBody<SessionResponse> { http.post("$base/v1/accounts/sign-in") { auth(); jsonBody(req) } }.also { it.account.remember() }
+
+    override suspend fun account(): Account = callBody<Account> { http.get("$base/v1/accounts/me") { auth() } }.remember()
+
+    override suspend fun renameAccount(name: String): Account =
+        callBody<Account> { http.patch("$base/v1/accounts/me") { auth(); jsonBody(RenameAccountRequest(name)) } }.remember()
+
+    override suspend fun changePin(req: ChangePinRequest) { call { http.post("$base/v1/accounts/me/pin") { auth(); jsonBody(req) } } }
+
+    override suspend fun myDevices(): List<MyDevice> = callBody { http.get("$base/v1/accounts/me/devices") { auth() } }
+
+    override suspend fun signOutDevice(id: String) { call { http.delete("$base/v1/accounts/me/devices/$id") { auth() } } }
+
+    override suspend fun resetPin(spaceId: String, personId: String, pin: String) {
+        call { http.post("$base/v1/spaces/$spaceId/members/$personId/reset-pin") { auth(); jsonBody(ResetPinRequest(pin)) } }
+    }
+
+    /**
+     * Names [selfId], else the signed-in account (asked of the relay when this client hasn't heard it yet), else, on a
+     * relay from before accounts (or with no account), this device.
+     */
+    override suspend fun leaveSpace(spaceId: String, selfId: String?) {
+        val person = selfId ?: accountId ?: try {
+            account().id
+        } catch (e: RelayException) {
+            if (e.kind == RelayErrorKind.NETWORK) throw e
+            null
+        }
+        removeMember(spaceId, person ?: me().deviceId)
     }
 
     override suspend fun register(name: String, kind: DeviceKind): RegisterResponse = callBody {
@@ -756,7 +833,8 @@ class RelayClient(
                     try {
                         me()
                     } catch (e: RelayException) {
-                        if (e.kind == RelayErrorKind.UNAUTHORIZED) throw e
+                        // A rejected token, or a relay that wants an account first: reconnecting can't help.
+                        if (e.kind == RelayErrorKind.UNAUTHORIZED || e.needsSignIn) throw e
                     }
                 }
             }

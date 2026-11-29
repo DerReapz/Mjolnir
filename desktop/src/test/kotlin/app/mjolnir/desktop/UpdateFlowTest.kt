@@ -126,8 +126,8 @@ class UpdateFlowTest {
         val collector = scope.launch { c.notifications.collect { notes += it } }
         await { delay(50); c.checkForUpdates(notifyResult = true).join(); while (notes.isEmpty()) delay(10) }
         collector.cancel()
-        assertEquals("Couldn't check for updates. Try again later.", c.updateCheck.value) // the offline updater answers 404
-        assertEquals(listOf("Couldn't check for updates. Try again later."), notes.toList())
+        assertEquals("Couldn't check for updates", c.updateCheck.value) // the offline updater answers 404
+        assertEquals(listOf("Couldn't check for updates"), notes.toList())
     }
 
     @Test fun bannerShowsAvailable() = runComposeUiTest {

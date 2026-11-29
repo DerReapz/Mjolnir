@@ -186,7 +186,7 @@ class AppContainer(context: Context) {
         api = { api }, store = ChatStore(File(filesDir, "chats").also { it.mkdirs() }),
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         outbox = ChatOutbox(File(filesDir, "chat-outbox")), media = chatMediaCache,
-        me = { try { config.read().deviceId } catch (e: IOException) { null } },
+        selfId = { try { config.read().deviceId } catch (e: IOException) { null } },
     )
 
     init {

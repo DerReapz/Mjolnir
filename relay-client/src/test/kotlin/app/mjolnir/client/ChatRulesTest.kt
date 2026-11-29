@@ -14,6 +14,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+/** "Me" is the person, [SELF]; this device's own id, [DEVICE], is never taken for it. */
+private const val SELF = "acct-1"
+private const val DEVICE = "dev-9"
+
 class ChatRulesTest {
     @Test fun capsAtCodePointsNeverSplittingASurrogatePair() {
         val capped = capCodePoints("a".repeat(3999) + "😀😀", 4000)
@@ -23,9 +27,9 @@ class ChatRulesTest {
     }
 
     @Test fun inviteCandidatesAreSpaceMembersNotInTheChat() {
-        val me = Peer("me", "Me", DeviceKind.PC); val fred = Peer("fred", "Fred", DeviceKind.PHONE); val zed = Peer("zed", "Zed", DeviceKind.PC)
+        val me = Peer(SELF, "Me", DeviceKind.PC); val fred = Peer("fred", "Fred", DeviceKind.PHONE); val zed = Peer("zed", "Zed", DeviceKind.PC)
         val space = Space("s1", "Friends", "admin", listOf(Peer("admin", "Admin", DeviceKind.PC), me, fred, zed))
-        assertEquals(listOf("admin", "zed"), inviteCandidates(space, listOf(me, fred), "me").map { it.deviceId })
+        assertEquals(listOf("admin", "zed"), inviteCandidates(space, listOf(me, fred), SELF).map { it.deviceId })
     }
 
     @Test fun systemLinesAndErrorCopy() {
@@ -44,7 +48,7 @@ class ChatRulesTest {
         assertEquals("Can't reach the relay. Check your connection.", Messages.chatError(RelayException(RelayErrorKind.NETWORK, "x")))
     }
 
-    private val me = Peer("me", "Me", DeviceKind.PC)
+    private val me = Peer(SELF, "Me", DeviceKind.PC)
     private val ann = Peer("ann", "Ann", DeviceKind.PHONE)
     private val bo = Peer("bo", "Bo", DeviceKind.PC)
     private val cy = Peer("cy", "Cy", DeviceKind.PC)
@@ -98,19 +102,20 @@ class ChatRulesTest {
 
     @Test fun latestOwnMessageSkipsEventsAndDeleted() {
         val all = listOf(msg("a", me, 1), msg("b", ann, 2), msg("c", me, 3, deleted = true), msg("d", me, 4, event = ChatEvent.MemberLeft("x")))
-        assertEquals("a", latestOwnMessage(all, "me")?.id)
-        assertNull(latestOwnMessage(listOf(msg("b", ann, 2)), "me"))
+        assertEquals("a", latestOwnMessage(all, SELF)?.id)
+        assertNull(latestOwnMessage(listOf(msg("b", ann, 2)), SELF))
+        assertNull(latestOwnMessage(all, DEVICE), "the device id is not me")
     }
 
     @Test fun messageReceiptsSplitReadSeenAndEveryone() {
         val m = msg("a", me, 5)
-        val receipts = listOf(Receipt("me", 5, 5), Receipt("ann", 9, 6, 20, 30), Receipt("bo", 5, 4, 21, 22), Receipt("cy", 2, 2, 7, 7), Receipt("ghost", 9, 9))
+        val receipts = listOf(Receipt(SELF, 5, 5), Receipt("ann", 9, 6, 20, 30), Receipt("bo", 5, 4, 21, 22), Receipt("cy", 2, 2, 7, 7), Receipt("ghost", 9, 9))
         val r = messageReceipts(m, receipts, listOf(me, ann, bo, cy))
         assertEquals(listOf("ann"), r.read.map { it.deviceId }); assertEquals(listOf("bo"), r.seen.map { it.deviceId }); assertFalse(r.everyone)
         val all = messageReceipts(m, listOf(Receipt("ann", 9, 6), Receipt("bo", 5, 5)), listOf(me, ann, bo))
         assertTrue(all.everyone); assertEquals(listOf("ann", "bo"), all.read.map { it.deviceId })
         // Nobody else in the chat: nothing to be read by.
-        assertFalse(messageReceipts(m, listOf(Receipt("me", 5, 5)), listOf(me)).everyone)
+        assertFalse(messageReceipts(m, listOf(Receipt(SELF, 5, 5)), listOf(me)).everyone)
     }
 
     @Test fun editedMessageKeepsItsReceipts() {
@@ -125,10 +130,10 @@ class ChatRulesTest {
     @Test fun mentionCandidatesFilterByShownName() {
         val members = listOf(me, ann, bo, cy)
         val shown = { p: Peer -> if (p.deviceId == "bo") "Annabel" else p.name }
-        assertEquals(listOf("ann", "bo", "cy"), mentionCandidates(members, "me", "", shown).map { it.deviceId })
-        assertEquals(listOf("ann", "bo"), mentionCandidates(members, "me", "ann", shown).map { it.deviceId }) // Bo's nickname matches, its name wouldn't
-        assertEquals(listOf("bo"), mentionCandidates(members, "me", "BEL", shown).map { it.deviceId }) // case-insensitive, anywhere in the name
-        assertEquals(emptyList(), mentionCandidates(members, "me", "me", shown)) // never yourself
+        assertEquals(listOf("ann", "bo", "cy"), mentionCandidates(members, SELF, "", shown).map { it.deviceId })
+        assertEquals(listOf("ann", "bo"), mentionCandidates(members, SELF, "ann", shown).map { it.deviceId }) // Bo's nickname matches, its name wouldn't
+        assertEquals(listOf("bo"), mentionCandidates(members, SELF, "BEL", shown).map { it.deviceId }) // case-insensitive, anywhere in the name
+        assertEquals(emptyList(), mentionCandidates(members, SELF, "me", shown)) // never yourself
     }
 
     @Test fun messageSegmentsSplitMentionsAndLinks() {
@@ -142,12 +147,12 @@ class ChatRulesTest {
 
     @Test fun typedNameWithoutPickingIsNotAMention() {
         val members = listOf(me, ann, bo)
-        assertEquals("hi @Ann" to emptyList(), MentionPicks().outgoing("hi @Ann", members, "me"))
+        assertEquals("hi @Ann" to emptyList(), MentionPicks().outgoing("hi @Ann", members, SELF))
         val picks = MentionPicks().with("bo").with("bo")
         assertEquals(listOf("bo"), picks.ids)
-        assertEquals("hi @Ann @Bo" to listOf("bo"), picks.outgoing("hi @Ann @Bo", members, "me")) // only the picked one counts
-        assertEquals("hi @Ann" to emptyList(), picks.outgoing("hi @Ann", members, "me")) // picked, then edited away
-        assertEquals("@Me" to emptyList(), MentionPicks().with("me").outgoing("@Me", members, "me")) // never yourself
+        assertEquals("hi @Ann @Bo" to listOf("bo"), picks.outgoing("hi @Ann @Bo", members, SELF)) // only the picked one counts
+        assertEquals("hi @Ann" to emptyList(), picks.outgoing("hi @Ann", members, SELF)) // picked, then edited away
+        assertEquals("@Me" to emptyList(), MentionPicks().with(SELF).outgoing("@Me", members, SELF)) // never yourself
         assertEquals(listOf("ann"), MentionPicks.of(msg("a", me, 1).copy(mentions = listOf("ann"))).ids)
     }
 
@@ -169,11 +174,12 @@ class ChatRulesTest {
         ChatSummary(id, "s1", "Crew", name, owner, 0, 0, member, null, kind)
 
     @Test fun openChannelsCannotBeInvitedToLeftOrHandedOver() {
-        val open = summary("c", "general", ChatKind.OPEN, owner = "me")
-        assertFalse(canInvite(open)); assertFalse(canLeave(open)); assertFalse(canTransferOwner(open, "me"))
-        val priv = summary("p", "plans", ChatKind.PRIVATE, owner = "me")
-        assertTrue(canInvite(priv)); assertTrue(canLeave(priv)); assertTrue(canTransferOwner(priv, "me"))
+        val open = summary("c", "general", ChatKind.OPEN, owner = SELF)
+        assertFalse(canInvite(open)); assertFalse(canLeave(open)); assertFalse(canTransferOwner(open, SELF))
+        val priv = summary("p", "plans", ChatKind.PRIVATE, owner = SELF)
+        assertTrue(canInvite(priv)); assertTrue(canLeave(priv)); assertTrue(canTransferOwner(priv, SELF))
         assertFalse(canTransferOwner(priv, "sam"))
+        assertFalse(canTransferOwner(priv, DEVICE)); assertFalse(canManage(priv, DEVICE, isSpaceAdmin = false))
     }
 
     @Test fun creatorAndSpaceAdminManageAChannel() {

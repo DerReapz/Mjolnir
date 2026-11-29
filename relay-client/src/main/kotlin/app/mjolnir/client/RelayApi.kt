@@ -1,6 +1,12 @@
 package app.mjolnir.client
 
+import app.mjolnir.protocol.Account
 import app.mjolnir.protocol.Attachment
+import app.mjolnir.protocol.ChangePinRequest
+import app.mjolnir.protocol.CreateAccountRequest
+import app.mjolnir.protocol.MyDevice
+import app.mjolnir.protocol.SessionResponse
+import app.mjolnir.protocol.SignInRequest
 import app.mjolnir.protocol.ChatInvite
 import app.mjolnir.protocol.ChatMessage
 import app.mjolnir.protocol.ChatSummary
@@ -48,7 +54,17 @@ class RelayException(
      * be generic says the relay needs updating instead; see [needsRelayUpdate].
      */
     val fromOlderRelay: Boolean = false,
+    /** For `locked` (too many wrong PINs): the minutes until the account may try again; see [Messages.accountError]. */
+    val retryAfterMinutes: Int? = null,
 ) : Exception(message, cause)
+
+/**
+ * The relay wants an account first: `sign_in_required` (a device from before accounts on an accounts relay) or
+ * `pin_change_required` (the account's PIN was reset). Calls refused this way work again after signing in, so queued
+ * sends wait for that rather than failing.
+ */
+val RelayException.needsSignIn: Boolean
+    get() = kind == RelayErrorKind.NOT_PAIRED && (message == AUTH_SIGN_IN_REQUIRED || message == AUTH_PIN_CHANGE_REQUIRED)
 
 /** True when this error should show [Messages.RELAY_OUTDATED] in place of a generic error. */
 val RelayException.needsRelayUpdate: Boolean get() = kind == RelayErrorKind.RELAY_OUTDATED || fromOlderRelay
@@ -57,6 +73,27 @@ val RelayException.needsRelayUpdate: Boolean get() = kind == RelayErrorKind.RELA
 data class FileRequest(val url: String, val headers: Map<String, String>)
 
 interface RelayApi {
+    /** The relay's mode ([probeRelayMode]); one that can't be reached keeps the last answer. An implementation that can't ask answers DEVICE. */
+    suspend fun relayMode(): RelayMode = RelayMode.DEVICE
+
+    // ---- Accounts (an accounts relay only; see [AccountController]). Errors carry the relay's code as the message. ----
+
+    /** Creates an account and signs this device in; a bearer from before accounts moves that device (and its data) over. */
+    suspend fun createAccount(req: CreateAccountRequest): SessionResponse
+    /** Signs in; [SessionResponse.token] null means: keep the token you have (a device from before accounts moved over). */
+    suspend fun signIn(req: SignInRequest): SessionResponse
+    /** The signed-in account (403 sign_in_required for a device without one). */
+    suspend fun account(): Account
+    suspend fun renameAccount(name: String): Account
+    /** [ChangePinRequest.currentPin] may be null only while the account must change its PIN. */
+    suspend fun changePin(req: ChangePinRequest)
+    /** This account's signed-in devices, this one marked [MyDevice.current]. */
+    suspend fun myDevices(): List<MyDevice>
+    /** Signs device [id] of this account out (this device too). */
+    suspend fun signOutDevice(id: String)
+    /** A space admin sets [personId]'s PIN; they are signed out everywhere and must change it at next sign-in. */
+    suspend fun resetPin(spaceId: String, personId: String, pin: String)
+
     suspend fun register(name: String, kind: DeviceKind): RegisterResponse
     suspend fun me(): Peer
     suspend fun rename(name: String): Peer
@@ -80,8 +117,12 @@ interface RelayApi {
     suspend fun removeMember(spaceId: String, deviceId: String)
     suspend fun transferAdmin(spaceId: String, deviceId: String): Space
     suspend fun takeOverAdmin(spaceId: String): Space
-    /** Leaves [spaceId]: [removeMember] of this device. */
-    suspend fun leaveSpace(spaceId: String) = removeMember(spaceId, me().deviceId)
+    /**
+     * Leaves [spaceId]: [removeMember] of [selfId], the person (the account id when signed in, see
+     * [AccountController.selfId]). Without one it names this device, as on a relay from before accounts;
+     * [RelayClient] names its signed-in account instead.
+     */
+    suspend fun leaveSpace(spaceId: String, selfId: String? = null) = removeMember(spaceId, selfId ?: me().deviceId)
 
     // ---- Chats. Errors carry the relay's code as the exception message (not_owner, too_long, 429 as RATE_LIMITED, ...). ----
 
@@ -173,6 +214,9 @@ interface RelayApi {
      */
     fun chatFileRequest(fileId: String): FileRequest
 
-    /** Cold flow of live events; reconnects with backoff, throws RelayException(UNAUTHORIZED) and stops if the token is rejected. */
+    /**
+     * Cold flow of live events; reconnects with backoff. It throws and stops when the token is rejected
+     * (RelayException(UNAUTHORIZED)) or the relay wants an account first ([needsSignIn]).
+     */
     fun events(): Flow<RelayEvent>
 }

@@ -63,14 +63,46 @@ object Messages {
     fun updateAvailable(version: String) = "Update available: $version"
     const val CHECK_FOR_UPDATES = "Check for updates"
     const val CHECKING_FOR_UPDATES = "Checking for updates…"
-    fun upToDate(version: String) = "Mjolnir is up to date ($version)."
-    const val CHECK_FAILED = "Couldn't check for updates. Try again later."
+    fun upToDate(version: String) = "Up to date ($version)"
+    const val CHECK_FAILED = "Couldn't check for updates"
     fun downloadingUpdate(percent: Int) = "Downloading update… $percent%"
     fun updateFailed(reason: String) = "Update failed: $reason. Try again."
     /** Phone only: Android refused an APK signed with another key; trying again can't help. */
     const val UPDATE_SIGNED_DIFFERENTLY = "Update failed: the update is signed differently. Reinstall once from the release page."
     /** Phone only: the app may not install packages yet; the system's setting for it has just been opened. */
     const val ALLOW_INSTALLS = "Allow Mjolnir to install updates, then tap Install again."
+
+    // ---- Accounts ----
+    const val WELCOME = "Welcome to Mjolnir"
+    const val CREATE_ACCOUNT = "Create account"
+    const val SIGN_IN = "Sign in"
+    const val USERNAME = "Username"
+    const val DISPLAY_NAME_OPTIONAL = "Display name (optional)"
+    const val PIN = "PIN"
+    const val CONFIRM_PIN = "Confirm PIN"
+    const val NEW_PIN = "New PIN"
+    const val CURRENT_PIN = "Current PIN"
+    const val CHANGE_PIN = "Change PIN"
+    const val MY_DEVICES = "My devices"
+    const val SIGN_OUT = "Sign out"
+    const val SIGN_OUT_OF_THIS_DEVICE = "Sign out of this device"
+    const val THIS_DEVICE = "This device"
+    const val RESET_PIN = "Reset PIN…"
+    /** The two PINs typed at Create account or Change PIN differ. */
+    const val PIN_MISMATCH = "The PINs don't match"
+    /** Under the My devices list. */
+    const val MY_DEVICES_HINT = "Sign in with your account on another device to add it here."
+    /** The banner of an app in device mode whose relay now reports accounts. */
+    const val ACCOUNTS_AVAILABLE = "Your relay now supports accounts. Create one or sign in to keep your spaces and chats."
+
+    /** Change PIN after an admin's reset ([app.mjolnir.protocol.Account.pinResetBy]). */
+    fun pinResetBy(admin: String) = "Your PIN was reset by $admin. Choose a new PIN to continue."
+    /** The confirmation of a space admin's Reset PIN… for member [name]. */
+    fun resetPinConfirm(name: String) = "Reset $name's PIN? They'll be signed out everywhere and told you did it."
+    /** A space's pin_reset notice ([app.mjolnir.protocol.SpaceNotice]). */
+    fun pinResetNotice(admin: String, person: String) = "$admin reset $person's PIN"
+    /** [app.mjolnir.protocol.RelayEvent.LinkRemoved]: a link from before accounts went. */
+    fun linkRemoved(name: String) = "Your link with $name was removed. Share a space to send to each other."
 
     // ---- Chats ----
     const val APPROVE = "Approve"
@@ -354,4 +386,27 @@ object Messages {
     /** Said when a call couldn't move to the chosen device [name] (null: the Windows default, or more than one device) and stays on its previous devices. */
     fun deviceSwitchFailed(name: String?) =
         if (name == null) "Couldn't switch devices — still using your previous ones." else "Couldn't switch to $name — still using your previous one."
+}
+
+/**
+ * A refused account action as a sentence, from the relay's [code] (a [RelayException]'s message); `locked` reads
+ * [retryAfterMinutes] (see [RelayException.retryAfterMinutes]).
+ */
+fun Messages.accountError(code: String, retryAfterMinutes: Int? = null): String = when (code) {
+    "name_taken" -> "That name is taken"
+    "invalid_name" -> "That name has characters that aren't allowed"
+    "weak_pin" -> "Pick a less obvious PIN"
+    "wrong_username_or_pin" -> "Wrong username or PIN"
+    "locked" -> "Too many tries. Try again in ${retryAfterMinutes ?: 15} min."
+    "rate_limited" -> "Too many attempts. Try again later."
+    "update_required" -> APP_OUTDATED
+    else -> "Something went wrong. Try again."
+}
+
+/** [accountError] of a refused account call; one that never reached the relay says so. */
+fun Messages.accountError(e: RelayException): String = when (e.kind) {
+    RelayErrorKind.NETWORK -> "Can't reach the relay. Check your connection."
+    RelayErrorKind.APP_OUTDATED -> APP_OUTDATED
+    RelayErrorKind.RELAY_OUTDATED -> RELAY_OUTDATED
+    else -> accountError(e.message.orEmpty(), e.retryAfterMinutes)
 }

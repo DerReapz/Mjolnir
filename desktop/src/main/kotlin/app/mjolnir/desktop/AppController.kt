@@ -142,7 +142,7 @@ class AppController(
     /** Builds the voice audio devices from the live voice settings; tests inject fakes. The callback hears a chosen device that is gone. */
     private val newVoiceAudio: (settings: () -> VoiceClaritySettings, onFallback: (String) -> Unit) -> VoiceAudioFactory =
         { settings, onFallback -> DesktopAudioFactory(settings, onFallback) },
-    private val apiFactory: (url: String, token: () -> String?) -> RelayApi = { url, token -> RelayClient.create(url, appVersion(), token) },
+    private val apiFactory: (url: String, token: () -> String?) -> RelayApi = { url, token -> RelayClient.create(url, appVersion(), token = token) },
 ) {
     private val exitApp: () -> Unit = exitApp ?: { shutdown(); exitProcess(0) }
 
@@ -200,7 +200,7 @@ class AppController(
     val chats = ChatController(
         api = ::api, store = ChatStore(File(dataDir, "chats").also { it.mkdirs() }), scope = scope,
         outbox = ChatOutbox(File(dataDir, "chat-outbox")), media = chatMedia,
-        me = { _config.value.deviceId },
+        selfId = { _config.value.deviceId },
     )
 
     /** Capture and playout block on the audio devices: their own small pool, closed in [shutdown]. */

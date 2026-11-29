@@ -44,7 +44,9 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
 
     // No transfer socket timeout here: Ktor 3.3.0's test host races on it (its socket-timeout watchdog reads a
     // closed response channel and fails the test with ClosedWriteChannelException). Production keeps the timeout.
-    private fun client(token: () -> String?) = RelayClient(http(), "http://localhost", "1.0.0", transferSocketTimeoutMs = null, token = token)
+    /** A client of this relay sending [token]; [onAuthError] hears the relay's sign-in errors (see [RelayClient]). */
+    fun client(onAuthError: (String) -> Unit = {}, token: () -> String?) =
+        RelayClient(http(), "http://localhost", "1.0.0", transferSocketTimeoutMs = null, onAuthError = onAuthError, token = token)
 
     val anonymousApi: RelayClient = client { null }
 
@@ -54,7 +56,7 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
 
     /**
      * Creates an account on the relay (username `u<n>`, zero-padded to the 3-character minimum, PIN [TEST_PIN], display
-     * name and device name [name]) and returns its new device. The relay client itself has no account calls yet.
+     * name and device name [name]) and returns its new device.
      */
     suspend fun createAccount(name: String, kind: DeviceKind): SessionResponse {
         val r = http().post("http://localhost/v1/accounts") {

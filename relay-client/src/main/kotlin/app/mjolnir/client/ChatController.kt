@@ -85,7 +85,8 @@ class ChatController(
     private val scope: CoroutineScope,
     private val outbox: ChatOutbox? = null,
     private val media: ChatMediaCache? = null,
-    private val me: () -> String?,
+    /** Who "me" is: the account id when signed in, this device's id in device mode ([AccountController.selfId]). */
+    private val selfId: () -> String?,
 ) {
     private class Live(
         val messages: MutableStateFlow<List<ChatMessage>>,
@@ -167,7 +168,7 @@ class ChatController(
 
     /** Members of [chatId] that [query] could mean when typed after an `@`: everyone but this device, matched on [shownName]. */
     fun mentionCandidates(chatId: String, query: String, shownName: (Peer) -> String = { it.name }): List<Peer> =
-        mentionCandidates(members(chatId).value, me(), query, shownName)
+        mentionCandidates(members(chatId).value, selfId(), query, shownName)
 
     private fun requireApi(): RelayApi = api() ?: throw RelayException(RelayErrorKind.NETWORK, "not connected")
 
@@ -241,7 +242,7 @@ class ChatController(
             val hasHistory = before.rev > 0 || before.announcedRev > 0 || _chats.value.firstOrNull { it.id == chatId }?.rev == 0L
             val start = floor ?: if (hasHistory) before.announcedRev else Long.MAX_VALUE
             // New to the user: above the start, and not an edit of something already announced.
-            val self = me()
+            val self = selfId()
             // A mention of this device added by an edit is news too, though the message itself was announced before.
             fun addedMention(m: ChatMessage) = m.rev > start && self != null && self in m.mentions && before.messages[m.id]?.let { self !in it.mentions } == true
             fun fresh(m: ChatMessage) = m.rev > start && (before.messages[m.id]?.let { it.rev > before.announcedRev } ?: true) || addedMention(m)
@@ -301,7 +302,7 @@ class ChatController(
     /** When each member first saw and read [msgId]; throws the [RelayException] of a refused call (the Info dialog shows no times then). */
     suspend fun messageReceipts(chatId: String, msgId: String): List<MessageReceipt> = requireApi().messageReceipts(chatId, msgId)
 
-    private fun isMember(cached: CachedChat) = me()?.let { id -> cached.members.any { it.deviceId == id } } == true
+    private fun isMember(cached: CachedChat) = selfId()?.let { id -> cached.members.any { it.deviceId == id } } == true
 
     /** What a successful sync owes the relay: the messages reached this device (seen), and are on screen if the chat is open (read). */
     private suspend fun afterSync(chatId: String) {
@@ -333,7 +334,7 @@ class ChatController(
                     name = (renamed ?: s.name).also { name = it },
                     ownerId = cached.ownerId,
                     rev = maxOf(s.rev, cached.rev), // a failed sync must not make a chat with history look empty
-                    member = me()?.let { id -> cached.members.any { it.deviceId == id } } ?: s.member,
+                    member = selfId()?.let { id -> cached.members.any { it.deviceId == id } } ?: s.member,
                     lastMessage = last,
                 )
             }
@@ -350,7 +351,7 @@ class ChatController(
         val name = summary?.name ?: cached.name
         val readRev = summary?.readRev ?: cached.readRev
         val muted = summary?.muted == true
-        val mine = me()
+        val mine = selfId()
         for (m in messages.sortedBy { it.rev }) {
             if (m.event != null || m.deleted || m.author.deviceId == mine) continue
             val text = Messages.messagePreview(m).ifEmpty { null } ?: continue
@@ -375,7 +376,7 @@ class ChatController(
     @Volatile private var listed = false
 
     private fun recountUnread() {
-        val mine = me()
+        val mine = selfId()
         // (chat, read marker): the relay's list once we have it, else what the cache remembers.
         val chats = if (listed) _chats.value.filter { it.member }.map { it.id to it.readRev }
         else store.cachedIds().map { it to store.read(it).readRev }
@@ -507,7 +508,7 @@ class ChatController(
 
     /** This device leaves the chat (the owner has to hand over first: owner_must_transfer). */
     suspend fun leaveChat(chatId: String) {
-        val id = me() ?: throw RelayException(RelayErrorKind.NETWORK, "not registered")
+        val id = selfId() ?: throw RelayException(RelayErrorKind.NETWORK, "not registered")
         requireApi().removeChatMember(chatId, id); sync(chatId) // the admin keeps seeing it; everyone else gets a 404 and forgets it
     }
 

@@ -1,6 +1,12 @@
 package app.mjolnir.client
 
+import app.mjolnir.protocol.Account
 import app.mjolnir.protocol.Attachment
+import app.mjolnir.protocol.ChangePinRequest
+import app.mjolnir.protocol.CreateAccountRequest
+import app.mjolnir.protocol.MyDevice
+import app.mjolnir.protocol.SessionResponse
+import app.mjolnir.protocol.SignInRequest
 import app.mjolnir.protocol.ChatInvite
 import app.mjolnir.protocol.ChatMessage
 import app.mjolnir.protocol.ChatSummary
@@ -40,7 +46,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 class FakeRelayApi : RelayApi {
     var registerResult = RegisterResponse("dev-1", "tok-1")
     val registerCalls = mutableListOf<Pair<String, DeviceKind>>()
+    /**
+     * Who this fake's caller is in spaces, chats and voice: the person (an account id on an accounts relay). [me] answers
+     * with it too, unless [myDeviceId] gives the device a different id, as a device signed in to an account has.
+     */
     var me = Peer("dev-1", "Me", DeviceKind.PC)
+    /** This device's own id when it differs from the person's ([me]'s): what [me] answers. */
+    var myDeviceId: String? = null
     val peers = mutableListOf<Peer>()
     val unpaired = mutableListOf<String>()
     val inbox = mutableListOf<Delivery>()
@@ -98,7 +110,7 @@ class FakeRelayApi : RelayApi {
     override suspend fun register(name: String, kind: DeviceKind): RegisterResponse {
         check(); registerCalls += name to kind; return registerResult
     }
-    override suspend fun me(): Peer { check(); return me }
+    override suspend fun me(): Peer { check(); return myDeviceId?.let { me.copy(deviceId = it) } ?: me }
     override suspend fun rename(name: String): Peer { check(); me = me.copy(name = name); return me }
     override suspend fun setPushToken(pushToken: String) { check(); pushTokens += pushToken }
     override suspend fun createPairingCode(): PairingCodeResponse { check(); return pairingCodeResult }
@@ -131,6 +143,64 @@ class FakeRelayApi : RelayApi {
     }
 
     private fun err(kind: RelayErrorKind, code: String) = RelayException(kind, code)
+
+    // ---- Accounts ----
+
+    /** What [relayMode] answers. */
+    var relayMode: RelayMode = RelayMode.DEVICE
+    /** The signed-in account; null: [account] answers 403 sign_in_required, as for a device from before accounts. */
+    var account: Account? = null
+    /** The account a [signIn] signs in to. */
+    var accountOnSignIn = Account("acct-1", "sam", "Sam")
+    /** The session's device id and token; a null token: the device keeps its own (a device from before accounts). */
+    var sessionDeviceId = "dev-9"
+    var sessionToken: String? = "tok-acct"
+    /** Thrown by [signIn] and [createAccount] while set. */
+    var failSignInWith: RelayException? = null
+    val creates = mutableListOf<CreateAccountRequest>()
+    val signIns = mutableListOf<SignInRequest>()
+    val pinChanges = mutableListOf<ChangePinRequest>()
+    val myDevicesList = mutableListOf<MyDevice>()
+    val signedOutDevices = mutableListOf<String>()
+    /** `(spaceId, personId, pin)` of every [resetPin]. */
+    val pinResets = mutableListOf<Triple<String, String, String>>()
+
+    override suspend fun relayMode(): RelayMode = relayMode
+
+    override suspend fun createAccount(req: CreateAccountRequest): SessionResponse {
+        check(); failSignInWith?.let { throw it }
+        creates += req
+        val a = Account("acct-1", req.username, req.displayName ?: req.username)
+        account = a
+        return SessionResponse(sessionDeviceId, sessionToken, a)
+    }
+
+    override suspend fun signIn(req: SignInRequest): SessionResponse {
+        check(); failSignInWith?.let { throw it }
+        signIns += req
+        account = accountOnSignIn
+        return SessionResponse(sessionDeviceId, sessionToken, accountOnSignIn)
+    }
+
+    private fun signedIn(): Account = account ?: throw err(RelayErrorKind.NOT_PAIRED, "sign_in_required")
+
+    override suspend fun account(): Account { check(); return signedIn() }
+
+    override suspend fun renameAccount(name: String): Account {
+        check(); return signedIn().copy(displayName = name.trim()).also { account = it }
+    }
+
+    override suspend fun changePin(req: ChangePinRequest) {
+        check(); val a = signedIn()
+        pinChanges += req
+        account = a.copy(mustChangePin = false, pinResetBy = null)
+    }
+
+    override suspend fun myDevices(): List<MyDevice> { check(); signedIn(); return myDevicesList.toList() }
+
+    override suspend fun signOutDevice(id: String) { check(); signedOutDevices += id; myDevicesList.removeAll { it.deviceId == id } }
+
+    override suspend fun resetPin(spaceId: String, personId: String, pin: String) { check(); pinResets += Triple(spaceId, personId, pin) }
 
     private fun updateSpace(id: String, change: (Space) -> Space): Space {
         val index = spaceList.indexOfFirst { it.id == id }

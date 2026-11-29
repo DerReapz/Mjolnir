@@ -9,6 +9,12 @@ import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
+/*
+ * Claiming codes. Device pairing ([CodeKind.PAIRING]) is device mode only: an accounts relay links people through
+ * shared spaces (and a person's own devices through their account), so the apps offer no pairing in account mode.
+ * Space invites ([CodeKind.SPACE_INVITE]) are claimed this way in both modes.
+ */
+
 sealed interface ClaimOutcome {
     data class Paired(val peer: Peer) : ClaimOutcome
     /** [kind] is set for errors the caller must act on (UNAUTHORIZED: reset the registration). */

@@ -75,7 +75,8 @@ class RealtimeTicker(private val nowMs: () -> Long = { System.nanoTime() / 1_000
  * with a relay reason ends at once with it. Every sent frame carries a sequence number that advances every 20 ms whether
  * or not the frame is sent, so the receiver's buffer sees silences as gaps in time.
  *
- * [selfId], when given, is put in [speaking] while this device's own speech is being sent.
+ * [selfId], when given, is who this device is in the rosters (the account id when signed in, else the device id): it is
+ * put in [speaking] while this device's own speech is being sent, and its own frames are never played.
  *
  * **Clarity.** With a [clarity] chain, each captured frame is cleaned (echo reduction, then noise removal, with
  * [claritySettings] read per frame) before the speaking detector, so the detector, the gate and the encoder all get the
