@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import app.mjolnir.client.ChatStore
 import app.mjolnir.client.FileSeenDeliveries
 import app.mjolnir.client.GuestRoomController
+import app.mjolnir.client.IdleReporter
 import app.mjolnir.client.guestRoomSecretStore
 import app.mjolnir.android.ui.GuestTraffic
 import app.mjolnir.client.JsonFileStore
@@ -94,6 +95,7 @@ class MjolnirApp : Application() {
         schedulePeriodicInboxDrain(this)
         syncPushToken(this)
         resumeChatSendsOnNetwork()
+        watchScreenForIdle()
         appScope.launch {
             container.updater.cleanOld() // an APK left by an earlier run (the update it installed, or one never installed)
             // Checks now (unless a start in the last hour did) and every 6 hours; installs only when the user taps Install.
@@ -109,6 +111,23 @@ class MjolnirApp : Application() {
             }
         }.start()
     }
+}
+
+/** Feeds the screen going off and on to [AppContainer.phoneIdle] (the phone is idle once the screen has been off 10 minutes). */
+private fun MjolnirApp.watchScreenForIdle() {
+    val idle = container.phoneIdle
+    if (!getSystemService(android.os.PowerManager::class.java).isInteractive) idle.screenChanged(on = false)
+    val filter = android.content.IntentFilter().apply {
+        addAction(android.content.Intent.ACTION_SCREEN_OFF)
+        addAction(android.content.Intent.ACTION_SCREEN_ON)
+    }
+    val receiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            idle.screenChanged(on = intent.action == android.content.Intent.ACTION_SCREEN_ON)
+        }
+    }
+    // System broadcasts only: nothing outside the system needs to reach it.
+    if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(receiver, filter)
 }
 
 /** Ruling CM-R2: sends with files that stopped for want of a network go on as soon as one is back (and once at start). */
@@ -279,8 +298,35 @@ class AppContainer(context: Context) {
         chatController, events = { api.events().forwardingUpdates(updater) }, scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         // Not on Welcome or Change PIN: the socket is refused there. Signing in (or changing the PIN) starts it again.
         active = combine(appForeground, relayUsable) { foreground, usable -> foreground && usable },
-        alsoTo = { voice.onEvent(it); session.account.onEvent(it) },
+        alsoTo = { voice.onEvent(it); session.account.onEvent(it); idleReporter.onEvent(it) },
     )
+
+    /**
+     * Tells the relay when this phone is idle, for Away (a relay with servers, signed in): backgrounded, or the screen
+     * off 10 minutes; said again after each reconnect while idle.
+     */
+    val idleReporter: IdleReporter by lazy {
+        IdleReporter({ api }, CoroutineScope(SupervisorJob() + Dispatchers.IO), enabled = { session.account.serverFeatures.value && relayUsable.value })
+    }
+
+    /** The phone's idle state from the process lifecycle ([appForeground]) and the screen ([PhoneIdle.screenChanged]). */
+    val phoneIdle: PhoneIdle by lazy { PhoneIdle(idleReporter::setIdle, CoroutineScope(SupervisorJob() + Dispatchers.Default), appForeground) }
+
+    /** After a change in Server settings: the chats and the voice rooms follow a move, a lock or a role change. */
+    fun refreshAfterServerChange() {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                chatController.refresh()
+                val spaces = api.spaces()
+                chatController.seedPresence(spaces)
+                voice.refresh(spaces)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The next screen entry or reconnect refreshes them.
+            }
+        }
+    }
 
     /** Call after the relay URL was written to [config]; the next call builds a client for the new address. */
     fun invalidateRelayClient() = synchronized(clientLock) { cachedUrl = null }

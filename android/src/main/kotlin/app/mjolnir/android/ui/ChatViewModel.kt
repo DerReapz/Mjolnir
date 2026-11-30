@@ -28,6 +28,12 @@ import app.mjolnir.protocol.MessageReceipt
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.Receipt
 import app.mjolnir.protocol.Space
+import app.mjolnir.protocol.Category
+import app.mjolnir.protocol.Permission
+import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.client.Permissions
+import app.mjolnir.client.categoryTree
+import app.mjolnir.client.lockedNote
 import app.mjolnir.android.chat.ChatImport
 import app.mjolnir.android.chat.ChatMediaSupport
 import app.mjolnir.client.PendingSend
@@ -56,6 +62,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -71,16 +78,55 @@ data class ChatListUi(
     val groups: List<ChatGroup> = emptyList(),
     val approvals: List<ChatInvite> = emptyList(),
     val invitations: List<ChatInvite> = emptyList(),
+    /**
+     * On a relay with servers: each space that has categories, by id. Its part of the list is [serverItems] (category
+     * headings with their channels and voice rooms) instead of the Channels / Private chats sections.
+     */
+    val servers: Map<String, Space> = emptyMap(),
+    /** The categories collapsed on this phone, by id. */
+    val collapsed: Set<String> = emptySet(),
 )
+
+/** One line of a server's part of the chat list. [lockNote] is set on a locked item: who may see it (the lock's description). */
+sealed interface ServerItem {
+    val lockNote: String?
+
+    /** A category heading: `▾ NAME` expanded, `› NAME` collapsed. Its lock is the category's own. */
+    data class Heading(val category: Category, val collapsed: Boolean, override val lockNote: String?) : ServerItem
+    data class Chat(val row: ChatRow, override val lockNote: String?) : ServerItem
+    data class Room(val room: VoiceRoom, override val lockNote: String?) : ServerItem
+}
+
+/**
+ * [space]'s part of the chat list: its categories in order, each heading followed (unless [collapsed]) by its chats then
+ * its voice rooms, in order. An item's lock is its own, else its category's. Chats and rooms of no category the phone
+ * knows come last, without a heading.
+ */
+fun serverItems(space: Space, rows: List<ChatRow>, rooms: List<VoiceRoom>, collapsed: Set<String>): List<ServerItem> {
+    val byId = rows.associateBy { it.chat.id }
+    return buildList {
+        for (group in categoryTree(space, rows.map { it.chat }, rooms)) {
+            val category = group.category
+            if (category != null) {
+                val shut = category.id in collapsed
+                add(ServerItem.Heading(category, shut, category.access?.let { lockedNote(space, it) }))
+                if (shut) continue
+            }
+            for (chat in group.chats) add(ServerItem.Chat(byId.getValue(chat.id), (chat.access ?: category?.access)?.let { lockedNote(space, it) }))
+            for (room in group.rooms) add(ServerItem.Room(room, (room.access ?: category?.access)?.let { lockedNote(space, it) }))
+        }
+    }
+}
 
 /** What the long-press sheet offers on a message. */
 enum class MessageAction { DOWNLOAD, SHARE, INFO, EDIT, DELETE }
 
 /**
- * Own messages: Share…, Info, Edit (when there is text), Delete. Others': Share…, plus Delete for the space admin. A message
- * with attachments offers Download first. Deleted messages and system lines offer nothing.
+ * Own messages: Share…, Info, Edit (when there is text), Delete. Others': Share…, plus Delete for whoever may delete others'
+ * messages ([canDeleteOthers]: the space admin, or a role with that permission). A message with attachments offers
+ * Download first. Deleted messages and system lines offer nothing.
  */
-fun messageActions(m: ChatMessage, selfId: String?, isSpaceAdmin: Boolean): List<MessageAction> {
+fun messageActions(m: ChatMessage, selfId: String?, canDeleteOthers: Boolean): List<MessageAction> {
     if (m.deleted || m.event != null) return emptyList()
     val mine = m.author.deviceId == selfId
     return buildList {
@@ -88,7 +134,7 @@ fun messageActions(m: ChatMessage, selfId: String?, isSpaceAdmin: Boolean): List
         add(MessageAction.SHARE)
         if (mine) add(MessageAction.INFO)
         if (mine && !m.text.isNullOrBlank()) add(MessageAction.EDIT)
-        if (mine || isSpaceAdmin) add(MessageAction.DELETE)
+        if (mine || canDeleteOthers) add(MessageAction.DELETE)
     }
 }
 
@@ -152,6 +198,12 @@ class ChatViewModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** The spaces were fetched (the voice rooms follow them). */
     private val onSpacesLoaded: (List<Space>) -> Unit = {},
+    /** A relay with servers (protocol 3, not device mode): the list shows each server's categories. */
+    private val serverFeatures: StateFlow<Boolean> = MutableStateFlow(false),
+    /** The categories collapsed on this phone, as remembered (read once, off the main thread). */
+    private val collapsedCategories: () -> Set<String> = { emptySet() },
+    /** Remembers the collapsed categories on this phone (called off the main thread). */
+    private val saveCollapsedCategories: (Set<String>) -> Unit = {},
 ) : ViewModel() {
     private val _spaces = MutableStateFlow<List<Space>>(emptyList())
     /** The spaces this phone is in: who administers them, who could be invited, where a new chat can go. */
@@ -181,7 +233,10 @@ class ChatViewModel(
     /** The id of the message being edited, if any. */
     val editingId: StateFlow<String?> = savedState.getStateFlow<String?>(KEY_EDITING, null)
 
-    val list: StateFlow<ChatListUi> = combine(controller.chats, controller.invites, controller.unread, nicknames.changes, controller.unreadMentions) { chats, invites, unread, names, mentions ->
+    private val collapsed = MutableStateFlow<Set<String>>(emptySet())
+    private var collapsedLoaded = false
+
+    private val baseList = combine(controller.chats, controller.invites, controller.unread, nicknames.changes, controller.unreadMentions) { chats, invites, unread, names, mentions ->
         fun nameOf(p: Peer) = names[p.deviceId] ?: p.name
         val rows = chats.map { chat ->
             val last = chat.lastMessage
@@ -206,7 +261,20 @@ class ChatViewModel(
                 )
             }
         ChatListUi(groups, invites.filter { it.state == InviteState.PENDING_APPROVAL }, invites.filter { it.state == InviteState.APPROVED })
+    }
+
+    val list: StateFlow<ChatListUi> = combine(baseList, _spaces, serverFeatures, collapsed) { base, spaces, servers, shut ->
+        if (!servers) base
+        else base.copy(servers = spaces.filter { it.categories.isNotEmpty() }.associateBy { it.id }, collapsed = shut)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatListUi())
+
+    /** Collapses or expands category [id] in the list; this phone remembers it. */
+    fun toggleCategory(id: String) {
+        collapsedLoaded = true // a toggle before the remembered set arrived wins
+        val next = collapsed.value.let { if (id in it) it - id else it + id }
+        collapsed.value = next
+        viewModelScope.launch { withContext(io) { saveCollapsedCategories(next) } }
+    }
 
     /** The open chat's list entry, null when none is open or it is gone. */
     val chat: StateFlow<ChatSummary?> = combine(selectedId, controller.chats) { id, chats -> chats.firstOrNull { it.id == id } }
@@ -267,6 +335,11 @@ class ChatViewModel(
     val selfDeviceId: String? get() = selfId()
 
     init {
+        viewModelScope.launch {
+            serverFeatures.first { it } // only a relay with servers has categories to remember
+            val remembered = withContext(io) { collapsedCategories() }
+            if (!collapsedLoaded) collapsed.value = remembered
+        }
         if (videos != null) {
             // The app went to the background or another tab came up: the video pauses (its bubble frees it once it leaves).
             viewModelScope.launch { combine(foreground, chatsVisible) { fg, shown -> fg && shown }.collect { if (!it) videos.pause() } }
@@ -320,6 +393,16 @@ class ChatViewModel(
     fun nameOf(peer: Peer): String = nicknames.get(peer.deviceId) ?: peer.name
 
     fun isSpaceAdmin(chat: ChatSummary): Boolean = _spaces.value.any { it.id == chat.spaceId && it.adminId == selfId() }
+
+    /** The space [chat] is in, as last fetched. */
+    fun spaceOf(chat: ChatSummary): Space? = _spaces.value.firstOrNull { it.id == chat.spaceId }
+
+    /** Deleting others' messages in [chat]: the space admin, or *Delete others' messages* through a role. */
+    fun canDeleteOthers(chat: ChatSummary): Boolean =
+        isSpaceAdmin(chat) || spaceOf(chat)?.let { Permissions.can(it, Permission.DELETE_MESSAGES, selfId()) } == true
+
+    /** Rename and delete [chat]: its owner, the space admin, or *Manage channels* for an open channel. */
+    fun canManageChat(chat: ChatSummary): Boolean = app.mjolnir.client.canManage(chat, selfId(), spaceOf(chat))
 
     // ---- Reading ----
 

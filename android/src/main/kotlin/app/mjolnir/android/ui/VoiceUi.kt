@@ -66,39 +66,59 @@ class PhoneVoiceActions(
 internal fun VoiceRoomsSection(spaceId: String, voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: PhoneVoiceActions) {
     Column {
         Text(Messages.VOICE, color = Forge.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp))
-        for (room in voice.rooms[spaceId].orEmpty()) {
-            val names = room.participants.joinToString(", ") { nameOf(it) }
-            val inRoom = voice.active?.roomId == room.id
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(
-                    Modifier.weight(1f).heightIn(min = 48.dp)
-                        .background(if (inRoom) Forge.Surface else Color.Transparent)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                            contentDescription = if (names.isEmpty()) "${Messages.JOIN_VOICE}: ${room.name}" else "${Messages.JOIN_VOICE}: ${room.name} — $names"
-                        }
-                        .clickable { actions.onJoin(room) }.padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        "🔊 ${room.name}", color = if (inRoom) Forge.Accent else Forge.Text,
-                        fontWeight = if (inRoom) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    if (names.isNotEmpty()) Text(names, color = Forge.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        for (room in voice.rooms[spaceId].orEmpty()) VoiceRoomRow(room, voice, nameOf, actions)
+        NewVoiceRoomButton(spaceId, actions)
+    }
+}
+
+/** One voice room row (`🔊 {room}` and who is in it); a tap joins. [lockNote] (a 🔒 by the name) is set on a locked room. */
+@Composable
+internal fun VoiceRoomRow(room: VoiceRoom, voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: PhoneVoiceActions, lockNote: String? = null) {
+    val names = room.participants.joinToString(", ") { nameOf(it) }
+    val inRoom = voice.active?.roomId == room.id
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f).heightIn(min = 48.dp)
+                .background(if (inRoom) Forge.Surface else Color.Transparent)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    val base = if (names.isEmpty()) "${Messages.JOIN_VOICE}: ${room.name}" else "${Messages.JOIN_VOICE}: ${room.name} — $names"
+                    contentDescription = if (lockNote == null) base else "$base. $lockNote"
                 }
-                if (voice.canManage(room)) {
-                    Box(
-                        Modifier.size(48.dp).clickable(role = Role.Button) { actions.onManage(room) }
-                            .semantics { contentDescription = "Room options: ${room.name}" },
-                        contentAlignment = Alignment.Center,
-                    ) { Text("⋯", color = Forge.Muted, fontSize = 18.sp) }
-                }
+                .clickable { actions.onJoin(room) }.padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "🔊 ${room.name}", Modifier.weight(1f, fill = false), color = if (inRoom) Forge.Accent else Forge.Text,
+                    fontWeight = if (inRoom) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (lockNote != null) LockIcon(lockNote)
             }
+            if (names.isNotEmpty()) Text(names, color = Forge.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        TextButton(onClick = { actions.onNewRoom(spaceId) }, modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp)) {
-            Text(Messages.NEW_VOICE_ROOM, color = Forge.Accent, fontWeight = FontWeight.SemiBold)
+        if (voice.canManage(room)) {
+            Box(
+                Modifier.size(48.dp).clickable(role = Role.Button) { actions.onManage(room) }
+                    .semantics { contentDescription = "Room options: ${room.name}" },
+                contentAlignment = Alignment.Center,
+            ) { Text("⋯", color = Forge.Muted, fontSize = 18.sp) }
         }
     }
+}
+
+/** *New voice room* under a space's (or server's) rooms. */
+@Composable
+internal fun NewVoiceRoomButton(spaceId: String, actions: PhoneVoiceActions) {
+    TextButton(onClick = { actions.onNewRoom(spaceId) }, modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp)) {
+        Text(Messages.NEW_VOICE_ROOM, color = Forge.Accent, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** The 🔒 by a locked category, channel or voice room; [note] (who may see it) is its description. */
+@Composable
+internal fun LockIcon(note: String) {
+    Text("🔒", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp).semantics { contentDescription = note })
 }
 
 /** The room this phone is in: who is there (a ring around who speaks, 🔇 by who is muted), Mute, Leave, and how to talk. */

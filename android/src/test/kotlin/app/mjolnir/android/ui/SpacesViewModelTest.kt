@@ -415,4 +415,26 @@ class SpacesViewModelTest {
         assertEquals("Fred", vm.state.value.memberLabel(fred))
         assertTrue(vm.state.value.pinResetNotices(ownSpace).isEmpty())
     }
+
+    @Test fun serverFeaturesFollowTheSessionAndKickAsksFirst() = runTest {
+        val servers = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val zed = Peer("zed", "Zed", DeviceKind.PC)
+        val vm = SpacesViewModel(api, nicknames, SavedStateHandle(), clock = { now }, serverFeatures = servers)
+        vm.create("Friends"); runCurrent()
+        val id = vm.state.value.spaces.single().id
+        api.addMember(id, zed)
+        vm.refresh(); runCurrent()
+        val space = vm.state.value.spaces.single()
+        // Without servers: no Server settings, no invite links, no Kick (today's admin Remove stays).
+        assertFalse(vm.state.value.canOpenSettings(space))
+        assertFalse(vm.state.value.canKick(space, zed))
+        servers.value = true; runCurrent()
+        assertTrue(vm.state.value.serverFeatures)
+        assertTrue(vm.state.value.canOpenSettings(space), "the admin has every tab")
+        assertTrue(vm.state.value.canKick(space, zed))
+        vm.askKick(space, zed)
+        assertEquals("Kick Zed from Friends?", vm.state.value.confirm?.title)
+        vm.confirm(); advanceUntilIdle()
+        assertFalse(vm.state.value.spaces.single().members.any { it.deviceId == "zed" })
+    }
 }

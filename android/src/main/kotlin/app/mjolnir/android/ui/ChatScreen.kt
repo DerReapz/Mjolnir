@@ -174,6 +174,8 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
     }
     val draft by vm.draft(current.id).collectAsState()
     val isAdmin = vm.isSpaceAdmin(current)
+    // Deleting others' messages: the admin, or Delete others' messages through a role on a relay with servers.
+    val moderator = vm.canDeleteOthers(current)
     val self = vm.selfDeviceId
     var sheet by remember(current.id) { mutableStateOf<ChatMessage?>(null) }
     var infoFor by remember(current.id) { mutableStateOf<ChatMessage?>(null) }
@@ -238,7 +240,7 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
                 if (event != null) SystemLine(Messages.systemLine(event, nameOf))
                 else MessageRow(
                     m, mine = m.author.deviceId == self, authorName = names[m.author.deviceId] ?: m.author.name,
-                    canAct = messageActions(m, self, isAdmin).isNotEmpty(), onLongPress = { sheet = m },
+                    canAct = messageActions(m, self, moderator).isNotEmpty(), onLongPress = { sheet = m },
                     segments = remember(m.text, m.mentions, members, names) { messageSegments(m.text.orEmpty(), m.mentions, members, shownName) },
                     mentionsMe = self != null && self in m.mentions,
                     receiptLine = if (m.id == latestOwn?.id) vm.receiptLine() else "",
@@ -266,7 +268,7 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
     }
     sheet?.let { m ->
         MessageSheet(
-            m, authorName = names[m.author.deviceId] ?: m.author.name, actions = messageActions(m, self, isAdmin), onDismiss = { sheet = null },
+            m, authorName = names[m.author.deviceId] ?: m.author.name, actions = messageActions(m, self, moderator), onDismiss = { sheet = null },
             onEdit = { vm.startEdit(m) }, onDelete = { vm.delete(m) }, onInfo = { infoFor = m },
             onDownload = { vm.download(m) }, onShareFiles = { vm.share(m) },
         )

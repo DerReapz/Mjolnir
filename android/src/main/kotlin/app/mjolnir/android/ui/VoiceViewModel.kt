@@ -8,6 +8,7 @@ import app.mjolnir.client.voice.ActiveVoice
 import app.mjolnir.client.voice.VoiceController
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.client.canManageRoom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -46,9 +47,9 @@ data class PhoneVoiceUi(
     /** The room [active] is in, as last listed. */
     val activeRoom: VoiceRoom? get() = active?.let { a -> rooms.values.firstNotNullOfOrNull { list -> list.find { it.id == a.roomId } } }
 
-    /** Rename and Delete: for the room's creator or the space admin. */
+    /** Rename and Delete: for the room's creator, the space admin, or *Manage channels* through a role. */
     fun canManage(room: VoiceRoom): Boolean =
-        selfId != null && (room.creatorId == selfId || spaces.any { it.id == room.spaceId && it.adminId == selfId })
+        selfId != null && (room.creatorId == selfId || spaces.any { it.id == room.spaceId && (it.adminId == selfId || canManageRoom(room, selfId, it)) })
 }
 
 /**

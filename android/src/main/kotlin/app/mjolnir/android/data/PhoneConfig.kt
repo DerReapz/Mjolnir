@@ -26,4 +26,6 @@ data class PhoneConfig(
     val echoLeaks: Map<String, Float> = emptyMap(),
     /** The account side of the session beside [token] (relay mode, signed-in account, revoked token); see [SavedSession]. */
     val session: SavedSession = SavedSession(),
+    /** The server categories collapsed in this phone's chat list, by id. */
+    val collapsedCategories: Set<String> = emptySet(),
 )

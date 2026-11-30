@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.sp
 import app.mjolnir.client.Messages
 import app.mjolnir.client.canInvite
 import app.mjolnir.client.canLeave
-import app.mjolnir.client.canManage
 import app.mjolnir.client.canRemoveMembers
 import app.mjolnir.client.canTransferOwner
 import app.mjolnir.client.inviteCandidates
@@ -76,7 +75,7 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
     val owner = current.ownerId == self
     val isAdmin = vm.isSpaceAdmin(current)
     val channel = current.kind == ChatKind.OPEN
-    val canManage = canManage(current, self, isAdmin)
+    val canManage = vm.canManageChat(current)
     val soleOwner = owner && members.isNotEmpty() && members.all { it.deviceId == self }
     val canLeave = canLeave(current) && !soleOwner
     val livePresence by vm.presence.collectAsState()

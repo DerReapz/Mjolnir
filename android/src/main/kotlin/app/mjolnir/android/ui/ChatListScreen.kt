@@ -66,6 +66,7 @@ private val MutedBadge = androidx.compose.ui.graphics.Color(0xFF4A4A4A)
 private val OnlineDot = androidx.compose.ui.graphics.Color(0xFF3FB950)
 private val OfflineDot = androidx.compose.ui.graphics.Color(0xFF6E7681)
 private val AvatarIdle = androidx.compose.ui.graphics.Color(0xFF262626)
+private val AwayDot = androidx.compose.ui.graphics.Color(0xFFEAB308)
 
 /** The Chats tab: the list, and over it the open chat or its settings. Back steps out one level. */
 @Composable
@@ -103,7 +104,7 @@ fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: Vo
         ui, nameOf = { p -> names[p.deviceId] ?: p.name }, notice = notice, modifier = modifier,
         onOpen = vm::open, onNewChat = { creating = true },
         onApprove = vm::approve, onDeny = vm::deny, onJoin = vm::join, onDecline = vm::decline, onDismissNotice = vm::dismissNotice,
-        voice = voice, voiceActions = voiceActions,
+        voice = voice, voiceActions = voiceActions, onToggleCategory = vm::toggleCategory,
     )
     if (creating) NewChatDialog(spaces, onCreate = { space, name, channel -> if (channel) vm.createChannel(space, name) else vm.createChat(space, name); creating = false }, onClose = { creating = false })
     newRoomIn?.let { spaceId ->
@@ -126,6 +127,8 @@ fun ChatListContent(
     onApprove: (ChatInvite) -> Unit = {}, onDeny: (ChatInvite) -> Unit = {},
     onJoin: (ChatInvite) -> Unit = {}, onDecline: (ChatInvite) -> Unit = {}, onDismissNotice: () -> Unit = {},
     voice: PhoneVoiceUi = PhoneVoiceUi(), voiceActions: PhoneVoiceActions = PhoneVoiceActions(),
+    /** A category heading was tapped: collapse or expand it (a relay with servers). */
+    onToggleCategory: (String) -> Unit = {},
 ) {
     Column(modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -160,6 +163,20 @@ fun ChatListContent(
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
                     )
                 }
+                val server = ui.servers[spaceId]
+                if (server != null) {
+                    // A server: its categories (collapsible, remembered on this phone) with their channels and voice rooms.
+                    val rooms = if (voice.supported) voice.rooms[spaceId].orEmpty() else emptyList()
+                    for (entry in serverItems(server, group.channels + group.privateChats, rooms, ui.collapsed)) {
+                        when (entry) {
+                            is ServerItem.Heading -> item(key = "category-${entry.category.id}") { CategoryHeading(entry, onToggleCategory) }
+                            is ServerItem.Chat -> item(key = entry.row.chat.id) { ChatRowItem(entry.row, now, onClick = { onOpen(entry.row.chat.id) }, lockNote = entry.lockNote) }
+                            is ServerItem.Room -> item(key = "room-${entry.room.id}") { VoiceRoomRow(entry.room, voice, nameOf, voiceActions, entry.lockNote) }
+                        }
+                    }
+                    if (voice.supported) item(key = "new-room-$spaceId") { NewVoiceRoomButton(spaceId, voiceActions) }
+                    continue
+                }
                 if (group.channels.isNotEmpty()) {
                     item(key = "channels-$spaceId") { SectionLabel(Messages.CHANNELS) }
                     for (row in group.channels) item(key = row.chat.id) { ChatRowItem(row, now, onClick = { onOpen(row.chat.id) }) }
@@ -173,6 +190,23 @@ fun ChatListContent(
         }
         voice.notice?.let { NoticeBar(it, voiceActions.onDismissNotice) }
         VoicePanel(voice, nameOf, voiceActions)
+    }
+}
+
+/** A server's category heading: `▾ NAME` expanded, `› NAME` collapsed; a tap toggles it. A 🔒 shows the category's own lock. */
+@Composable
+private fun CategoryHeading(heading: ServerItem.Heading, onToggle: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(role = Role.Button) { onToggle(heading.category.id) }
+            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            (if (heading.collapsed) "› " else "▾ ") + heading.category.name.uppercase(), color = Forge.Muted, fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        heading.lockNote?.let { LockIcon(it) }
     }
 }
 
@@ -194,7 +228,7 @@ internal fun NoticeBar(text: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun ChatRowItem(row: ChatRow, now: () -> Long, onClick: () -> Unit) {
+private fun ChatRowItem(row: ChatRow, now: () -> Long, onClick: () -> Unit, lockNote: String? = null) {
     val unread = row.unread > 0
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
@@ -212,6 +246,7 @@ private fun ChatRowItem(row: ChatRow, now: () -> Long, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(chatTitle(row.chat), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (lockNote != null) LockIcon(lockNote)
                 if (!row.chat.member) {
                     Text(
                         Messages.ADMIN_VIEW, color = Forge.Muted, fontSize = 11.sp, maxLines = 1,
@@ -337,18 +372,21 @@ internal fun rememberMinuteClock(clock: () -> Long = System::currentTimeMillis):
     return now
 }
 
-/** The 8 dp presence dot (green online, grey otherwise) with "Online" or "Last seen …"; nothing at all while unknown (see [presenceDisplay]). */
+/**
+ * The 8 dp presence dot (green online, yellow away, grey otherwise) with "Online", "Away · active …" or "Last seen …";
+ * nothing at all while unknown (see [presenceDisplay]). [text] replaces the line (e.g. `In voice: {room}`).
+ */
 @Composable
-internal fun PresenceStatus(presence: Presence?, nowMs: Long, modifier: Modifier = Modifier) {
+internal fun PresenceStatus(presence: Presence?, nowMs: Long, modifier: Modifier = Modifier, text: String? = null) {
     val shown = presenceDisplay(presence, nowMs) ?: return
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(8.dp).background(if (shown.online) OnlineDot else OfflineDot, CircleShape))
-        Text(shown.text, color = Forge.Muted, fontSize = 12.sp, maxLines = 1)
+        Box(Modifier.size(8.dp).background(when { shown.away -> AwayDot; shown.online -> OnlineDot; else -> OfflineDot }, CircleShape))
+        Text(text ?: shown.text, color = Forge.Muted, fontSize = 12.sp, maxLines = 1)
     }
 }
 
 /** The live presence of [peer], else what the peer itself carries. */
-internal fun presenceOf(peer: Peer, live: Map<String, Presence>): Presence = live[peer.deviceId] ?: Presence(peer.online, peer.lastSeenMs)
+internal fun presenceOf(peer: Peer, live: Map<String, Presence>): Presence = app.mjolnir.client.presenceOf(peer, live)
 
 /** The list's timestamp: the time today, the weekday within a week, else the date. */
 internal fun listTime(ms: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {

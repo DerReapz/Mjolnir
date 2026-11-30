@@ -158,18 +158,18 @@ class ChatViewModelTest {
     @Test fun longPressActionsForOwnVsOthers() {
         val mine = msg("1", me, "hi")
         val theirs = msg("2", sam, "yo")
-        assertEquals(listOf(MessageAction.SHARE, MessageAction.INFO, MessageAction.EDIT, MessageAction.DELETE), messageActions(mine, me.deviceId, isSpaceAdmin = false))
-        assertEquals(listOf(MessageAction.SHARE), messageActions(theirs, me.deviceId, isSpaceAdmin = false))
-        assertEquals(listOf(MessageAction.SHARE, MessageAction.DELETE), messageActions(theirs, me.deviceId, isSpaceAdmin = true))
-        assertEquals(listOf(MessageAction.SHARE, MessageAction.INFO, MessageAction.EDIT, MessageAction.DELETE), messageActions(mine, me.deviceId, isSpaceAdmin = true))
-        assertTrue(messageActions(msg("3", me, null, deleted = true), me.deviceId, isSpaceAdmin = true).isEmpty())
+        assertEquals(listOf(MessageAction.SHARE, MessageAction.INFO, MessageAction.EDIT, MessageAction.DELETE), messageActions(mine, me.deviceId, canDeleteOthers = false))
+        assertEquals(listOf(MessageAction.SHARE), messageActions(theirs, me.deviceId, canDeleteOthers = false))
+        assertEquals(listOf(MessageAction.SHARE, MessageAction.DELETE), messageActions(theirs, me.deviceId, canDeleteOthers = true))
+        assertEquals(listOf(MessageAction.SHARE, MessageAction.INFO, MessageAction.EDIT, MessageAction.DELETE), messageActions(mine, me.deviceId, canDeleteOthers = true))
+        assertTrue(messageActions(msg("3", me, null, deleted = true), me.deviceId, canDeleteOthers = true).isEmpty())
     }
 
     @Test fun infoInLongPressForOwnMessages() {
-        assertTrue(MessageAction.INFO in messageActions(msg("1", me, "hi"), me.deviceId, isSpaceAdmin = false))
-        assertFalse(MessageAction.INFO in messageActions(msg("2", sam, "yo"), me.deviceId, isSpaceAdmin = false))
-        assertFalse(MessageAction.INFO in messageActions(msg("2", sam, "yo"), me.deviceId, isSpaceAdmin = true)) // not even for the admin
-        assertFalse(MessageAction.INFO in messageActions(msg("3", me, null, deleted = true), me.deviceId, isSpaceAdmin = false))
+        assertTrue(MessageAction.INFO in messageActions(msg("1", me, "hi"), me.deviceId, canDeleteOthers = false))
+        assertFalse(MessageAction.INFO in messageActions(msg("2", sam, "yo"), me.deviceId, canDeleteOthers = false))
+        assertFalse(MessageAction.INFO in messageActions(msg("2", sam, "yo"), me.deviceId, canDeleteOthers = true)) // not even for the admin
+        assertFalse(MessageAction.INFO in messageActions(msg("3", me, null, deleted = true), me.deviceId, canDeleteOthers = false))
     }
 
     @Test fun sendTurnsShownMentionsIntoDeviceIds() = runTest {
@@ -373,5 +373,20 @@ class ChatViewModelTest {
         controller.clear(); advanceUntilIdle()
         assertNull(vm.selectedId.value)
         assertNull(handle.get<String>("draft/$chat")); assertNull(handle.get<ArrayList<String>>("picks/$chat"))
+    }
+
+    @Test fun categoriesOnlyOnARelayWithServers() = runTest {
+        val servers = MutableStateFlow(false)
+        api.spaceList[0] = api.spaceList[0].copy(categories = listOf(app.mjolnir.protocol.Category("g", "General", 0)))
+        val chat = api.addChannel("s1", "general", owner = admin).also { api.chatState.setPlacement(it, "g") }
+        val vm = ChatViewModel(controller, api, nicknames, { me.deviceId }, foreground, chatsVisible, SavedStateHandle(), io = main.dispatcher, serverFeatures = servers)
+        vm.refresh(); controller.refresh(); advanceUntilIdle()
+        assertTrue(vm.list.value.servers.isEmpty(), "device mode or an older relay: Channels and Private chats as before")
+        servers.value = true; advanceUntilIdle()
+        val server = vm.list.value.servers.getValue("s1")
+        val rows = vm.list.value.groups.single().channels
+        assertEquals(listOf("General", chat), serverItems(server, rows, emptyList(), emptySet()).map {
+            when (it) { is ServerItem.Heading -> it.category.name; is ServerItem.Chat -> it.row.chat.id; is ServerItem.Room -> it.room.id }
+        })
     }
 }

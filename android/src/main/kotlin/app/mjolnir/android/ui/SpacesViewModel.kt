@@ -19,6 +19,11 @@ import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.SpaceRef
+import app.mjolnir.protocol.Permission
+import app.mjolnir.protocol.VoiceRoom
+import app.mjolnir.client.MemberGroup
+import app.mjolnir.client.Permissions
+import app.mjolnir.client.serverSettingsTabs
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -80,6 +85,13 @@ data class SpacesUi(
     val accounts: Boolean = false,
     /** The open *Reset PIN…* dialog, if any. */
     val resetPin: ResetPinAsk? = null,
+    /**
+     * A relay with servers (protocol 3, not device mode): joining takes an invite link or code, Server settings and
+     * invite links replace the admin's 5-minute code, and the member list is grouped by role with Away.
+     */
+    val serverFeatures: Boolean = false,
+    /** Voice room names by id, for a member's `In voice: {room}`. */
+    val roomNames: Map<String, String> = emptyMap(),
 ) {
     /** The name to show for [peer]: its nickname, else its real name. */
     fun nameOf(peer: Peer): String = nicknames[peer.deviceId] ?: peer.name
@@ -93,6 +105,31 @@ data class SpacesUi(
     /** *Reset PIN…*: only on an accounts relay, only for the space's admin, and never on their own row. */
     fun canResetPin(space: Space, member: Peer): Boolean =
         accounts && selfId != null && space.adminId == selfId && member.deviceId != selfId
+
+    /** *Server settings…*: on a relay with servers, when the viewer may use at least one of its tabs. */
+    fun canOpenSettings(space: Space): Boolean = serverFeatures && serverSettingsTabs(space, selfId).isNotEmpty()
+
+    /** *Invite…* (Server settings at Invites): on a relay with servers, with Create invites. */
+    fun canInviteByLink(space: Space): Boolean = serverFeatures && Permissions.can(space, Permission.CREATE_INVITES, selfId)
+
+    /** The member list grouped by the roles shown separately, then Online, then Offline (see [app.mjolnir.client.memberGroups]). */
+    fun memberGroups(space: Space): List<MemberGroup> = app.mjolnir.client.memberGroups(space, presence, ::nameOf)
+
+    /** A member's second line: `In voice: {room}`, `Away · active 12m ago`, `Online` or `Last seen …`. */
+    fun memberLine(member: Peer, nowMs: Long): String? =
+        app.mjolnir.client.memberLine(app.mjolnir.client.presenceOf(member, presence), nowMs) { roomNames[it] }
+
+    fun isAway(member: Peer): Boolean = app.mjolnir.client.presenceOf(member, presence).let { it.online && it.away }
+
+    /** `Members · {n} online` (away people are online). */
+    fun membersTitle(space: Space): String =
+        Messages.membersOnline(space.members.count { app.mjolnir.client.presenceOf(it, presence).online })
+
+    /** The colour token of [member]'s highest role, or null. */
+    fun memberColor(space: Space, member: Peer): String? = app.mjolnir.client.memberColor(space, member.deviceId)
+
+    /** *Kick*: the admin, or Kick members over someone below the viewer's highest role. */
+    fun canKick(space: Space, member: Peer): Boolean = serverFeatures && Permissions.canKick(space, selfId, member.deviceId)
 
     /** The space's `{admin} reset {person}'s PIN` notices (accounts only). */
     fun pinResetNotices(space: Space): List<String> =
@@ -130,8 +167,14 @@ class SpacesViewModel(
     private val accounts: StateFlow<Boolean> = MutableStateFlow(false),
     /** Who "me" is, read on every refresh (the app's selfId: the account when signed in); null: asks the relay's `me()` once. */
     private val selfId: (suspend () -> String?)? = null,
+    /** True on a relay with servers (protocol 3) outside device mode. */
+    private val serverFeatures: StateFlow<Boolean> = MutableStateFlow(false),
+    /** The voice rooms of every space (the voice controller's), for `In voice: {room}`. */
+    private val voiceRooms: StateFlow<Map<String, List<VoiceRoom>>> = MutableStateFlow(emptyMap()),
 ) : ViewModel() {
-    private val _state = MutableStateFlow(SpacesUi(nicknames = nicknames.changes.value, presence = presence.value, accounts = accounts.value))
+    private val _state = MutableStateFlow(
+        SpacesUi(nicknames = nicknames.changes.value, presence = presence.value, accounts = accounts.value, serverFeatures = serverFeatures.value),
+    )
     val state: StateFlow<SpacesUi> = _state.asStateFlow()
 
     private var joinJob: Job? = null
@@ -148,6 +191,10 @@ class SpacesViewModel(
         viewModelScope.launch { nicknames.changes.collect { shown -> _state.update { it.copy(nicknames = shown) } } }
         viewModelScope.launch { presence.collect { live -> _state.update { it.copy(presence = live) } } }
         viewModelScope.launch { accounts.collect { on -> _state.update { it.copy(accounts = on, resetPin = it.resetPin?.takeIf { on }) } } }
+        viewModelScope.launch { serverFeatures.collect { on -> _state.update { it.copy(serverFeatures = on) } } }
+        viewModelScope.launch {
+            voiceRooms.collect { rooms -> _state.update { it.copy(roomNames = rooms.values.flatten().associate { r -> r.id to r.name }) } }
+        }
         restoreInvite()
     }
 
@@ -209,10 +256,17 @@ class SpacesViewModel(
         quietly { fetch() }
     }
 
-    /** Claims [code] as a space invite and waits for the admin; an active attempt is not restarted. */
+    /**
+     * On a relay with servers, joins by invite link or code at once; else claims [code] as a space invite and waits for
+     * the admin. An active attempt is not restarted.
+     */
     fun join(code: String) {
         if (joinJob?.isActive == true) return
         _state.update { it.copy(join = JoinUi.Idle) }
+        if (serverFeatures.value) {
+            joinJob = viewModelScope.launch { joinServer(code) }
+            return
+        }
         joinJob = viewModelScope.launch {
             var claimed: SpaceRef? = null
             // The claim answer names the space; claimAndAwait only hands back the admin.
@@ -239,6 +293,20 @@ class SpacesViewModel(
         }
     }
 
+    private suspend fun joinServer(input: String) {
+        try {
+            val space = api.joinServerInvite(input.trim())
+            quietly { fetch() }
+            _state.update { it.copy(join = JoinUi.Joined(space.name)) }
+            afterChange()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RelayException) {
+            _state.update { it.copy(join = JoinUi.Failed(Messages.serverError(e))) }
+            if (e.kind == RelayErrorKind.UNAUTHORIZED) resetRegistration()
+        }
+    }
+
     fun dismissJoin() { if (joinJob?.isActive != true) _state.update { it.copy(join = JoinUi.Idle) } }
 
     fun askDelete(space: Space) = ask("Delete ${space.name}?", "Delete space", SpaceAction.Delete(space.id))
@@ -246,6 +314,8 @@ class SpacesViewModel(
     fun askTakeOver(space: Space) = ask("Take over ${space.name}?", "Take over as admin", SpaceAction.TakeOver(space.id))
     fun askRemove(space: Space, member: Peer) =
         ask("Remove ${_state.value.nameOf(member)} from ${space.name}?", "Remove", SpaceAction.Remove(space.id, member.deviceId))
+    fun askKick(space: Space, member: Peer) =
+        ask(Messages.kickConfirm(_state.value.nameOf(member), space.name), Messages.KICK, SpaceAction.Remove(space.id, member.deviceId))
     fun askMakeAdmin(space: Space, member: Peer) =
         ask("Make ${_state.value.nameOf(member)} admin of ${space.name}?", "Make admin", SpaceAction.MakeAdmin(space.id, member.deviceId))
 

@@ -78,6 +78,7 @@ import app.mjolnir.android.ui.VoiceSettingsViewModel
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import app.mjolnir.android.ui.SpacesViewModel
+import app.mjolnir.android.ui.ServerSettingsViewModel
 import app.mjolnir.android.ui.ThrowScreen
 import app.mjolnir.android.ui.ThrowViewModel
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +106,9 @@ class MainActivity : ComponentActivity() {
                     c.appForeground, c.chatsVisible, extras.createSavedStateHandle(),
                     onRead = { chatId -> cancelChatNotification(appContext, chatId) }, media = media, videos = c.chatVideos,
                     onSpacesLoaded = voice::spacesLoaded,
+                    serverFeatures = c.session.account.serverFeatures,
+                    collapsedCategories = { try { c.config.read().collapsedCategories } catch (e: java.io.IOException) { emptySet() } },
+                    saveCollapsedCategories = { ids -> try { c.config.update { it.copy(collapsedCategories = ids) } } catch (e: java.io.IOException) { } },
                 ) as T
             }
             if (modelClass != SpacesViewModel::class.java) return create(modelClass)
@@ -117,6 +121,7 @@ class MainActivity : ComponentActivity() {
                 onPeersAffected = { throwing.refreshTargets() }, onUnauthorized = { resetQuietly(c.session) },
                 presence = c.chatController.presence, onSpacesLoaded = { all -> c.chatController.seedPresence(all); voice.spacesLoaded(all) },
                 accounts = c.accountMode, selfId = { withContext(Dispatchers.IO) { c.selfId() } },
+                serverFeatures = c.session.account.serverFeatures, voiceRooms = c.voice.rooms,
             ) as T
         }
 
@@ -144,6 +149,16 @@ class MainActivity : ComponentActivity() {
                 }
                 CaughtViewModel::class.java -> CaughtViewModel(c.caught, c.caughtChanged, Dispatchers.IO, c.nicknames)
                 GuestRoomViewModel::class.java -> GuestRoomViewModel(c.guestRoom)
+                ServerSettingsViewModel::class.java -> {
+                    val chats = c.chatController
+                    val voice = c.voice
+                    ServerSettingsViewModel(
+                        c.api, c.nicknames, selfId = { withContext(Dispatchers.IO) { c.selfId() } }, chats = chats.chats, rooms = voice.rooms,
+                        // The chats and voice rooms follow a move or a lock; the Spaces list refreshes when settings close.
+                        onChanged = { c.refreshAfterServerChange() },
+                        onUnauthorized = { resetQuietly(session) },
+                    )
+                }
                 VoiceViewModel::class.java -> {
                     val appContext = applicationContext
                     VoiceViewModel(
@@ -256,7 +271,7 @@ class MainActivity : ComponentActivity() {
                             Screen.THROW -> ThrowScreen(throwVm, importer, onPairDevice = { screen = Screen.DEVICES })
                             Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings, onVoiceSettings = { focusVoiceSettings = true; screen = Screen.SETTINGS })
                             Screen.CAUGHT -> CaughtScreen(viewModel(factory = factory))
-                            Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), account = accountVm)
+                            Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), account = accountVm, serverSettings = viewModel(factory = factory))
                             Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings, account = accountVm, updateCheck = updateCheck, onCheckUpdates = { container.updateFlow.checkNow() })
                         }
                     }

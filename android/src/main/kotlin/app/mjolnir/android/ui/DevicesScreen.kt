@@ -100,6 +100,8 @@ fun DevicesScreen(
     vm: DevicesViewModel, pairing: PairingViewModel, spaces: SpacesViewModel, guestRoom: GuestRoomViewModel, modifier: Modifier = Modifier,
     /** On an accounts relay: device pairing is hidden, and My devices shows instead. */
     account: AccountViewModel? = null,
+    /** Server settings (a relay with servers), opened from the Spaces screen. */
+    serverSettings: ServerSettingsViewModel? = null,
 ) {
     val state by vm.state.collectAsState()
     val accountState = account?.state?.collectAsState()?.value
@@ -117,7 +119,7 @@ fun DevicesScreen(
     LaunchedEffect(pairingState) { if (pairingState is PairingUi.Paired) vm.refresh() }
 
     spacesStart?.let { start ->
-        SpacesScreen(spaces, start, onBack = { spacesStart = null; vm.refresh() }, modifier)
+        SpacesScreen(spaces, start, onBack = { spacesStart = null; vm.refresh() }, modifier, settings = serverSettings)
         return
     }
     if (showGuestRoom) {
@@ -163,7 +165,7 @@ fun DevicesScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!accountMode) Button(onClick = { pairing.restart(); showPairing = true }, shape = ButtonShape) { Text("Pair a device") }
                 Button(onClick = { spacesStart = SpacesStart.NEW }, shape = ButtonShape) { Text("New space") }
-                Button(onClick = { spacesStart = SpacesStart.JOIN }, shape = ButtonShape) { Text("Join a space") }
+                Button(onClick = { spacesStart = SpacesStart.JOIN }, shape = ButtonShape) { Text(if (spacesState.serverFeatures) app.mjolnir.client.Messages.JOIN_A_SERVER else "Join a space") }
             }
         }
     }

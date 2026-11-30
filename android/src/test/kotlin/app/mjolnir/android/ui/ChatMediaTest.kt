@@ -124,14 +124,14 @@ class ChatMediaTest {
     @Test fun sheetActionsForMedia() {
         val photo = listOf(att("f", AttachmentKind.IMAGE, "a.jpg", 10))
         assertEquals(listOf(MessageAction.DOWNLOAD, MessageAction.SHARE, MessageAction.INFO, MessageAction.EDIT, MessageAction.DELETE),
-            messageActions(msg(me, "look", photo), me.deviceId, isSpaceAdmin = false))
+            messageActions(msg(me, "look", photo), me.deviceId, canDeleteOthers = false))
         // A media-only message of ours has no text to edit.
         assertEquals(listOf(MessageAction.DOWNLOAD, MessageAction.SHARE, MessageAction.INFO, MessageAction.DELETE),
-            messageActions(msg(me, null, photo), me.deviceId, isSpaceAdmin = false))
-        assertEquals(listOf(MessageAction.DOWNLOAD, MessageAction.SHARE), messageActions(msg(sam, null, photo), me.deviceId, isSpaceAdmin = false))
-        assertEquals(listOf(MessageAction.DOWNLOAD, MessageAction.SHARE, MessageAction.DELETE), messageActions(msg(sam, null, photo), me.deviceId, isSpaceAdmin = true))
-        assertEquals(listOf(MessageAction.SHARE), messageActions(msg(sam, "hi", emptyList()), me.deviceId, isSpaceAdmin = false))
-        assertTrue(messageActions(msg(sam, null, photo, deleted = true), me.deviceId, isSpaceAdmin = false).isEmpty())
+            messageActions(msg(me, null, photo), me.deviceId, canDeleteOthers = false))
+        assertEquals(listOf(MessageAction.DOWNLOAD, MessageAction.SHARE), messageActions(msg(sam, null, photo), me.deviceId, canDeleteOthers = false))
+        assertEquals(listOf(MessageAction.DOWNLOAD, MessageAction.SHARE, MessageAction.DELETE), messageActions(msg(sam, null, photo), me.deviceId, canDeleteOthers = true))
+        assertEquals(listOf(MessageAction.SHARE), messageActions(msg(sam, "hi", emptyList()), me.deviceId, canDeleteOthers = false))
+        assertTrue(messageActions(msg(sam, null, photo, deleted = true), me.deviceId, canDeleteOthers = false).isEmpty())
         // The sheet's first line, as in the mockup ("Video · 18 MB · from Fred's phone").
         assertEquals("Video · 18 MB", sheetSummary(msg(sam, null, listOf(att("v", AttachmentKind.VIDEO, "trip.mp4", 18L shl 20)))))
         // The mockup's sheet line gives a video's length when it is known and in bounds.
