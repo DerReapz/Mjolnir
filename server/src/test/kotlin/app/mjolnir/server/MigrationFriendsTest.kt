@@ -131,6 +131,208 @@ class MigrationFriendsTest {
         }
     }
 
+    /**
+     * Turns a database written by this build into one exactly as v1.0.224 (the servers release, before friends) left it:
+     * the `chats` table as that release defined it (`space_id NOT NULL`, its columns in that order, no `dm_key`), and no
+     * `meta`, friendships, friend requests or blocks. With [preServers], also as from before servers (no categories, roles
+     * or placement columns), like ServersTest's database.
+     */
+    private fun makeV1_0_224(db: File, preServers: Boolean) {
+        DriverManager.getConnection("jdbc:sqlite:$db").use { c ->
+            c.createStatement().use { st ->
+                for (t in listOf("meta", "friendships", "friend_requests", "blocks")) st.executeUpdate("DROP TABLE $t")
+                // v1.0.224's definition: created with six columns, the rest added one by one (in this order) on later starts.
+                st.executeUpdate(
+                    """CREATE TABLE chats_old(
+                    id TEXT PRIMARY KEY,
+                    space_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    rev INTEGER NOT NULL DEFAULT 0)"""
+                )
+                st.executeUpdate("ALTER TABLE chats_old ADD COLUMN kind TEXT NOT NULL DEFAULT 'PRIVATE'")
+                val placement = if (preServers) "" else ",category_id,position,access_json"
+                if (!preServers) {
+                    st.executeUpdate("ALTER TABLE chats_old ADD COLUMN category_id TEXT NULL")
+                    st.executeUpdate("ALTER TABLE chats_old ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+                    st.executeUpdate("ALTER TABLE chats_old ADD COLUMN access_json TEXT NULL")
+                }
+                val cols = "id,space_id,name,owner_id,created_at,rev,kind$placement"
+                st.executeUpdate("INSERT INTO chats_old($cols) SELECT $cols FROM chats")
+                st.executeUpdate("DROP TABLE chats")
+                st.executeUpdate("ALTER TABLE chats_old RENAME TO chats")
+                st.executeUpdate("CREATE INDEX chats_space ON chats(space_id)")
+                if (preServers) {
+                    st.executeQuery("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name IN ('voice_rooms','categories','roles','member_roles') AND sql IS NOT NULL").use { rs ->
+                        buildList { while (rs.next()) add(rs.getString(1)) }
+                    }.forEach { st.executeUpdate("DROP INDEX $it") }
+                    for (t in listOf("categories", "roles", "member_roles")) st.executeUpdate("DROP TABLE $t")
+                    for (col in listOf("category_id", "position", "access_json")) st.executeUpdate("ALTER TABLE voice_rooms DROP COLUMN $col")
+                }
+            }
+        }
+    }
+
+    /** `chats`' columns as (name, notnull) in order. */
+    private fun chatColumns(db: File): List<Pair<String, Boolean>> = DriverManager.getConnection("jdbc:sqlite:$db").use { c ->
+        c.createStatement().use { st ->
+            st.executeQuery("PRAGMA table_info(chats)").use { rs -> buildList { while (rs.next()) add(rs.getString("name") to (rs.getInt("notnull") != 0)) } }
+        }
+    }
+
+    private fun tables(db: File): Set<String> = DriverManager.getConnection("jdbc:sqlite:$db").use { c ->
+        c.createStatement().use { st -> st.executeQuery("SELECT name FROM sqlite_master WHERE type='table'").use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } } }
+    }
+
+    /** Every table's schema and rows, for "a later start changed nothing". */
+    private fun dump(db: File): List<String> = DriverManager.getConnection("jdbc:sqlite:$db").use { c ->
+        c.createStatement().use { st ->
+            val schema = st.executeQuery("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").use { rs ->
+                buildList { while (rs.next()) add("${rs.getString(1)} ${rs.getString(2)}: ${rs.getString(3)}") }
+            }
+            schema + schema.filter { it.startsWith("table ") }.map { it.removePrefix("table ").substringBefore(":") }.flatMap { t ->
+                st.executeQuery("SELECT * FROM \"$t\"").use { rs ->
+                    val n = rs.metaData.columnCount
+                    buildList { while (rs.next()) add("$t " + (1..n).joinToString("|") { rs.getString(it) ?: "NULL" }) }.sorted()
+                }
+            }
+        }
+    }
+
+    @Test fun upgradeFromV1_0_224() = upgradeFromOldRelay(preServers = false)
+
+    @Test fun upgradeFromBeforeServers() = upgradeFromOldRelay(preServers = true)
+
+    /**
+     * Review Focus 3 end to end: the owner's relay database (v1.0.224 shape, or older) with real private chats, through
+     * the backup, the `chats` rebuild and both migrations in one start; a second start changes nothing.
+     */
+    private fun upgradeFromOldRelay(preServers: Boolean) {
+        val dir = createTempDirectory("mjolnir-v1-0-224").toFile()
+        val db = File(dir, "mjolnir.db")
+        val url = "jdbc:sqlite:${db.absolutePath}"
+        val files = FileStorage(createTempDirectory("mjolnir-files").toFile())
+        lateinit var ann: RegisterResponse; lateinit var bo: RegisterResponse; lateinit var cy: RegisterResponse; lateinit var di: RegisterResponse
+        lateinit var spaceId: String; lateinit var tripId: String; lateinit var pairId: String; lateinit var generalId: String
+        lateinit var before: ChatSync; lateinit var pairBefore: ChatSync; lateinit var generalBefore: ChatSync; lateinit var fileId: String
+        val photo = ByteArray(300) { (it % 7).toByte() }
+
+        relayTest(limits = many, store = Store(url, dir), files = files) {
+            ann = register("Ann"); bo = register("Bo"); cy = register("Cy"); di = register("Di")
+            val space = store.createSpace(accountOf(ann), "Book Club", clock.now)
+            spaceId = space.id
+            listOf(bo, cy, di).forEach { store.addMember(space.id, accountOf(it), clock.now) }
+            generalId = store.openChatsIn(space.id).single().id
+            val trip = store.createChat(space.id, accountOf(ann), "Trip", clock.now)!!
+            tripId = trip.id
+            store.addChatMember(trip.id, accountOf(bo), clock.now)
+            store.addChatMember(trip.id, accountOf(cy), clock.now)
+            val pair = store.createChat(space.id, accountOf(bo), "Pair", clock.now)!!
+            pairId = pair.id
+            store.addChatMember(pair.id, accountOf(cy), clock.now)
+            assertNotNull(store.createInvite(trip.id, accountOf(di), accountOf(ann), clock.now))
+            assertNotNull(store.createInvite(pair.id, accountOf(di), accountOf(cy), clock.now))
+            store.setMuted(trip.id, accountOf(cy), true)
+            assertEquals(HttpStatusCode.Created, postIn(ann, trip.id, "hello all").status)
+            val f = upload(bo, "map.jpg", photo, "image/jpeg")
+            fileId = f.id
+            val att = Attachment(f.id, AttachmentKind.IMAGE, "map.jpg", f.sizeBytes, "image/jpeg", 10, 10)
+            assertEquals(HttpStatusCode.Created, postIn(bo, trip.id, "the map", listOf(att)).status)
+            assertEquals(HttpStatusCode.Created, postIn(bo, pair.id, "psst").status)
+            assertEquals(HttpStatusCode.Created, postIn(di, generalId, "hi club").status)
+            val rev = store.chat(trip.id)!!.rev
+            for (d in listOf(ann, bo)) {
+                client.post("/v1/chats/${trip.id}/read") { bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(ReadRequest(rev)) }
+            }
+            client.post("/v1/chats/${trip.id}/seen") { bearerAuth(cy.token); contentType(ContentType.Application.Json); setBody(SeenRequest(rev)) }
+            before = syncIn(ann, trip.id).body()
+            pairBefore = syncIn(cy, pair.id).body()
+            generalBefore = syncIn(di, generalId).body()
+            assertEquals(3, before.receipts.size)
+        }
+        makeV1_0_224(db, preServers)
+        // The fixture is the old shape: NOT NULL space_id, no dm_key, no migration flag, PRIVATE chats.
+        val oldColumns = listOf("id", "space_id", "name", "owner_id", "created_at", "rev", "kind") +
+            if (preServers) emptyList() else listOf("category_id", "position", "access_json")
+        assertEquals(oldColumns, chatColumns(db).map { it.first })
+        assertTrue(chatColumns(db).single { it.first == "space_id" }.second)
+        assertFalse("meta" in tables(db))
+        assertEquals("PRIVATE", kindIn(url, tripId))
+
+        // The first start of this build.
+        relayTest(limits = many, store = Store(url, dir), files = files) {
+            // The backup was written first: the old shape, untouched.
+            val backup = File(dir, "mjolnir.pre-friends.db")
+            assertTrue(backup.isFile)
+            assertFalse(File(dir, "mjolnir.pre-friends.db.tmp").exists())
+            assertEquals(oldColumns, chatColumns(backup).map { it.first })
+            assertTrue(chatColumns(backup).single { it.first == "space_id" }.second)
+            assertFalse("meta" in tables(backup))
+            assertEquals("PRIVATE", kindIn("jdbc:sqlite:${backup.absolutePath}", tripId))
+            assertEquals("PRIVATE", kindIn("jdbc:sqlite:${backup.absolutePath}", pairId))
+            assertEquals(preServers, File(dir, "mjolnir.pre-servers.db").isFile)
+
+            // The table was rebuilt: space_id may be null now, every column there.
+            assertFalse(chatColumns(db).single { it.first == "space_id" }.second)
+            assertEquals(
+                listOf("id", "space_id", "name", "owner_id", "created_at", "rev", "kind", "category_id", "position", "access_json", "dm_key"),
+                chatColumns(db).map { it.first },
+            )
+
+            // Both private chats are group DMs, out of the server.
+            for ((id, name) in listOf(tripId to "Trip (from Book Club)", pairId to "Pair (from Book Club)")) {
+                val chat = store.chat(id)!!
+                assertEquals(ChatKind.GROUP_DM, chat.kind, name)
+                assertEquals(name, chat.name)
+                assertNull(chat.spaceId)
+                assertEquals("", chat.ownerId)
+                assertNull(chat.categoryId)
+                assertNull(chat.access)
+            }
+            assertEquals(setOf(accountOf(bo), accountOf(cy)), store.chatMembers(pairId).map { it.id }.toSet())
+            assertEquals(setOf(tripId, pairId), dmsOf(cy).map { it.id }.toSet())
+            assertEquals(setOf(tripId), dmsOf(ann).map { it.id }.toSet())
+            assertTrue(dmsOf(di).isEmpty())
+            // The server lists its open channel only, still in its General category, with its history.
+            val listed = client.get("/v1/spaces/$spaceId/chats") { bearerAuth(ann.token) }.body<List<ChatSummary>>().map { it.id }
+            assertEquals(listOf(generalId), listed)
+            val general = store.chat(generalId)!!
+            assertEquals(ChatKind.OPEN, general.kind)
+            assertEquals(spaceId, general.spaceId)
+            val categories = store.categoriesIn(spaceId)
+            assertEquals(listOf("General"), categories.map { it.name })
+            assertEquals(categories.single().id, general.categoryId)
+            assertEquals(generalBefore.messages, syncIn(di, generalId).body<ChatSync>().messages)
+
+            // Members, history, receipts, mute and the file are as they were.
+            val after = syncIn(ann, tripId).body<ChatSync>()
+            assertEquals(before.members.map { it.deviceId }.toSet(), after.members.map { it.deviceId }.toSet())
+            assertEquals(before.messages, after.messages)
+            assertEquals(before.receipts.sortedBy { it.deviceId }, after.receipts.sortedBy { it.deviceId })
+            assertEquals(before.rev, after.rev)
+            assertEquals(pairBefore.messages, syncIn(cy, pairId).body<ChatSync>().messages)
+            assertTrue(store.isMuted(tripId, accountOf(cy)))
+            for (d in listOf(ann, cy)) {
+                val r = client.get("/v1/files/$fileId") { bearerAuth(d.token) }
+                assertEquals(HttpStatusCode.OK, r.status)
+                assertContentEquals(photo, r.readRawBytes())
+            }
+            assertEquals(HttpStatusCode.NotFound, client.get("/v1/files/$fileId") { bearerAuth(di.token) }.status)
+            // The pending invites went.
+            assertTrue(client.get("/v1/chat-invites") { bearerAuth(di.token) }.body<List<ChatInvite>>().isEmpty())
+            assertEquals(0, store.inviteParties(tripId).size + store.inviteParties(pairId).size)
+        }
+
+        // A second start: no backup, no rebuild, no migration; nothing in the database changes.
+        listOf("mjolnir.pre-friends.db", "mjolnir.pre-servers.db", "mjolnir.pre-accounts.db").forEach { File(dir, it).delete() }
+        val settled = dump(db)
+        Store(url, dir)
+        assertEquals(settled, dump(db))
+        assertFalse(File(dir, "mjolnir.pre-friends.db").exists())
+        assertFalse(File(dir, "mjolnir.pre-servers.db").exists())
+    }
+
     @Test fun backupOnceAndMigrationOnce() {
         val dir = createTempDirectory("mjolnir-friends-once").toFile()
         val url = "jdbc:sqlite:${File(dir, "mjolnir.db").absolutePath}"
