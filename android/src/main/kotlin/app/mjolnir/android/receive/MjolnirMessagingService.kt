@@ -9,13 +9,27 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** The relay's "doorbell": a data message `{"type":"inbox"}` (no content) that triggers a drain. */
+/**
+ * What the relay's push "doorbell" (a data message with no content) asks for: `{"type":"inbox"}` fetches the inbox;
+ * `{"type":"call"}` (a DM call ringing, or with `"group":"true"` a group call that started) briefly opens the call-only
+ * ring listener, which hears the call replayed. Only a call push opens a socket (ruling R-S2a).
+ */
+class PushDoorbell(private val drainInbox: () -> Unit, private val listenForCalls: () -> Unit) {
+    fun onPush(data: Map<String, String>) {
+        when (data["type"]) {
+            "inbox" -> drainInbox()
+            "call" -> listenForCalls()
+        }
+    }
+}
+
+/** Receives the relay's doorbells ([PushDoorbell]). */
 class MjolnirMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["type"] != "inbox") return
-        enqueueInboxDrain(applicationContext)
-        // The doorbell also rings for a call: the ringing is replayed to a device that connects.
-        (applicationContext as MjolnirApp).container.ringListener.check()
+        PushDoorbell(
+            drainInbox = { enqueueInboxDrain(applicationContext) },
+            listenForCalls = { (applicationContext as MjolnirApp).container.ringListener.check() },
+        ).onPush(message.data)
     }
 
     override fun onNewToken(token: String) {

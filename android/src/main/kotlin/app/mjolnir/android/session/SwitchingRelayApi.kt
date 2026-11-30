@@ -116,4 +116,5 @@ class SwitchingRelayApi(private val current: () -> RelayApi) : RelayApi {
         current().downloadChatFile(fileId, target, onProgress)
     override fun chatFileRequest(fileId: String) = current().chatFileRequest(fileId)
     override fun events() = current().events()
+    override fun callEvents() = current().callEvents()
 }

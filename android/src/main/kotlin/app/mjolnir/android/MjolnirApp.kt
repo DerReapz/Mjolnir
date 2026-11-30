@@ -34,6 +34,7 @@ import app.mjolnir.android.chat.scheduleChatSendsWhenWaiting
 import app.mjolnir.client.ChatController
 import app.mjolnir.client.FriendsController
 import app.mjolnir.client.Messages
+import app.mjolnir.client.chatDisplayName
 import app.mjolnir.client.voice.CallController
 import app.mjolnir.android.calls.AndroidCallAlerts
 import app.mjolnir.android.calls.PhoneCalls
@@ -69,6 +70,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import app.mjolnir.client.AccountState
 import java.io.File
@@ -305,7 +307,14 @@ class AppContainer(context: Context) {
         PhoneCalls(
             CallController({ api }, scope, joinRoom = ::joinCallRoom, leaveRoom = { voice.leave() }, selfId = ::selfId),
             scope, AndroidCallAlerts(appContext), fullScreen = { canRingFullScreen(appContext) },
-        )
+            groupName = { id ->
+                chatController.chats.value.firstOrNull { it.id == id }
+                    ?.let { chatDisplayName(it, chatController.members(id).value, selfId()) { p -> nicknames.get(p.deviceId) ?: p.name } }
+            },
+        ).also { calls ->
+            // "Calling {name}…" goes when its voice session ends.
+            scope.launch { voice.active.map { it?.roomId }.distinctUntilChanged().collect(calls.controller::onVoiceRoom) }
+        }
     }
 
     /** Never voice without the foreground service: if Android refuses it, the call's room is not joined and the voice UI says why. */
@@ -334,9 +343,9 @@ class AppContainer(context: Context) {
         alsoTo = { voice.onEvent(it); session.account.onEvent(it); idleReporter.onEvent(it); friends.onEvent(it); calls.controller.onEvent(it) },
     )
 
-    /** In the background: each push doorbell listens briefly for a call ringing (see [RingListener]). */
+    /** In the background: each call push listens briefly, on the call-only socket, for the call (see [RingListener]). */
     val ringListener = RingListener(
-        events = { api.events() }, calls.controller, CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        events = { api.callEvents() }, calls.controller, CoroutineScope(SupervisorJob() + Dispatchers.IO),
         enabled = { session.account.friendFeatures.value && relayUsable.value && !appForeground.value },
     )
 

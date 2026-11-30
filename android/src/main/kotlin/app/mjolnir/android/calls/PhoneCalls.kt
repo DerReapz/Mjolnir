@@ -1,9 +1,11 @@
 package app.mjolnir.android.calls
 
 import android.app.Notification
+import app.mjolnir.android.CHANNEL_CHAT
 import app.mjolnir.android.notificationId
 import app.mjolnir.client.Messages
 import app.mjolnir.client.voice.CallController
+import app.mjolnir.client.voice.GroupCall
 import app.mjolnir.client.voice.IncomingCall
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Limits
@@ -17,16 +19,19 @@ const val CHANNEL_CALLS = "calls"
 
 const val ACTION_CALL_ACCEPT = "app.mjolnir.call.ACCEPT"
 const val ACTION_CALL_DECLINE = "app.mjolnir.call.DECLINE"
+/** A group call's notification: *Join* opens the app on the group DM and joins its call. */
+const val ACTION_CALL_JOIN = "app.mjolnir.call.JOIN"
 const val EXTRA_CALL_CHAT = "callChat"
 const val EXTRA_CALL_NAME = "callName"
 
 /** What a call notification's button does. */
-enum class CallAction { ACCEPT, DECLINE }
+enum class CallAction { ACCEPT, DECLINE, JOIN }
 
 /** The action of a notification button's intent, or null for anything else (the full-screen intent has none). */
 fun callAction(action: String?): CallAction? = when (action) {
     ACTION_CALL_ACCEPT -> CallAction.ACCEPT
     ACTION_CALL_DECLINE -> CallAction.DECLINE
+    ACTION_CALL_JOIN -> CallAction.JOIN
     else -> null
 }
 
@@ -62,6 +67,30 @@ fun incomingCallSpec(call: IncomingCall, name: String, fullScreen: Boolean): Inc
 )
 
 /**
+ * A group DM's call that someone else started: a normal notification (the chat channel, no ringing, never full screen),
+ * `{group}: Call in progress · Join`, with *Join*.
+ */
+data class GroupCallSpec(
+    val chatId: String,
+    val id: Int,
+    val channel: String,
+    val title: String,
+    /** The group's name as the app shows it ("" when it isn't known yet). */
+    val groupName: String,
+    /** Label to intent action, in order. */
+    val actions: List<Pair<String, String>>,
+)
+
+/** The notification id of [chatId]'s group call. */
+fun groupCallNotificationId(chatId: String): Int = notificationId("groupcall:$chatId")
+
+fun groupCallSpec(call: GroupCall, groupName: String?): GroupCallSpec = GroupCallSpec(
+    chatId = call.chatId, id = groupCallNotificationId(call.chatId), channel = CHANNEL_CHAT,
+    title = groupName?.let(Messages::groupCallNotification) ?: Messages.CALL_IN_PROGRESS_JOIN, groupName = groupName.orEmpty(),
+    actions = listOf(Messages.JOIN to ACTION_CALL_JOIN),
+)
+
+/**
  * Whether the ringing may take the whole screen: always below Android 14 ([sdk] < 34); from 14 only while the app holds
  * the full-screen-intent permission ([canUseFullScreenIntent]), else the call shows as a heads-up notification.
  */
@@ -71,12 +100,15 @@ fun fullScreenAllowed(sdk: Int, canUseFullScreenIntent: () -> Boolean): Boolean 
 interface CallAlerts {
     fun show(spec: IncomingCallSpec)
     fun cancel(chatId: String)
+    fun showGroupCall(spec: GroupCallSpec)
+    fun cancelGroupCall(chatId: String)
 }
 
 /**
  * The phone's side of calls: each new ring of [controller] becomes a notification, and it goes as soon as the call stops
  * ringing here (answered here or on another device, declined, missed, ended, or the ring ran out). Accepting joins the
- * call's room through the controller (the app's voice engine, in the VoiceService).
+ * call's room through the controller (the app's voice engine, in the VoiceService). A group call someone else started
+ * is a plain notification with *Join* ([GroupCallSpec]), named by [groupName]; it goes when the call ends.
  */
 class PhoneCalls(
     val controller: CallController,
@@ -85,8 +117,20 @@ class PhoneCalls(
     /** Whether a ring may use a full-screen intent now ([fullScreenAllowed]). */
     private val fullScreen: () -> Boolean,
     private val nameOf: (Peer) -> String = { it.name },
+    /** A group DM's name as the app shows it, or null when the chat isn't known here yet. */
+    private val groupName: (String) -> String? = { null },
 ) {
     init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.groupCallsStarted.collect { call -> alerts.showGroupCall(groupCallSpec(call, groupName(call.chatId))) }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var going = emptySet<String>()
+            controller.groupCalls.collect { calls ->
+                (going - calls.keys).forEach(alerts::cancelGroupCall)
+                going = calls.keys
+            }
+        }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             controller.rings.collect { call -> alerts.show(incomingCallSpec(call, nameOf(call.from), fullScreen())) }
         }
@@ -123,6 +167,7 @@ class PhoneCalls(
     /** Signed out or another relay: nothing rings any more. */
     fun clear() {
         controller.ringing.value.forEach { alerts.cancel(it.chatId) }
+        controller.groupCalls.value.keys.forEach(alerts::cancelGroupCall)
         controller.clear()
     }
 }

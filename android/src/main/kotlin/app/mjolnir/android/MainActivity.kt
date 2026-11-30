@@ -87,6 +87,11 @@ import app.mjolnir.android.ui.ThrowViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import app.mjolnir.android.calls.CallAction
+import app.mjolnir.android.calls.EXTRA_CALL_NAME
+import app.mjolnir.android.calls.callAction
 
 class MainActivity : ComponentActivity() {
     private val container get() = (application as MjolnirApp).container
@@ -290,6 +295,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private companion object {
+        /** How long *Join* on a group call notification waits for the call to show up (it may have ended meanwhile). */
+        const val JOIN_WAIT_MS = 10_000L
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -308,6 +318,15 @@ class MainActivity : ComponentActivity() {
         if (screen == SCREEN_CHATS) {
             chat?.let(chatVm::open)
             requestedScreen = Screen.CHATS
+            // A group call notification's *Join*: joins once the app's own socket has the call (it replays on connect).
+            if (chat != null && callAction(intent.action) == CallAction.JOIN) {
+                intent.action = null
+                val name = intent.getStringExtra(EXTRA_CALL_NAME).orEmpty()
+                lifecycleScope.launch {
+                    withTimeoutOrNull(JOIN_WAIT_MS) { container.calls.controller.groupCalls.first { chat in it } } ?: return@launch
+                    voiceVm.joinCall(chat, name)
+                }
+            }
         } else requestedScreen = Screen.CAUGHT
     }
 

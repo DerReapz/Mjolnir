@@ -52,14 +52,18 @@ class CallNotificationTest {
     private class RecordingAlerts : CallAlerts {
         val shown = mutableListOf<IncomingCallSpec>()
         val cancelled = mutableListOf<String>()
+        val groupShown = mutableListOf<GroupCallSpec>()
+        val groupCancelled = mutableListOf<String>()
         override fun show(spec: IncomingCallSpec) { shown += spec }
         override fun cancel(chatId: String) { cancelled += chatId }
+        override fun showGroupCall(spec: GroupCallSpec) { groupShown += spec }
+        override fun cancelGroupCall(chatId: String) { groupCancelled += chatId }
     }
 
     private fun TestScope.phoneCalls(alerts: CallAlerts, fullScreen: Boolean = true): PhoneCalls {
         val scope = CoroutineScope(main.dispatcher)
         val controller = CallController({ api }, scope, joinRoom = { joined += it }, leaveRoom = {}, selfId = { api.me.deviceId })
-        return PhoneCalls(controller, scope, alerts, fullScreen = { fullScreen }).also { runCurrent() }
+        return PhoneCalls(controller, scope, alerts, fullScreen = { fullScreen }, groupName = { if (it == "g-1") "Climbing" else null }).also { runCurrent() }
     }
 
     private fun ring(calls: PhoneCalls, chatId: String = "dm-1") =
@@ -173,6 +177,44 @@ class CallNotificationTest {
         calls.controller.onEvent(RelayEvent.CallEnded("dm-1", CallEndReason.MISSED)); runCurrent()
         assertTrue("dm-1" in alerts.cancelled)
         assertEquals(1, closed)
+    }
+
+    @Test fun groupCallShowsPlainNotificationWithJoin() = runTest {
+        val alerts = RecordingAlerts()
+        val calls = phoneCalls(alerts)
+        // Ann starts a call in a group DM: a normal notification with Join; nothing rings full screen.
+        calls.controller.onEvent(RelayEvent.CallInProgress("g-1", "room-g1", emptyList(), startedBy = "ann")); runCurrent()
+        val spec = alerts.groupShown.single()
+        assertEquals("g-1", spec.chatId)
+        assertEquals("Climbing: Call in progress · Join", spec.title)
+        assertEquals(CHANNEL_CHAT, spec.channel)
+        assertEquals(listOf(Messages.JOIN to ACTION_CALL_JOIN), spec.actions)
+        assertTrue(alerts.shown.isEmpty())
+        // Someone joining is the same call: no second notification. An unknown group reads as just the line.
+        calls.controller.onEvent(RelayEvent.CallInProgress("g-1", "room-g1", listOf(ann), startedBy = "ann")); runCurrent()
+        assertEquals(1, alerts.groupShown.size)
+        calls.controller.onEvent(RelayEvent.CallInProgress("g-2", "room-g2", emptyList(), startedBy = "ann")); runCurrent()
+        assertEquals(Messages.CALL_IN_PROGRESS_JOIN, alerts.groupShown.last().title)
+        // The call ends: its notification goes.
+        calls.controller.onEvent(RelayEvent.CallEnded("g-1", CallEndReason.ENDED)); runCurrent()
+        assertEquals(listOf("g-1"), alerts.groupCancelled)
+        assertEquals(CallAction.JOIN, callAction(ACTION_CALL_JOIN))
+    }
+
+    @Test fun onlyACallPushListensForCalls() {
+        var drained = 0
+        var listened = 0
+        val doorbell = app.mjolnir.android.receive.PushDoorbell(drainInbox = { drained++ }, listenForCalls = { listened++ })
+        // A chat message or an inbox item: the inbox is fetched, no socket opens.
+        doorbell.onPush(mapOf("type" to "inbox"))
+        assertEquals(1, drained); assertEquals(0, listened)
+        // A DM call ringing, or a group call that started: the ring listener, and nothing else.
+        doorbell.onPush(mapOf("type" to "call"))
+        doorbell.onPush(mapOf("type" to "call", "group" to "true"))
+        assertEquals(1, drained); assertEquals(2, listened)
+        doorbell.onPush(mapOf("type" to "other"))
+        doorbell.onPush(emptyMap())
+        assertEquals(1, drained); assertEquals(2, listened)
     }
 
     @Test fun missedCallLine() = runTest {

@@ -15,10 +15,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Hears a call ringing while the app is in the background (its event socket is closed then). The relay rings a sleeping
- * phone's push doorbell and replays the ringing to a device that connects, so on each doorbell [check] opens the event
- * socket briefly: [settleMs] for a replayed ring, then for as long as a call rings here (so answered elsewhere, missed or
- * ended takes the notification down), at most [maxMs]. Only when [enabled] (friends on, signed in, app in the background).
+ * Hears a call while the app is in the background (its event socket is closed then). The relay sends a sleeping phone a
+ * call push (a DM call ringing, or a group call that started) and replays the calls going on to a socket that connects,
+ * so on each call push [check] opens the call-only event socket ([events]: `RelayApi.callEvents`, which never counts for
+ * presence or last seen) briefly: [settleMs] for the replay, then for as long as a call rings here (so answered
+ * elsewhere, missed or ended takes the notification down), at most [maxMs]. Only when [enabled] (friends on, signed in,
+ * app in the background).
  */
 class RingListener(
     private val events: () -> Flow<RelayEvent>,
