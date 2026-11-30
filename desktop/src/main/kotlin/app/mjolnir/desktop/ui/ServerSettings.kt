@@ -35,7 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mjolnir.client.AccessUpdate
-import app.mjolnir.client.forMembersOf
+import app.mjolnir.client.lockEditorSave
 import app.mjolnir.client.BUILT_IN_ADMIN
 import app.mjolnir.client.BUILT_IN_EVERYONE
 import app.mjolnir.client.Messages
@@ -374,7 +374,7 @@ private fun Check(label: String, on: Boolean, color: Color = Forge.text, onToggl
     )
 }
 
-/** Who may see an item: roles and people; nobody picked is unlocked. The admin and Manage channels always see it. */
+/** Who may see an item: roles and people; Save never unlocks (only Unlock does, Ruling R-SR5). The admin and Manage channels always see it. */
 @Composable
 private fun LockEditor(sub: Sub.Lock, ui: ServerSettingsUi, done: () -> Unit) {
     var roles by remember { mutableStateOf(sub.current?.roleIds.orEmpty().toSet()) }
@@ -394,7 +394,7 @@ private fun LockEditor(sub: Sub.Lock, ui: ServerSettingsUi, done: () -> Unit) {
         ForgeSecondaryButton(Messages.CANCEL, onClick = done)
         if (sub.current != null) ForgeSecondaryButton(Messages.UNLOCK, onClick = { sub.save(AccessUpdate.Unlock); done() })
         ForgePrimaryButton(Messages.SAVE, onClick = {
-            sub.save((if (roles.isEmpty() && people.isEmpty()) AccessUpdate.Unlock else AccessUpdate.Lock(Access(roles.toList(), people.toList()))).forMembersOf(ui.space))
+            sub.save(lockEditorSave(ui.space, sub.current, roles, people))
             done()
         })
     }

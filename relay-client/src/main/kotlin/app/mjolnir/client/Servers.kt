@@ -32,18 +32,25 @@ const val BUILT_IN_EVERYONE = "everyone"
 /**
  * What a lock editor may save in [space]: a [AccessUpdate.Lock] keeps only roles that still exist and people who are still
  * members. Someone who left can't be shown ticked, so can't be unticked either, and the relay refuses non-members. When
- * nobody is left, the editor showed nothing ticked, which unlocks.
+ * nobody is left it stays locked to nobody (Ruling R-SR5): filtering never unlocks.
  */
 fun AccessUpdate.forMembersOf(space: Space): AccessUpdate {
     if (this !is AccessUpdate.Lock) return this
     val roleIds = space.roles.mapTo(HashSet()) { it.id }
     val memberIds = space.members.mapTo(HashSet()) { it.deviceId }
     val kept = Access(access.roleIds.filter { it in roleIds }, access.personIds.filter { it in memberIds })
-    return when {
-        kept == access -> this
-        kept.roleIds.isEmpty() && kept.personIds.isEmpty() -> AccessUpdate.Unlock
-        else -> AccessUpdate.Lock(kept)
-    }
+    return if (kept == access) this else AccessUpdate.Lock(kept)
+}
+
+/**
+ * What a lock editor's Save sends for an item locked to [current] (null: open), with [roleIds] and [personIds] ticked.
+ * Ruling R-SR5: Save never unlocks. A locked item saved with nothing ticked stays locked to nobody (the admin and Manage
+ * channels still see it); an open one stays open. Only the editor's explicit Unlock opens an item.
+ */
+fun lockEditorSave(space: Space, current: Access?, roleIds: Collection<String>, personIds: Collection<String>): AccessUpdate = when {
+    roleIds.isNotEmpty() || personIds.isNotEmpty() -> AccessUpdate.Lock(Access(roleIds.toList(), personIds.toList())).forMembersOf(space)
+    current == null -> AccessUpdate.Keep
+    else -> AccessUpdate.Lock(Access())
 }
 
 /** Permission rules mirrored from the relay, for showing only what a person may do. */

@@ -10,6 +10,7 @@ import app.mjolnir.client.FakeRelayApi
 import app.mjolnir.client.IdleReporter
 import app.mjolnir.client.JsonFileStore
 import app.mjolnir.client.Messages
+import app.mjolnir.client.lockEditorSave
 import app.mjolnir.client.Nicknames
 import app.mjolnir.client.Presence
 import app.mjolnir.client.ServerSettingsTab
@@ -181,6 +182,21 @@ class ServerSettingsViewModelTest {
         assertEquals(AccessUpdate.Lock(Access(roleIds = listOf("r-dnd"))), api.placements.last().access)
         vm.lockCategory(general, AccessUpdate.Lock(Access(personIds = listOf("zed", "gone")))); advanceUntilIdle()
         assertEquals(Access(personIds = listOf("zed")), vm.state.value.space!!.categories.first { it.id == general.id }.access)
+    }
+
+    /** Ruling R-SR5: the last person on a lock left, or an empty lock saved unchanged: it stays locked. */
+    @Test fun lockSaveKeepsItLocked() = runTest {
+        controller.refresh(); advanceUntilIdle()
+        val vm = settingsVm(controller.chats.value)
+        vm.open("s1"); advanceUntilIdle()
+        val staffChat = controller.chats.value.single { it.id == staff }
+        // What the phone's dialog saves (the shared rule), sent through the view model.
+        vm.lockChat(staffChat, lockEditorSave(server(), Access(personIds = listOf("gone")), emptySet(), setOf("gone"))); advanceUntilIdle()
+        assertEquals(AccessUpdate.Lock(Access()), api.placements.last().access)
+        vm.lockChat(staffChat, lockEditorSave(server(), Access(), emptySet(), emptySet())); advanceUntilIdle()
+        assertEquals(AccessUpdate.Lock(Access()), api.placements.last().access)
+        vm.lockRoom(table, AccessUpdate.Lock(Access(personIds = listOf("gone")))); advanceUntilIdle()
+        assertEquals(AccessUpdate.Lock(Access()), api.placements.last().access, "never unlocked by the filter")
     }
 
     @Test fun serverActionsAndTheirErrorsShowInSettings() = runTest {

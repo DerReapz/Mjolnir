@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mjolnir.client.AccessUpdate
+import app.mjolnir.client.lockEditorSave
 import app.mjolnir.client.BUILT_IN_ADMIN
 import app.mjolnir.client.BUILT_IN_EVERYONE
 import app.mjolnir.client.Messages
@@ -376,7 +377,7 @@ private fun CheckRow(label: String, on: Boolean, color: Color = Forge.Text, onTo
     }
 }
 
-/** Who may see an item: roles and people; nobody picked unlocks it. The admin and Manage channels always see it. */
+/** Who may see an item: roles and people; Save never unlocks (only Unlock does, Ruling R-SR5). The admin and Manage channels always see it. */
 @Composable
 private fun LockDialog(sub: Sub.Lock, ui: ServerSettingsUi, space: Space, done: () -> Unit) {
     var roles by remember { mutableStateOf(sub.current?.roleIds.orEmpty().toSet()) }
@@ -398,7 +399,7 @@ private fun LockDialog(sub: Sub.Lock, ui: ServerSettingsUi, space: Space, done: 
         },
         confirmButton = {
             TextButton(onClick = {
-                sub.save(if (roles.isEmpty() && people.isEmpty()) AccessUpdate.Unlock else AccessUpdate.Lock(Access(roles.toList(), people.toList())))
+                sub.save(lockEditorSave(space, sub.current, roles, people)) // Ruling R-SR5: Save never unlocks; only Unlock does
                 done()
             }) { Text(Messages.SAVE) }
         },

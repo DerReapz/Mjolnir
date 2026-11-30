@@ -147,10 +147,22 @@ class ServersClientTest {
         // "gone" left the server and "r-old" was deleted: the editor can't show them, so it can't send them either.
         val stale = AccessUpdate.Lock(Access(roleIds = listOf(modRole.id, "r-old"), personIds = listOf("dee", "gone")))
         assertEquals(AccessUpdate.Lock(Access(listOf(modRole.id), listOf("dee"))), stale.forMembersOf(asAdmin))
-        // Nobody left on it: what the editor showed was nothing ticked, which unlocks.
-        assertEquals(AccessUpdate.Unlock, AccessUpdate.Lock(Access(personIds = listOf("gone"))).forMembersOf(asAdmin))
+        // Nobody left on it (Ruling R-SR5): it stays locked, to the admin and Manage channels only; never opened up.
+        assertEquals(AccessUpdate.Lock(Access()), AccessUpdate.Lock(Access(personIds = listOf("gone"))).forMembersOf(asAdmin))
         assertEquals(AccessUpdate.Unlock, AccessUpdate.Unlock.forMembersOf(asAdmin))
         assertEquals(AccessUpdate.Keep, AccessUpdate.Keep.forMembersOf(asAdmin))
+    }
+
+    /** Ruling R-SR5: Save never unlocks; only the explicit Unlock does. */
+    @Test fun lockEditorSaveNeverUnlocks() {
+        // A locked item saved with nothing ticked stays locked (an empty list), and so does an empty lock saved unchanged.
+        assertEquals(AccessUpdate.Lock(Access()), lockEditorSave(asAdmin, Access(personIds = listOf("dee")), emptySet(), emptySet()))
+        assertEquals(AccessUpdate.Lock(Access()), lockEditorSave(asAdmin, Access(), emptySet(), emptySet()))
+        // The last person on it left: still locked.
+        assertEquals(AccessUpdate.Lock(Access()), lockEditorSave(asAdmin, Access(personIds = listOf("gone")), emptySet(), setOf("gone")))
+        // An open item saved with nothing ticked stays open: no change.
+        assertEquals(AccessUpdate.Keep, lockEditorSave(asAdmin, null, emptySet(), emptySet()))
+        assertEquals(AccessUpdate.Lock(Access(listOf(modRole.id), listOf("dee"))), lockEditorSave(asAdmin, null, setOf(modRole.id), setOf("dee", "gone")))
     }
 
     @Test fun rulesFollowPermissions() {

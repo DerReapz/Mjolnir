@@ -189,6 +189,30 @@ class ServerSettingsTest {
         scope.cancel()
     }
 
+    /** Ruling R-SR5: Save keeps a locked item locked even when nobody shows ticked; only Unlock opens it. */
+    @Test fun lockEditorSaveKeepsItLocked() = runComposeUiTest {
+        val saved = mutableListOf<AccessUpdate>()
+        var access by mutableStateOf<Access?>(Access(personIds = listOf("gone"))) // the last person on it left
+        setContent {
+            MjolnirTheme {
+                val list = chats.map { if (it.id == "c3") it.copy(access = access) else it }
+                ServerSettingsDialog(
+                    ServerSettingsUi(server(), "ann", list, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }),
+                    ServerSettingsActions(onLockChat = { _, a -> saved += a }), onClose = {},
+                )
+            }
+        }
+        onAllNodesWithText(Messages.LOCK)[5].performClick() // #staff
+        onNodeWithText(Messages.SAVE).performClick()
+        access = Access() // an empty lock, opened and saved unchanged
+        onAllNodesWithText(Messages.LOCK)[5].performClick()
+        onNodeWithText(Messages.SAVE).performClick()
+        assertEquals(listOf<AccessUpdate>(AccessUpdate.Lock(Access()), AccessUpdate.Lock(Access())), saved)
+        onAllNodesWithText(Messages.LOCK)[5].performClick()
+        onNodeWithText(Messages.UNLOCK).performClick()
+        assertEquals(AccessUpdate.Unlock, saved.last(), "only Unlock opens it")
+    }
+
     @Test fun settingsTabsOnlyWithPermission() = runComposeUiTest {
         var space by mutableStateOf(server())
         var self by mutableStateOf("ann")
