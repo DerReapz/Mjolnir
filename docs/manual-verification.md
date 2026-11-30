@@ -59,6 +59,19 @@ Needs three devices (any mix of PCs and phones, call them A, B and C) on one rel
 - **Delete the space:** on A choose *Delete space*; PCs show `Friends was deleted.`; phones show `You're no longer in Friends.` when they next open Devices, Spaces or Throw. The group heading disappears from Send and *Throw to*.
 - **Take over:** unit-tested only. The 30-day silence threshold is on the relay clock, which cannot be shortened with an environment variable, so it is not checked on devices.
 
+## Servers: categories, roles, invite links and Away
+
+Needs the protocol 3 relay. A is the admin of "Friends"; B and C are signed in to their own accounts.
+
+- **Invite link:** on B (not the admin), *Invite…* → *Expire after* `30 min`, *Max uses* `1` → *Create link*, *Copy link*. C pastes it into *Join a server* and sees `Joined Friends` at once (no approval). Opening the link in a browser shows `Join Friends in Mjolnir` with the code.
+- **An invite link expires and runs out of uses:** a second person using that 1-use link gets `This invite has expired`. Make a link with *Expire after* `30 min`; after 30 minutes it also gives `This invite has expired`, and the browser page reads `This invite has expired`. *Revoke* on a fresh link has the same effect at once.
+- **Categories:** on A, *Server settings…* → *Categories*: create "Tabletop", move it up, *Move to…* a channel and a voice room into it. Every device lists `▾ TABLETOP` above `▾ GENERAL` on the Chats tab with those items under it. Tap the heading on the phone: it collapses to `› TABLETOP`, and stays collapsed after the app restarts (the PC keeps its own state). Deleting a category that still holds something says `Move or delete this category's channels and voice rooms first.`
+- **A D&D role reveals a locked category:** on A, *Roles* → *New role* "D&D", then *Lock…* "Tabletop" to D&D. B and C no longer see Tabletop, its channel or its voice room (no unread count, no notification from it); A sees it with 🔒. Give B the D&D role under *Members*: Tabletop appears on B's phone and PC at once, with 🔒. Take the role away: it disappears again, and B drops out of its voice room.
+- **Permissions:** give C a role with *Kick members*, below D&D: C sees *Server settings…* with only *Members* and *Invites*, can kick someone with no role, and has no *Kick* for B (above C). A role with *Delete others' messages* lets its holder delete B's message.
+- **Member list:** Devices → *Spaces* shows `Members · {n} online`, `ADMIN — 1`, a heading for each role shown separately, then `ONLINE — n` and `OFFLINE — n`, names in their role's colour.
+- **Away appears after 10 min idle:** with only B's PC running, leave it without input for 10 minutes: A's member list shows B with a yellow dot and `Away · active 10m ago`. Move B's mouse: B is `Online` again. Put B's phone app in the background while B uses the PC: B stays `Online`. B in a voice room is never away.
+- **Older relay:** against a protocol 2 relay, the apps show *Join a space* with the admin's 5-minute code, no categories and no *Server settings…*.
+
 ## Chats (text)
 Needs two PCs (A, B) and a phone (C) in one space, with A as the space admin (so A can be the non-member admin in the moderation check). The relay must be the updated one.
 - **Typing on the phone:** tap the message box in a chat. The chat name and messages stay where they are, the keyboard slides over the bottom of the messages, and the message box sits right on top of the keyboard with no gap. Closing the keyboard shows the newest messages again.
