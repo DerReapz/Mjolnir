@@ -268,6 +268,24 @@ class ServerSettingsViewModelTest {
         assertFalse(state.canKick(space, ann))
     }
 
+    /** Ruling R-SR2: the report says when the phone was last used: when the screen went off or the app went to the background. */
+    @Test fun idleReportCarriesWhenLastUsed() = runTest {
+        val foreground = MutableStateFlow(true)
+        val reporter = IdleReporter({ api }, backgroundScope)
+        val idle = PhoneIdle(reporter::setIdle, backgroundScope, foreground, clock = { now + testScheduler.currentTime })
+        runCurrent()
+        advanceTimeBy(60_000)
+        val off = now + testScheduler.currentTime
+        idle.screenChanged(on = false)
+        advanceTimeBy(10 * 60_000L); runCurrent()
+        assertEquals(listOf<Long?>(off), api.idleLastActive, "when the screen went off, not when the 10 minutes ran out")
+        idle.screenChanged(on = true); runCurrent()
+        advanceTimeBy(30_000)
+        val left = now + testScheduler.currentTime
+        foreground.value = false; runCurrent()
+        assertEquals(listOf<Long?>(off, null, left), api.idleLastActive)
+    }
+
     @Test fun idleReportedAfterTenMinutes() = runTest {
         val foreground = MutableStateFlow(true)
         val reporter = IdleReporter({ api }, backgroundScope)

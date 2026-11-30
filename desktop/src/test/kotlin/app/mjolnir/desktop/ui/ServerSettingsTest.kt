@@ -308,4 +308,33 @@ class ServerSettingsTest {
         assertEquals(listOf(true, false, true, false), api.idleReports)
         scope.cancel()
     }
+
+    /** Ruling R-SR2: the report says when the last input was, so Away reads "active 10m ago", not "just now". */
+    @Test fun idleReportCarriesLastInput() = runTest {
+        val sam = Account("acct-1", "sam", "Sam")
+        val api = FakeRelayApi().apply { relayMode = RelayMode.SERVERS; account = sam; me = Peer("acct-1", "Sam", DeviceKind.PC) }
+        File(dir, "config.json").writeText(
+            """{"relayUrl":"https://a.example","deviceId":"dev-9","token":"tok","deviceName":"PC","session":{"mode":"SERVERS","account":{"id":"acct-1","username":"sam","displayName":"Sam"}}}""",
+        )
+        var idleMs: Long? = 12 * 60_000L // the PC was idle for 12 minutes when it next looked
+        var clock = now
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val c = AppController(
+            dir, scope, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = { s, f -> DesktopAudioFactory(s, f) },
+            systemIdleMillis = { idleMs }, clock = { clock },
+        ) { _, _ -> api }
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf<Long?>(now - 12 * 60_000L), api.idleLastActive)
+        idleMs = 0
+        c.checkIdle(); advanceUntilIdle()
+        // Without the OS idle time: the last input in the app window.
+        idleMs = null
+        clock += 60_000
+        c.noteInput()
+        val input = clock
+        clock += 10 * 60_000L
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf<Long?>(now - 12 * 60_000L, null, input), api.idleLastActive)
+        scope.cancel()
+    }
 }

@@ -717,7 +717,11 @@ class RelayClient(
         }
     }
 
-    override suspend fun setIdle(idle: Boolean) { call { http.post("$base/v1/presence/idle") { auth(); jsonBody(IdleRequest(idle)) } } }
+    override suspend fun setIdle(idle: Boolean, lastActiveAtMs: Long?) {
+        // With the time sent by the same clock, so the relay counts how long ago, not this device's idea of the time.
+        val req = if (idle && lastActiveAtMs != null) IdleRequest(true, lastActiveAtMs, System.currentTimeMillis()) else IdleRequest(idle)
+        call { http.post("$base/v1/presence/idle") { auth(); jsonBody(req) } }
+    }
 
     override fun inviteLink(code: String): String = base + InviteCode.path(code)
 

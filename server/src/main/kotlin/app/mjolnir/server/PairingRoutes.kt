@@ -119,8 +119,8 @@ fun Route.pairingRoutes(deps: RelayDeps) {
         // since a device whose event socket closed counts as in use when it is back.
         post("/v1/presence/idle") {
             val me = call.me()
-            val idle = call.receive<IdleRequest>().idle
-            if (me.kind != DeviceKind.GUEST) deps.onIdleChanged(me.personId, me.deviceId, idle)
+            val req = call.receive<IdleRequest>()
+            if (me.kind != DeviceKind.GUEST) deps.onIdleChanged(me.personId, me.deviceId, req.idle, req.lastActiveAtMs, req.sentAtMs)
             call.respond(HttpStatusCode.NoContent)
         }
 

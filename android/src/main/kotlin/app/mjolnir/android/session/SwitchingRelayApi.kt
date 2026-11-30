@@ -38,7 +38,7 @@ class SwitchingRelayApi(private val current: () -> RelayApi) : RelayApi {
     override suspend fun invites(spaceId: String) = current().invites(spaceId)
     override suspend fun revokeInvite(code: String) = current().revokeInvite(code)
     override suspend fun joinServerInvite(codeOrLink: String) = current().joinServerInvite(codeOrLink)
-    override suspend fun setIdle(idle: Boolean) = current().setIdle(idle)
+    override suspend fun setIdle(idle: Boolean, lastActiveAtMs: Long?) = current().setIdle(idle, lastActiveAtMs)
     override fun inviteLink(code: String) = current().inviteLink(code)
     override suspend fun createCategory(spaceId: String, name: String) = current().createCategory(spaceId, name)
     override suspend fun updateCategory(spaceId: String, categoryId: String, name: String?, position: Int?, access: app.mjolnir.client.AccessUpdate) =

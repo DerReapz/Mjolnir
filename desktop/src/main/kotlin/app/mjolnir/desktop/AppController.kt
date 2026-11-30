@@ -235,7 +235,7 @@ class AppController(
     /** Input in the app window: what idle is measured from where the OS idle time can't be read. */
     fun noteInput() { lastInputMs = clock() }
 
-    private val idleWatcher = IdleWatcher({ systemIdleMillis() ?: (clock() - lastInputMs) }, idle::setIdle)
+    private val idleWatcher = IdleWatcher({ systemIdleMillis() ?: (clock() - lastInputMs) }, idle::setIdle, clock = clock)
 
     /** Reads the idle time and tells the relay of a change (the app calls it every [IDLE_CHECK_MS]). */
     fun checkIdle() = idleWatcher.check()

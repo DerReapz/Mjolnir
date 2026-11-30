@@ -183,7 +183,12 @@ object PermissionSetSerializer : KSerializer<Set<Permission>> {
 /** [code] is a bare invite code or a full link; the relay extracts the code ([InviteCode.extract]). */
 @Serializable data class JoinInviteRequest(val code: String)
 /** One device saying it is idle (or in use again): no input for 10 minutes on a PC; backgrounded, or the screen off 10 minutes, on a phone. */
-@Serializable data class IdleRequest(val idle: Boolean)
+/**
+ * A device's idle state for Away. With [idle], [lastActiveAtMs] is when it last had input (the PC) or went to the
+ * background or screen off (the phone), and [sentAtMs] when it sent this, both by the device's own clock: the relay
+ * takes the difference, so a device clock that is off doesn't matter. Without them the relay uses the time it hears.
+ */
+@Serializable data class IdleRequest(val idle: Boolean, val lastActiveAtMs: Long? = null, val sentAtMs: Long? = null)
 
 /** The colour tokens a role may take (the theme's swatches). */
 val ROLE_COLORS: List<String> = listOf("amber", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink")

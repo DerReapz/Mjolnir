@@ -188,7 +188,8 @@ interface RelayApi {
      */
     suspend fun joinServerInvite(codeOrLink: String): Space
     /** Tells the relay this device is idle (no input for 10 minutes, or a phone in the background) or in use again. */
-    suspend fun setIdle(idle: Boolean)
+    /** This device is idle (or in use again); [lastActiveAtMs] (with [idle]) is when it last had input, by this device's clock. */
+    suspend fun setIdle(idle: Boolean, lastActiveAtMs: Long? = null)
     /** The shareable link of invite [code] on this relay (`https://{relay}/i/{code}`), or null when there is no relay address. */
     fun inviteLink(code: String): String? = null
 

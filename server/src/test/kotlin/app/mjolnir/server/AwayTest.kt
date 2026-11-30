@@ -166,4 +166,34 @@ class AwayTest {
             disconnect(pc, pcWs); disconnect(phone, phoneWs)
         }
     }
+
+    /** Ruling R-SR2: `activeAtMs` is the person's last input, which each device sends with its report. */
+    @Test fun activeAtIsTheLastInputAcrossDevices() = relayTest {
+        val y = register("Y")
+        val pc = register("PC", DeviceKind.PC); val phone = secondDevice(pc, "Phone", DeviceKind.PHONE)
+        val sid = spaceOf(y, pc)
+        val x = accountOf(pc)
+        suspend fun idleSince(d: RegisterResponse, lastActiveAtMs: Long, sentAtMs: Long = clock.now) {
+            val r = jsonCall(d, "POST", "/v1/presence/idle", """{"idle":true,"lastActiveAtMs":$lastActiveAtMs,"sentAtMs":$sentAtMs}""")
+            assertEquals(HttpStatusCode.NoContent, r.status)
+        }
+        withEvents(y, presence = true) {
+            val pcWs = connect(pc); presenceOf(x)
+            val phoneWs = connect(phone)
+            // The PC reports idle 10 minutes after its last input; the phone went to the background 3 minutes ago.
+            idleSince(pc, clock.now - 10 * 60_000)
+            idleSince(phone, clock.now - 3 * 60_000)
+            assertEquals(away(x, clock.now - 3 * 60_000), presenceOf(x), "the latest input across the devices")
+            assertEquals(clock.now - 3 * 60_000, memberView(y, sid, x).activeAtMs)
+            idle(phone, false); presenceOf(x)
+            // A device whose clock is an hour behind: what counts is how long ago, by its own clock.
+            idleSince(phone, clock.now - 60 * 60_000 - 2 * 60_000, sentAtMs = clock.now - 60 * 60_000)
+            assertEquals(away(x, clock.now - 2 * 60_000), presenceOf(x))
+            idle(phone, false); presenceOf(x)
+            // Never in the future, whatever a device says.
+            idleSince(phone, clock.now + 60_000, sentAtMs = clock.now)
+            assertEquals(away(x, clock.now), presenceOf(x))
+            disconnect(pc, pcWs); disconnect(phone, phoneWs)
+        }
+    }
 }

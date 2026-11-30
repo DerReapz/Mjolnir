@@ -257,6 +257,8 @@ class FakeRelayApi : RelayApi {
     val joinedCodes = mutableListOf<String>()
     /** Every [setIdle], in order. */
     val idleReports: MutableList<Boolean> = java.util.Collections.synchronizedList(mutableListOf())
+    /** The last-input time of every [setIdle] (null when none was sent), in order. */
+    val idleLastActive: MutableList<Long?> = java.util.Collections.synchronizedList(mutableListOf())
     /** The relay's clock for invites. */
     var invitesNowMs = 0L
     private var nextInvite = 0
@@ -315,7 +317,7 @@ class FakeRelayApi : RelayApi {
         return spaceList.first { it.id == offered.id }
     }
 
-    override suspend fun setIdle(idle: Boolean) { check(); idleReports += idle }
+    override suspend fun setIdle(idle: Boolean, lastActiveAtMs: Long?) { check(); idleReports += idle; idleLastActive += lastActiveAtMs }
 
     override fun inviteLink(code: String): String = "$fileRequestBase/i/$code"
 

@@ -9,6 +9,7 @@ import app.mjolnir.protocol.ChatSummary
 import app.mjolnir.protocol.CreateRoleRequest
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Invite
+import app.mjolnir.protocol.MjolnirJson
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.RelayEvent
@@ -339,5 +340,29 @@ class ServersClientTest {
             )
         }) { installMjolnirDefaults() }
         assertEquals("ABCD2345", RelayClient(v3, "https://r", "1.0.5", token = { "t" }).createJoinCode("space-1"))
+    }
+
+    /** Ruling R-SR2: an idle report carries the device's last input, again after each reconnect. */
+    @Test fun idleReportCarriesLastInput() = runTest {
+        val api = FakeRelayApi()
+        val reporter = IdleReporter({ api }, this)
+        reporter.setIdle(true, lastActiveAtMs = 1_000); advanceUntilIdle()
+        reporter.onEvent(RelayEvent.Connected); advanceUntilIdle()
+        assertEquals(listOf<Long?>(1_000, 1_000), api.idleLastActive, "the same last input after a reconnect")
+        reporter.setIdle(false); advanceUntilIdle()
+        assertEquals(listOf<Long?>(1_000, 1_000, null), api.idleLastActive)
+
+        val bodies = mutableListOf<String>()
+        val http = HttpClient(MockEngine { req ->
+            bodies += String(req.body.toByteArray())
+            respond("", io.ktor.http.HttpStatusCode.NoContent)
+        }) { installMjolnirDefaults() }
+        val client = RelayClient(http, "https://r", "1.0.5", token = { "t" })
+        client.setIdle(true, lastActiveAtMs = 5_000)
+        client.setIdle(false)
+        val sent = MjolnirJson.decodeFromString(app.mjolnir.protocol.IdleRequest.serializer(), bodies[0])
+        assertEquals(true, sent.idle); assertEquals(5_000, sent.lastActiveAtMs)
+        assertNotNull(sent.sentAtMs, "with the device's clock, so the relay can allow for it being off")
+        assertEquals(app.mjolnir.protocol.IdleRequest(false), MjolnirJson.decodeFromString(app.mjolnir.protocol.IdleRequest.serializer(), bodies[1]))
     }
 }

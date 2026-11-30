@@ -16,16 +16,19 @@ const val IDLE_CHECK_MS = 15_000L
  */
 class IdleWatcher(
     private val idleMillis: () -> Long,
-    private val report: (Boolean) -> Unit,
+    /** The new state and, going idle, when the last input was (Ruling R-SR2: Away counts from it). */
+    private val report: (idle: Boolean, lastActiveAtMs: Long?) -> Unit,
     private val thresholdMs: Long = IDLE_THRESHOLD_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     @Volatile private var idle = false
 
     @Synchronized fun check() {
-        val now = idleMillis() >= thresholdMs
+        val idleFor = idleMillis()
+        val now = idleFor >= thresholdMs
         if (now != idle) {
             idle = now
-            report(now)
+            report(now, if (now) clock() - idleFor else null)
         }
     }
 }

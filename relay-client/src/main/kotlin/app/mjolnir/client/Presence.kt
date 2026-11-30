@@ -77,6 +77,8 @@ class IdleReporter(
     private val enabled: () -> Boolean = { true },
 ) {
     @Volatile private var idle = false
+    /** When this device last had input, sent with "idle" (Ruling R-SR2); null: the relay uses the time it hears. */
+    @Volatile private var lastActiveAtMs: Long? = null
     /** What the relay holds for this device; guarded by [mutex]. */
     private var reported = false
     private val mutex = Mutex()
@@ -84,7 +86,9 @@ class IdleReporter(
     /** This device's idle state as last set. */
     val isIdle: Boolean get() = idle
 
-    fun setIdle(value: Boolean) {
+    /** [lastActiveAtMs], with [value] true, is when this device was last in use (said again after each reconnect). */
+    fun setIdle(value: Boolean, lastActiveAtMs: Long? = null) {
+        this.lastActiveAtMs = if (value) lastActiveAtMs else null
         idle = value
         sync(reconnected = false)
     }
@@ -101,7 +105,7 @@ class IdleReporter(
                 if (want == reported || !enabled()) return@withLock
                 val a = api() ?: return@withLock
                 try {
-                    a.setIdle(want)
+                    a.setIdle(want, if (want) lastActiveAtMs else null)
                     reported = want
                 } catch (e: CancellationException) {
                     throw e

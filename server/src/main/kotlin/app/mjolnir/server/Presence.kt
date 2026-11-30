@@ -70,7 +70,7 @@ private fun RelayDeps.emitPresence(personId: String, online: Boolean, lastSeenMs
 /**
  * When [personId] became away, or null when they are not: away means at least one device has an open event socket,
  * every such device has said it is idle, and they are in no voice room (its link open or within its grace). The time
- * is the latest "became idle" among those devices.
+ * is the latest last input among those devices (see [onIdleChanged]).
  */
 private fun RelayDeps.awaySinceNow(personId: String): Long? {
     if (voice.roomOf(personId) != null) return null
@@ -96,11 +96,19 @@ fun RelayDeps.isAway(personId: String): Boolean = awayAt(personId) != null
 
 /**
  * Device [deviceId] of [personId] says it is idle (or in use again). The first "idle" sets its time; saying it again
- * keeps it. Co-members hear only when the person's away state changes.
+ * keeps it. That time is the device's last input (Ruling R-SR2): [lastActiveAtMs] as long before now as it was before
+ * [sentAtMs] on the device's clock (or, without [sentAtMs], as given), never in the future; now when it sends neither.
+ * Co-members hear only when the person's away state changes.
  */
-fun RelayDeps.onIdleChanged(personId: String, deviceId: String, idle: Boolean) {
+fun RelayDeps.onIdleChanged(personId: String, deviceId: String, idle: Boolean, lastActiveAtMs: Long? = null, sentAtMs: Long? = null) {
     synchronized(presence.lockFor(personId)) {
-        if (idle) presence.idleSince.putIfAbsent(deviceId, clock.nowMs()) else presence.idleSince.remove(deviceId)
+        val now = clock.nowMs()
+        val activeAt = when {
+            lastActiveAtMs == null -> now
+            sentAtMs != null -> now - (sentAtMs - lastActiveAtMs).coerceAtLeast(0)
+            else -> lastActiveAtMs.coerceAtMost(now)
+        }
+        if (idle) presence.idleSince.putIfAbsent(deviceId, activeAt) else presence.idleSince.remove(deviceId)
         if (syncAway(personId)) emitPresence(personId, isOnline(personId), null)
     }
 }
