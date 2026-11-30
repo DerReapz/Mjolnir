@@ -29,6 +29,23 @@ const val INVITE_EXPIRED_CODE = "invite_expired"
 const val BUILT_IN_ADMIN = "admin"
 const val BUILT_IN_EVERYONE = "everyone"
 
+/**
+ * What a lock editor may save in [space]: a [AccessUpdate.Lock] keeps only roles that still exist and people who are still
+ * members. Someone who left can't be shown ticked, so can't be unticked either, and the relay refuses non-members. When
+ * nobody is left, the editor showed nothing ticked, which unlocks.
+ */
+fun AccessUpdate.forMembersOf(space: Space): AccessUpdate {
+    if (this !is AccessUpdate.Lock) return this
+    val roleIds = space.roles.mapTo(HashSet()) { it.id }
+    val memberIds = space.members.mapTo(HashSet()) { it.deviceId }
+    val kept = Access(access.roleIds.filter { it in roleIds }, access.personIds.filter { it in memberIds })
+    return when {
+        kept == access -> this
+        kept.roleIds.isEmpty() && kept.personIds.isEmpty() -> AccessUpdate.Unlock
+        else -> AccessUpdate.Lock(kept)
+    }
+}
+
 /** Permission rules mirrored from the relay, for showing only what a person may do. */
 object Permissions {
     fun isAdmin(space: Space, selfId: String?): Boolean = selfId != null && selfId == space.adminId

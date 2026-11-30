@@ -125,6 +125,36 @@ class AccessTest {
         assertTrue(chatsAs(w.c, w.sid).none { it.id == id })
     } }
 
+    @Test fun leavingOrKickedDropsFromAccessLists() = relayTest {
+        val a = register("A"); val b = register("B"); val c = register("C")
+        val sid = spaceOf(a, b, c)
+        val secret = newCategory(a, sid, "Secret")
+        assertEquals(HttpStatusCode.OK, lockCategory(a, sid, secret.id, roleIds = emptyList(), personIds = listOf(accountOf(b), accountOf(c))).status)
+        val chat = newChannelIn(a, sid, "plans")
+        lock(a, "chats", chat.id, personIds = listOf(accountOf(b), accountOf(c)))
+        val room = newRoomIn(a, sid, "Huddle")
+        lock(a, "voice-rooms", room.id, personIds = listOf(accountOf(b)))
+
+        assertEquals(HttpStatusCode.NoContent, kick(a, sid, accountOf(b)).status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/spaces/$sid/members/${accountOf(c)}") { bearerAuth(c.token) }.status) // C leaves
+        // Gone from every list: the locks stay (nobody else on them is opened up), but name nobody who left.
+        val view = spaceAs(a, sid)
+        assertEquals(Access(), view.categories.single { it.id == secret.id }.access)
+        assertEquals(Access(), chatsAs(a, sid).single { it.id == chat.id }.access)
+        assertEquals(Access(), roomsAs(a, sid).single { it.id == room.id }.access)
+        // So the lock can be edited again as it now reads (the relay refuses people who aren't members).
+        val read = chatsAs(a, sid).single { it.id == chat.id }.access!!
+        assertEquals(HttpStatusCode.OK, placement(a, "chats", chat.id, """{"access":${accessJson(read.roleIds, read.personIds)}}""").status)
+
+        // Coming back starts fresh: what the admin gave them before isn't restored.
+        joinSpace(a, sid, b); joinSpace(a, sid, c)
+        for (who in listOf(b, c)) {
+            assertTrue(chatsAs(who, sid).none { it.id == chat.id }, "chat")
+            assertTrue(roomsAs(who, sid).none { it.id == room.id }, "room")
+            assertTrue(spaceAs(who, sid).categories.none { it.id == secret.id }, "category")
+        }
+    }
+
     @Test fun channelAccessOverridesCategory() = relayTest {
         val a = register("A"); val b = register("B"); val c = register("C"); val d = register("D")
         val sid = spaceOf(a, b, c, d)

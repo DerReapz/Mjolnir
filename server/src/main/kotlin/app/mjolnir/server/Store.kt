@@ -1496,6 +1496,9 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(1, spaceId); it.setString(2, deviceId); it.executeUpdate() > 0
         }
         update("DELETE FROM member_roles WHERE space_id=? AND person_id=?", spaceId, deviceId)
+        // And so do their places on access lists: coming back starts fresh, and the lists name only members (a lock stays
+        // locked even when it then names nobody). The routes read the audiences before this.
+        if (removed) rewriteAccess(spaceId) { it.copy(personIds = it.personIds - deviceId) }
         // Their invites go with them, and stay gone should they come back.
         if (removed) update("UPDATE space_invites SET revoked=1, ended_at=COALESCE(ended_at, ?) WHERE space_id=? AND created_by=?", nowMs, spaceId, deviceId)
         if (removed) SpaceRemoval(Removed.REMOVED, onLeftSpace(spaceId, deviceId, nowMs, actingId)) else SpaceRemoval(Removed.NOT_MEMBER)

@@ -142,6 +142,16 @@ class ServersClientTest {
     private val asMo = server("mo", modRole.permissions + Permission.CREATE_INVITES)
     private val asDee = server("dee", setOf(Permission.CREATE_INVITES))
 
+    @Test fun lockSavesOnlyCurrentMembersAndRoles() {
+        // "gone" left the server and "r-old" was deleted: the editor can't show them, so it can't send them either.
+        val stale = AccessUpdate.Lock(Access(roleIds = listOf(modRole.id, "r-old"), personIds = listOf("dee", "gone")))
+        assertEquals(AccessUpdate.Lock(Access(listOf(modRole.id), listOf("dee"))), stale.forMembersOf(asAdmin))
+        // Nobody left on it: what the editor showed was nothing ticked, which unlocks.
+        assertEquals(AccessUpdate.Unlock, AccessUpdate.Lock(Access(personIds = listOf("gone"))).forMembersOf(asAdmin))
+        assertEquals(AccessUpdate.Unlock, AccessUpdate.Unlock.forMembersOf(asAdmin))
+        assertEquals(AccessUpdate.Keep, AccessUpdate.Keep.forMembersOf(asAdmin))
+    }
+
     @Test fun rulesFollowPermissions() {
         assertTrue(Permissions.can(asMo, Permission.MANAGE_CHANNELS, "mo"))
         assertFalse(Permissions.can(asDee, Permission.MANAGE_CHANNELS, "dee"))

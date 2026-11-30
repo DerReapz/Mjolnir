@@ -3,6 +3,7 @@ package app.mjolnir.android.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mjolnir.client.AccessUpdate
+import app.mjolnir.client.forMembersOf
 import app.mjolnir.client.CategoryItems
 import app.mjolnir.client.Messages
 import app.mjolnir.client.Nicknames
@@ -120,10 +121,11 @@ class ServerSettingsViewModel(
     fun dismissCreatedLink() = core.update { it.copy(createdLink = null) }
 
     // ---- Categories and placement ----
+    // Every lock keeps only current members and roles ([forMembersOf]): someone who left can't be resent.
 
     fun createCategory(name: String) = change { api.createCategory(it.id, name.trim()) }
     fun renameCategory(category: Category, name: String) = change { api.updateCategory(it.id, category.id, name = name.trim()) }
-    fun lockCategory(category: Category, access: AccessUpdate) = change { api.updateCategory(it.id, category.id, access = access) }
+    fun lockCategory(category: Category, access: AccessUpdate) = change { api.updateCategory(it.id, category.id, access = access.forMembersOf(it)) }
     fun deleteCategory(category: Category) = change { api.deleteCategory(it.id, category.id) }
 
     /** Moves [category] [delta] places (-1 up, +1 down) among the server's categories. */
@@ -134,9 +136,9 @@ class ServerSettingsViewModel(
     }
 
     fun moveChat(chat: ChatSummary, categoryId: String) = change { api.placeChat(chat.id, categoryId = categoryId) }
-    fun lockChat(chat: ChatSummary, access: AccessUpdate) = change { api.placeChat(chat.id, access = access) }
+    fun lockChat(chat: ChatSummary, access: AccessUpdate) = change { api.placeChat(chat.id, access = access.forMembersOf(it)) }
     fun moveRoom(room: VoiceRoom, categoryId: String) = change { api.placeRoom(room.id, categoryId = categoryId) }
-    fun lockRoom(room: VoiceRoom, access: AccessUpdate) = change { api.placeRoom(room.id, access = access) }
+    fun lockRoom(room: VoiceRoom, access: AccessUpdate) = change { api.placeRoom(room.id, access = access.forMembersOf(it)) }
 
     // ---- Roles and members ----
 

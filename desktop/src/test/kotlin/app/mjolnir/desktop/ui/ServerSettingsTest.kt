@@ -8,10 +8,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
+import app.mjolnir.client.AccessUpdate
 import app.mjolnir.client.FakeRelayApi
 import app.mjolnir.client.Messages
 import app.mjolnir.client.Permissions
@@ -138,6 +140,26 @@ class ServerSettingsTest {
         onNodeWithText(Messages.NEW_VOICE_ROOM).assertExists()
         dialog = true
         onNodeWithText("Channel").assertExists()
+    }
+
+    @Test fun lockEditorDropsPeopleWhoLeft() = runComposeUiTest {
+        val saved = mutableListOf<AccessUpdate>()
+        // #staff is locked to Ann and to "gone", who has left the server since.
+        val stale = chats.map { if (it.id == "c3") it.copy(access = Access(personIds = listOf("dee", "gone"))) else it }
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(
+                    ServerSettingsUi(server(), "ann", stale, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }),
+                    ServerSettingsActions(onLockChat = { _, a -> saved += a }), onClose = {},
+                )
+            }
+        }
+        // Lock buttons in list order: TABLETOP, #campaign, Table, GENERAL, #general, #staff, Lounge.
+        onAllNodesWithText(Messages.LOCK)[5].performClick()
+        onNodeWithText("${Messages.WHO_CAN_SEE}: # staff").assertExists()
+        onNodeWithText("☑ Dee").assertExists()
+        onNodeWithText(Messages.SAVE).performClick()
+        assertEquals(listOf<AccessUpdate>(AccessUpdate.Lock(Access(personIds = listOf("dee")))), saved)
     }
 
     @Test fun settingsTabsOnlyWithPermission() = runComposeUiTest {

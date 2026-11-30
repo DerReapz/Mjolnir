@@ -169,6 +169,20 @@ class ServerSettingsViewModelTest {
         assertFalse(SpacesUi(selfId = "ann").canOpenSettings(server()), "no Server settings without servers")
     }
 
+    @Test fun lockDropsPeopleWhoLeft() = runTest {
+        controller.refresh(); advanceUntilIdle()
+        val vm = settingsVm(controller.chats.value)
+        vm.open("s1"); advanceUntilIdle()
+        // "gone" left the server: the dialog can't show them ticked, so the save mustn't resend them (the relay refuses it).
+        val staffChat = controller.chats.value.single { it.id == staff }
+        vm.lockChat(staffChat, AccessUpdate.Lock(Access(personIds = listOf("dee", "gone")))); advanceUntilIdle()
+        assertEquals(AccessUpdate.Lock(Access(personIds = listOf("dee"))), api.placements.last().access)
+        vm.lockRoom(table, AccessUpdate.Lock(Access(roleIds = listOf("r-dnd"), personIds = listOf("gone")))); advanceUntilIdle()
+        assertEquals(AccessUpdate.Lock(Access(roleIds = listOf("r-dnd"))), api.placements.last().access)
+        vm.lockCategory(general, AccessUpdate.Lock(Access(personIds = listOf("zed", "gone")))); advanceUntilIdle()
+        assertEquals(Access(personIds = listOf("zed")), vm.state.value.space!!.categories.first { it.id == general.id }.access)
+    }
+
     @Test fun serverActionsAndTheirErrorsShowInSettings() = runTest {
         controller.refresh(); advanceUntilIdle()
         val changed = mutableListOf<Unit>()
