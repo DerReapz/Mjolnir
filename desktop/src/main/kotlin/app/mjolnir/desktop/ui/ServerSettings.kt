@@ -72,6 +72,8 @@ class ServerSettingsUi(
     val createdLink: String?,
     val nowMs: Long,
     val nicknameOf: (Peer) -> String,
+    /** A refused action's copy ([Messages.serverError]), shown at the top of the dialog where the person acted. */
+    val notice: String? = null,
 )
 
 class ServerSettingsActions(
@@ -94,6 +96,7 @@ class ServerSettingsActions(
     val onCreateInvite: (expiresInMinutes: Int?, maxUses: Int?) -> Unit = { _, _ -> },
     val onRevokeInvite: (Invite) -> Unit = {},
     val onCopy: (String) -> Unit = {},
+    val onDismissNotice: () -> Unit = {},
 )
 
 /** The theme colour of a role colour token ([ROLE_COLORS]). */
@@ -138,6 +141,13 @@ fun ServerSettingsDialog(ui: ServerSettingsUi, actions: ServerSettingsActions, i
     var sub by remember { mutableStateOf<Sub?>(null) }
     ForgeModal(onDismiss = onClose, maxWidth = 640.dp) {
         Text("${Messages.SERVER_SETTINGS} · ${ui.space.name}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // A refusal shows here, over whatever the person was doing, not behind the dialog (as on the phone).
+        ui.notice?.let {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(it, Modifier.weight(1f), style = small(13, Forge.error))
+                ForgeTextButton(Messages.DISMISS, muted = true, onClick = actions.onDismissNotice)
+            }
+        }
         val open = sub
         if (open != null) {
             SubScreen(open, ui, actions, done = { sub = null })

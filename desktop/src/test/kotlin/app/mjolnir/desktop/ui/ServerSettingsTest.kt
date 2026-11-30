@@ -2,6 +2,7 @@
 
 package app.mjolnir.desktop.ui
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -160,6 +162,31 @@ class ServerSettingsTest {
         onNodeWithText("☑ Dee").assertExists()
         onNodeWithText(Messages.SAVE).performClick()
         assertEquals(listOf<AccessUpdate>(AccessUpdate.Lock(Access(personIds = listOf("dee")))), saved)
+    }
+
+    @Test fun refusedActionShowsItsCopyInTheDialog() = runComposeUiTest {
+        val api = FakeRelayApi().apply { me = ann; spaceList += server() }
+        api.addChannel("s1", "general", owner = ann).also { api.chatState.setPlacement(it, "g", 0) }
+        val scope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        val c = SpacesController({ api }, scope, { now }, serverFeatures = { true })
+        c.refresh()
+        setContent {
+            MjolnirTheme {
+                val notice by c.notice.collectAsState()
+                ServerSettingsDialog(
+                    ServerSettingsUi(c.spaces.value.single(), "ann", chats, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }, notice = notice),
+                    ServerSettingsActions(onDeleteCategory = { c.deleteCategory("s1", it.id) }, onDismissNotice = c::dismissNotice), onClose = {},
+                )
+            }
+        }
+        // GENERAL still holds #general: the relay refuses, and the refusal shows here, where the delete was asked for.
+        onAllNodesWithText(Messages.DELETE)[1].performClick() // TABLETOP, then GENERAL
+        onNodeWithText(Messages.deleteCategoryConfirm("General")).assertExists()
+        onAllNodesWithText(Messages.DELETE).onLast().performClick()
+        onNodeWithText(Messages.CATEGORY_NOT_EMPTY).assertExists()
+        onNodeWithText(Messages.DISMISS).performClick()
+        onNodeWithText(Messages.CATEGORY_NOT_EMPTY).assertDoesNotExist()
+        scope.cancel()
     }
 
     @Test fun settingsTabsOnlyWithPermission() = runComposeUiTest {

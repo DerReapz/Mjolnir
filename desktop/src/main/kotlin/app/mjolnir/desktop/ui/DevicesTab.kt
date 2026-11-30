@@ -126,7 +126,7 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
                     spaces, selfId = selfId, nicknameOf = { nicknames.nicknameOr(it.deviceId, it.name) },
                     invite = invite, notice = notice ?: accountNotice, onDialog = {
                         if (it == SpaceDialog.Join || it == SpaceDialog.JoinServer) c.spaces.dismissJoin()
-                        if (it is SpaceDialog.Settings) c.spaces.dismissCreatedLink()
+                        if (it is SpaceDialog.Settings) { c.spaces.dismissCreatedLink(); c.spaces.dismissNotice() } // an older notice isn't about the dialog
                         spaceDialog = it
                     }, actions = actions, presence = presence, accounts = accountMode,
                     serverFeatures = serverFeatures,
@@ -150,7 +150,7 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
                 ServerSettingsDialog(
                     ServerSettingsUi(
                         space, selfId, allChats.filter { it.spaceId == space.id }, voiceRooms[space.id].orEmpty(),
-                        serverInvites[space.id].orEmpty(), createdLink, now, nicknameOf,
+                        serverInvites[space.id].orEmpty(), createdLink, now, nicknameOf, notice = notice,
                     ),
                     serverSettingsActions(c, space),
                     initialTab = dialog.tab, onClose = close,
@@ -366,5 +366,6 @@ private fun serverSettingsActions(c: AppController, space: app.mjolnir.protocol.
         onCreateInvite = { expiry, uses -> s.createInvite(space.id, expiry, uses) },
         onRevokeInvite = { s.revokeInvite(space.id, it.code) },
         onCopy = ::copyToClipboard,
+        onDismissNotice = s::dismissNotice,
     )
 }
