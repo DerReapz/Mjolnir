@@ -71,9 +71,10 @@ On a relay with friends (protocol 4, signed in to an account), you can talk to p
 - **Your old private chats:** after the relay update, each private chat you were in shows under *Direct messages* as a group DM named "{its name} (from {server name})", with its members, messages and files.
 - **Calls:** *Call* on a friend or in a DM's header rings every device of the other person for 30 seconds; you see `Calling {name}…` with *Hang up*. The other person gets `{name} is calling` with *Accept* and *Decline*: on the PC in a small window on top, on the phone as a full-screen call screen that also shows on the lock screen. Answering on one device stops the others ringing. The call itself is a voice room for the two of you, so the voice panel, *Mute* and *Leave* work as usual (on the phone the voice notification keeps it going with the screen off).
 - **Call lines:** a DM records each call: `Missed call` for the person called and `No answer` for the caller when nobody answered (or it was declined), and `Call ended · m:ss` once an answered call ends.
-- **Group calls:** in a group DM, *Start call* opens a call any member can join with *Call in progress · Join*; it doesn't ring.
+- **Group calls:** in a group DM, *Start call* opens a call any member can join with *Call in progress · Join*; it doesn't ring. The other members get a notification `{group}: Call in progress · Join` (a tray notification on the PC; on the phone a normal notification with *Join*, also with the app closed when push is set up).
 - **Full-screen calls on Android 14 and later:** Android may not let the app show calls full screen. The call then rings as a heads-up notification with the same *Accept* and *Decline*. To get the full-screen call screen back, allow *Full-screen notifications* for Mjolnir in the phone's settings.
-- **Phone in the background:** a call reaches a phone whose app is closed through the push notification (README → *Enable phone notifications*). Without Firebase the phone only rings while Mjolnir is open.
+- **Phone in the background:** a call reaches a phone whose app is closed through a call push (README → *Enable phone notifications*): only a call push makes the phone listen briefly for the call, on a call-only connection that doesn't show the phone as online or change its *Last seen*. Chat pushes only fetch the inbox. Without Firebase the phone only rings while Mjolnir is open.
+- **After a relay restart:** calls are kept in the relay's memory, so a restart ends them; the apps drop `Calling {name}…`, *Call in progress · Join* and any ringing when they reconnect and the relay no longer has the call.
 
 ## Voice rooms
 
@@ -216,7 +217,7 @@ Without this the relay still works; the phone simply is not woken immediately.
 1. Create a project in the [Firebase console](https://console.firebase.google.com) and add an Android app with package name `app.mjolnir`.
 2. Download `google-services.json` and place it in `android/` (it is git-ignored; do not commit it), then rebuild the APK. The Google services plugin is only applied when that file exists.
 3. In Project settings, Service accounts, generate a new private key. This is the service-account JSON the relay uses (see the Fly.io step above, or set `GOOGLE_APPLICATION_CREDENTIALS` when running locally).
-4. Restart the relay. The log should say `FCM enabled`. The phone registers its token with `PUT /v1/devices/me/push-token`, and each send then rings it with a data message `{"type":"inbox"}`.
+4. Restart the relay. The log should say `FCM enabled`. The phone registers its token with `PUT /v1/devices/me/push-token`, and each send then rings it with a data message `{"type":"inbox"}`. A call rings it with `{"type":"call"}` (a group call that started adds `"group":"true"`); only that push opens the phone's short call-only connection (`/v1/ws?mode=ring`), which never counts for presence or last seen and leaves one-time notices for the app.
 5. Open the app once after installing the new APK: it fetches its FCM token and gives it to the relay (again whenever Firebase rotates it, and after the device re-registers).
 
 What the phone does with what it receives:
