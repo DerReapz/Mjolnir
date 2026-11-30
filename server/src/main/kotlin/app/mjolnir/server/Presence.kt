@@ -36,9 +36,13 @@ fun RelayDeps.personOf(deviceId: String): String = store.device(deviceId)?.accou
 internal fun RelayDeps.memberDevices(spaceId: String): Set<String> =
     store.members(spaceId).flatMapTo(HashSet()) { store.deviceIdsOf(it.id) }
 
-/** The devices of the people that share any space with person [personId], without that person's own: the only ones told about their presence. */
+/**
+ * The devices of the people that share any space with person [personId], and of their friends, without that person's
+ * own: the only ones told about their presence.
+ */
 fun RelayDeps.coMembers(personId: String): Set<String> =
-    store.spacesOf(personId).flatMapTo(mutableSetOf()) { s -> memberDevices(s.id) } - store.deviceIdsOf(personId).toSet()
+    (store.spacesOf(personId).flatMapTo(mutableSetOf()) { s -> memberDevices(s.id) } +
+        store.friendIds(personId).flatMap { store.deviceIdsOf(it) }) - store.deviceIdsOf(personId).toSet()
 
 /** The voice room [personId] is in and the devices of the people who may see that room (the only ones who may learn it), if any. */
 private fun RelayDeps.voiceRoomOf(personId: String): Pair<String, Set<String>>? {

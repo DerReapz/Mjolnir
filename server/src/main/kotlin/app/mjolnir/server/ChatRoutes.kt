@@ -64,14 +64,24 @@ private fun ChatMessageRow.toWire(store: Store) = ChatMessage(
     deletedByModerator = deletedByModerator,
 )
 
-/** [chat] as person [me] lists it. */
+/** [chat] as person [me] lists it; a DM or group DM has an empty space id and name. */
 fun chatSummary(deps: RelayDeps, chat: ChatRow, me: String): ChatSummary {
     val store = deps.store
     return ChatSummary(
-        chat.id, chat.spaceId, store.space(chat.spaceId)?.name.orEmpty(), chat.name, chat.ownerId, chat.rev,
+        chat.id, chat.spaceId.orEmpty(), chat.spaceId?.let { store.space(it)?.name }.orEmpty(), chat.name, chat.ownerId, chat.rev,
         store.readRev(chat.id, me), store.isChatMember(chat.id, me), store.lastChatMessage(chat.id)?.toWire(store),
         chat.kind, store.isMuted(chat.id, me), chat.categoryId, chat.access, chat.position,
     )
+}
+
+/** A DM or group DM: in no space, no owner. */
+val ChatRow.isDirect: Boolean get() = kind == ChatKind.DM || kind == ChatKind.GROUP_DM
+
+/** Answers 409 `not_for_dms` and returns true for a DM, or also a group DM when [groupToo]. */
+private suspend fun ApplicationCall.refuseDm(chat: ChatRow, groupToo: Boolean = true): Boolean {
+    if (!(chat.kind == ChatKind.DM || (groupToo && chat.kind == ChatKind.GROUP_DM))) return false
+    error(HttpStatusCode.Conflict, "not_for_dms")
+    return true
 }
 
 /** Answers 409 `not_for_open_channels` and returns true for an open chat: its members follow the space, not invites. */
@@ -95,7 +105,8 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
     fun device(call: ApplicationCall) = call.principal<DevicePrincipal>()!!.deviceId
 
-    fun adminOf(chat: ChatRow): String? = store.space(chat.spaceId)?.adminId
+    /** The admin of [chat]'s space; null for a DM or group DM (no admin reaches them). */
+    fun adminOf(chat: ChatRow): String? = chat.spaceId?.let { store.space(it)?.adminId }
 
     /** Everyone who sees [chat]: its members and the space admin, those whom its lock lets see it. */
     fun audience(chat: ChatRow): Set<String> = deps.access.audience(chat.id)
@@ -130,7 +141,8 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
     fun inviteView(row: ChatInviteRow): ChatInvite? {
         val chat = store.chat(row.chatId) ?: return null
-        return ChatInvite(row.id, chat.id, chat.name, store.space(chat.spaceId)?.name.orEmpty(), peer(row.inviteeId), peer(row.inviterId), row.state)
+        val spaceId = chat.spaceId ?: return null
+        return ChatInvite(row.id, chat.id, chat.name, store.space(spaceId)?.name.orEmpty(), peer(row.inviteeId), peer(row.inviterId), row.state)
     }
 
     /** Tells the people in [to] (on every device) that a chat changed; the rev is read after the change. */
@@ -171,7 +183,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
     /** An open channel may also be renamed and deleted by people with Manage channels. */
     fun managesChannel(chat: ChatRow, personId: String): Boolean =
-        chat.kind == ChatKind.OPEN && Permission.MANAGE_CHANNELS in deps.access.permissions(chat.spaceId, personId)
+        chat.kind == ChatKind.OPEN && chat.spaceId != null && Permission.MANAGE_CHANNELS in deps.access.permissions(chat.spaceId, personId)
 
     fun emitInvites(chat: ChatRow, vararg others: String) {
         deps.emitToPeople(listOf(chat.ownerId) + others, RelayEvent.ChatInvitesChanged)
@@ -181,7 +193,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
     /** Whether [chat]'s lock (its own, else its category's) lets [personId] see it. */
     fun lockLets(chat: ChatRow, personId: String): Boolean {
-        val ctx = deps.access.context(chat.spaceId) ?: return false
+        val ctx = chat.spaceId?.let { deps.access.context(it) } ?: return false
         return ctx.passes(ctx.effective(chat.access, chat.categoryId), personId)
     }
 
@@ -200,6 +212,18 @@ fun Route.chatRoutes(deps: RelayDeps) {
             return null
         }
         return Triple(inv, chat, me)
+    }
+
+    /**
+     * In a DM, writing (sending, editing, attaching) needs the two people to be friends with neither having blocked the
+     * other: else 403 `not_friends` and true. Reading never needs it. A group DM needs only membership.
+     */
+    suspend fun ApplicationCall.refuseNonFriend(chat: ChatRow, me: String): Boolean {
+        if (chat.kind != ChatKind.DM) return false
+        val other = store.chatMembers(chat.id).map { it.id }.firstOrNull { it != me }
+        if (other != null && store.mayMessage(me, other)) return false
+        error(HttpStatusCode.Forbidden, "not_friends")
+        return true
     }
 
     authenticate("device") {
@@ -242,8 +266,12 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         patch("/v1/chats/{id}") {
             val a = call.access() ?: return@patch
-            if (a.chat.ownerId != a.me && !a.isAdmin && !managesChannel(a.chat, a.me)) return@patch call.error(HttpStatusCode.Forbidden, "not_owner")
-            val name = validSpaceName(call.receive<RenameChatRequest>().name)
+            if (call.refuseDm(a.chat, groupToo = false)) return@patch
+            // A group DM: any member renames it, and an empty name takes it back to none (the apps show the members).
+            val group = a.chat.kind == ChatKind.GROUP_DM
+            if (!group && a.chat.ownerId != a.me && !a.isAdmin && !managesChannel(a.chat, a.me)) return@patch call.error(HttpStatusCode.Forbidden, "not_owner")
+            val raw = call.receive<RenameChatRequest>().name
+            val name = (if (group && raw.isBlank()) "" else validSpaceName(raw))
                 ?: return@patch call.error(HttpStatusCode.BadRequest, "invalid_name")
             if (!store.renameChat(a.chat.id, name, a.me, deps.clock.nowMs())) return@patch call.error(HttpStatusCode.NotFound, "not_found")
             emitChanged(a.chat.id, audience(a.chat))
@@ -252,6 +280,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         delete("/v1/chats/{id}") {
             val a = call.access() ?: return@delete
+            if (call.refuseDm(a.chat)) return@delete
             if (a.chat.ownerId != a.me && !a.isAdmin && !managesChannel(a.chat, a.me)) return@delete call.error(HttpStatusCode.Forbidden, "not_owner")
             val before = audience(a.chat)
             val parties = store.inviteParties(a.chat.id)
@@ -275,12 +304,14 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         post("/v1/chats/{id}/invites") {
             val a = call.access() ?: return@post
+            if (call.refuseDm(a.chat)) return@post
             if (call.refuseOpen(a.chat)) return@post
+            val spaceId = a.chat.spaceId ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
             if (!a.isMember) return@post call.error(HttpStatusCode.Forbidden, "not_member")
             val invitee = call.receive<InviteRequest>().deviceId
-            if (store.members(a.chat.spaceId).none { it.id == invitee }) return@post call.error(HttpStatusCode.BadRequest, "not_in_space")
+            if (store.members(spaceId).none { it.id == invitee }) return@post call.error(HttpStatusCode.BadRequest, "not_in_space")
             // Someone the chat's lock keeps out would only ever be a member who can't see it (and the invite would show its name).
-            val ctx = deps.access.context(a.chat.spaceId) ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
+            val ctx = deps.access.context(spaceId) ?: return@post call.error(HttpStatusCode.NotFound, "not_found")
             if (!ctx.passes(ctx.effective(a.chat.access, a.chat.categoryId), invitee)) return@post call.error(HttpStatusCode.BadRequest, "no_access")
             if (store.isChatMember(a.chat.id, invitee)) return@post call.error(HttpStatusCode.Conflict, "already_member")
             val row = store.createInvite(a.chat.id, invitee, a.me, deps.clock.nowMs())
@@ -330,6 +361,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         post("/v1/chats/{id}/owner") {
             val a = call.access() ?: return@post
+            if (call.refuseDm(a.chat)) return@post
             if (call.refuseOpen(a.chat)) return@post
             if (a.chat.ownerId != a.me) return@post call.error(HttpStatusCode.Forbidden, "not_owner")
             val target = call.receive<TransferOwnerRequest>().deviceId
@@ -342,8 +374,10 @@ fun Route.chatRoutes(deps: RelayDeps) {
         }
 
         // `{deviceId}` names a person (a member's account id).
+        // A group DM: any member leaves (nobody removes anyone else); a DM has no leave.
         delete("/v1/chats/{id}/members/{deviceId}") {
             val a = call.access() ?: return@delete
+            if (call.refuseDm(a.chat, groupToo = false)) return@delete
             if (call.refuseOpen(a.chat)) return@delete
             val target = call.parameters["deviceId"]!!
             val self = target == a.me
@@ -370,6 +404,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
 
         post("/v1/chats/{id}/join") {
             val a = call.access() ?: return@post
+            if (call.refuseDm(a.chat)) return@post
             if (call.refuseOpen(a.chat)) return@post
             if (!a.isAdmin) return@post call.error(HttpStatusCode.Forbidden, "not_admin")
             if (a.isMember) return@post call.error(HttpStatusCode.Conflict, "already_member")
@@ -397,6 +432,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
             post("/v1/chats/{id}/messages") {
                 val a = call.access() ?: return@post
                 if (!a.isMember) return@post call.error(HttpStatusCode.Forbidden, "not_member")
+                if (call.refuseNonFriend(a.chat, a.me)) return@post
                 val req = call.receive<PostMessageRequest>()
                 val raw = req.text?.takeIf { it.isNotBlank() }
                 if (raw == null && req.attachments.isEmpty()) return@post call.error(HttpStatusCode.BadRequest, "empty")
@@ -417,6 +453,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
                 val a = call.access() ?: return@patch
                 val msg = store.message(a.chat.id, call.parameters["msgId"]!!) ?: return@patch call.error(HttpStatusCode.NotFound, "not_found")
                 if (msg.authorId != a.me) return@patch call.error(HttpStatusCode.Forbidden, "not_author")
+                if (call.refuseNonFriend(a.chat, a.me)) return@patch
                 val req = call.receive<EditMessageRequest>()
                 if (req.text.isBlank()) return@patch call.error(HttpStatusCode.BadRequest, "empty")
                 val body = text(req.text) ?: return@patch call.error(HttpStatusCode.BadRequest, "too_long")
@@ -430,7 +467,8 @@ fun Route.chatRoutes(deps: RelayDeps) {
                 val a = call.access() ?: return@delete
                 val msg = store.message(a.chat.id, call.parameters["msgId"]!!) ?: return@delete call.error(HttpStatusCode.NotFound, "not_found")
                 // Someone else's message: the admin, or anyone with Delete messages.
-                val moderator = a.isAdmin || Permission.DELETE_MESSAGES in deps.access.permissions(a.chat.spaceId, a.me)
+                // Never in a DM or group DM: no space power reaches them.
+                val moderator = a.isAdmin || (a.chat.spaceId != null && Permission.DELETE_MESSAGES in deps.access.permissions(a.chat.spaceId, a.me))
                 if (msg.authorId != a.me && !moderator) return@delete call.error(HttpStatusCode.Forbidden, "not_author")
                 // Ruling R-SR4: labelled as the admin's only when it is the admin.
                 if (!store.deleteMessage(a.chat.id, msg.id, a.me, byAdmin = moderator, asModerator = !a.isAdmin)) return@delete call.error(HttpStatusCode.Conflict, "deleted")

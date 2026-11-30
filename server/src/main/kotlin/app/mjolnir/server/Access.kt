@@ -15,6 +15,7 @@ import app.mjolnir.protocol.RelayEvent
  *   to people with [Permission.MANAGE_CHANNELS], to people on its effective list (by role, @everyone included, or by
  *   person), and to everyone when there is no effective lock. On top of that a chat is only ever visible to members of its
  *   space, and a private chat only to its members and the space admin (as before servers).
+ * - A DM or group DM is in no space: it is visible to its members and nobody else. No role, lock, admin or kick reaches it.
  *
  * Every id here is a person (account) id.
  */
@@ -76,7 +77,8 @@ class AccessService(private val store: Store) {
 
     fun canSeeChat(chatId: String, personId: String): Boolean {
         val chat = store.chat(chatId) ?: return false
-        return context(chat.spaceId)?.canSeeChat(chat, personId) ?: false
+        val spaceId = chat.spaceId ?: return store.isChatMember(chat.id, personId)
+        return context(spaceId)?.canSeeChat(chat, personId) ?: false
     }
 
     fun canSeeRoom(roomId: String, personId: String): Boolean {
@@ -104,10 +106,11 @@ class AccessService(private val store: Store) {
         return ctx.categories.values.sortedBy { it.position }.filter { ctx.canSeeCategory(it, personId, chats, rooms) }
     }
 
-    /** The people who may see [chatId]: used for every event, push and mention about it. */
+    /** The people who may see [chatId]: used for every event, push and mention about it (a DM's or group DM's: its members). */
     fun audience(chatId: String): Set<String> {
         val chat = store.chat(chatId) ?: return emptySet()
-        val ctx = context(chat.spaceId) ?: return emptySet()
+        val spaceId = chat.spaceId ?: return store.chatMembers(chat.id).mapTo(LinkedHashSet()) { it.id }
+        val ctx = context(spaceId) ?: return emptySet()
         val candidates = store.chatMembers(chat.id).map { it.id } + ctx.space.adminId
         return candidates.filterTo(LinkedHashSet()) { ctx.canSeeChat(chat, it) }
     }

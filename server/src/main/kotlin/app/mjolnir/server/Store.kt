@@ -144,9 +144,15 @@ data class VoiceRoomRow(
     val categoryId: String? = null, val position: Int = 0, val access: Access? = null,
 )
 
-/** [categoryId] is null only before the servers migration ran; [access] is the chat's own lock (null: its category's). */
+/** A pending friend request between two people. */
+data class FriendRequestRow(val id: String, val fromId: String, val toId: String, val createdAtMs: Long)
+
+/**
+ * [categoryId] is null only before the servers migration ran; [access] is the chat's own lock (null: its category's).
+ * [spaceId] is null for a DM or group DM (whose [ownerId] is empty: they have no owner, and [name] is empty while unnamed).
+ */
 data class ChatRow(
-    val id: String, val spaceId: String, val name: String, val ownerId: String, val createdAtMs: Long, val rev: Long,
+    val id: String, val spaceId: String?, val name: String, val ownerId: String, val createdAtMs: Long, val rev: Long,
     val kind: ChatKind = ChatKind.PRIVATE, val categoryId: String? = null, val position: Int = 0, val access: Access? = null,
 )
 
@@ -424,9 +430,10 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeUpdate("CREATE INDEX IF NOT EXISTS rooms_guest ON rooms(guest_id)")
             it.executeUpdate(
                 // owner_id: a person id.
+                // space_id: NULL for a DM or group DM.
                 """CREATE TABLE IF NOT EXISTS chats(
                     id TEXT PRIMARY KEY,
-                    space_id TEXT NOT NULL,
+                    space_id TEXT NULL,
                     name TEXT NOT NULL,
                     owner_id TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
@@ -601,7 +608,76 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             addColumnIfMissing(t, "position", "INTEGER NOT NULL DEFAULT 0")
             addColumnIfMissing(t, "access_json", "TEXT NULL")
         }
+        // DMs: dm_key is the two people's ids, sorted and joined by '|', so each pair has at most one DM.
+        addColumnIfMissing("chats", "dm_key", "TEXT NULL")
+        allowSpacelessChats()
+        conn.createStatement().use {
+            it.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS chats_dm_key ON chats(dm_key) WHERE dm_key IS NOT NULL")
+            // Friendships are stored both ways (one row per side), so each person's are one indexed lookup.
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS friendships(
+                    person_id TEXT NOT NULL,
+                    friend_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY(person_id, friend_id))"""
+            )
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS friend_requests(
+                    id TEXT PRIMARY KEY,
+                    from_id TEXT NOT NULL,
+                    to_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL)"""
+            )
+            it.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS friend_requests_pair ON friend_requests(from_id, to_id)")
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_id)")
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS blocks(
+                    blocker_id TEXT NOT NULL,
+                    blocked_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY(blocker_id, blocked_id))"""
+            )
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS blocks_blocked ON blocks(blocked_id)")
+        }
         moveToServers(preServers, System.currentTimeMillis())
+    }
+
+    /**
+     * Databases from before friends hold `chats.space_id NOT NULL`; DMs and group DMs have no space. Rebuilds the table
+     * once (SQLite can't drop a NOT NULL), copying every row as it is, in one transaction. A new database never needs it.
+     */
+    private fun allowSpacelessChats() {
+        val notNull = conn.createStatement().use { st ->
+            st.executeQuery("PRAGMA table_info(chats)").use { rs ->
+                var nn = false
+                while (rs.next()) if (rs.getString("name") == "space_id") nn = rs.getInt("notnull") != 0
+                nn
+            }
+        }
+        if (!notNull) return
+        val cols = "id,space_id,name,owner_id,created_at,rev,kind,category_id,position,access_json,dm_key"
+        transaction {
+            conn.createStatement().use {
+                it.executeUpdate(
+                    """CREATE TABLE chats_spaceless(
+                        id TEXT PRIMARY KEY,
+                        space_id TEXT NULL,
+                        name TEXT NOT NULL,
+                        owner_id TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        rev INTEGER NOT NULL DEFAULT 0,
+                        kind TEXT NOT NULL DEFAULT 'PRIVATE',
+                        category_id TEXT NULL,
+                        position INTEGER NOT NULL DEFAULT 0,
+                        access_json TEXT NULL,
+                        dm_key TEXT NULL)"""
+                )
+                it.executeUpdate("INSERT INTO chats_spaceless($cols) SELECT $cols FROM chats")
+                it.executeUpdate("DROP TABLE chats")
+                it.executeUpdate("ALTER TABLE chats_spaceless RENAME TO chats")
+                it.executeUpdate("CREATE INDEX IF NOT EXISTS chats_space ON chats(space_id)")
+            }
+        }
     }
 
     /**
@@ -1986,7 +2062,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     @Synchronized
     fun addChatMember(chatId: String, deviceId: String, nowMs: Long): Boolean = transaction {
         val chat = chat(chatId) ?: return@transaction false
-        if (!isSpaceMember(chat.spaceId, deviceId)) return@transaction false
+        if (chat.spaceId == null || !isSpaceMember(chat.spaceId, deviceId)) return@transaction false
         if (update("INSERT OR IGNORE INTO chat_members(chat_id,device_id,joined_at) VALUES(?,?,?)", chatId, deviceId, nowMs) == 0) return@transaction false
         recordEvent(chatId, deviceId, ChatEvent.MemberJoined(deviceId), nowMs)
         true
@@ -2050,7 +2126,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     }
 
     private fun inviteExpired(inv: ChatInviteRow, chat: ChatRow, nowMs: Long): Boolean =
-        nowMs >= inv.createdAtMs + Limits.CHAT_INVITE_TTL_MS ||
+        nowMs >= inv.createdAtMs + Limits.CHAT_INVITE_TTL_MS || chat.spaceId == null ||
             !isSpaceMember(chat.spaceId, inv.inviteeId) || !isSpaceMember(chat.spaceId, inv.inviterId)
 
     private fun invite(id: String): ChatInviteRow? =
@@ -2066,7 +2142,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     @Synchronized
     fun createInvite(chatId: String, inviteeId: String, inviterId: String, nowMs: Long): ChatInviteRow? = transaction {
         val chat = chat(chatId) ?: return@transaction null
-        if (!isChatMember(chatId, inviterId) || !isSpaceMember(chat.spaceId, inviterId)) return@transaction null
+        if (chat.spaceId == null || !isChatMember(chatId, inviterId) || !isSpaceMember(chat.spaceId, inviterId)) return@transaction null
         if (!isSpaceMember(chat.spaceId, inviteeId) || isChatMember(chatId, inviteeId)) return@transaction null
         val existing = conn.prepareStatement("SELECT * FROM chat_invites WHERE chat_id=? AND invitee_id=?").use {
             it.setString(1, chatId); it.setString(2, inviteeId)
@@ -2873,6 +2949,206 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         return conn.createStatement().use { st -> st.executeQuery("SELECT COUNT(*) FROM $table").use { rs -> rs.next(); rs.getInt(1) } }
     }
 
+
+    // ---- Friends and blocks ----
+
+    private fun ResultSet.toFriendRequest() = FriendRequestRow(getString("id"), getString("from_id"), getString("to_id"), getLong("created_at"))
+
+    private fun idList(sql: String, vararg args: String): List<String> = conn.prepareStatement(sql).use { st ->
+        args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+        st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+    }
+
+    private fun count(sql: String, vararg args: String): Int = conn.prepareStatement(sql).use { st ->
+        args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+        st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+    }
+
+    private fun requestRows(where: String, vararg args: String): List<FriendRequestRow> =
+        conn.prepareStatement("SELECT * FROM friend_requests WHERE $where ORDER BY created_at, id").use { st ->
+            args.forEachIndexed { i, a -> st.setString(i + 1, a) }
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toFriendRequest()) } }
+        }
+
+    @Synchronized
+    fun areFriends(a: String, b: String): Boolean = count("SELECT COUNT(*) FROM friendships WHERE person_id=? AND friend_id=?", a, b) > 0
+
+    /** [personId]'s friends, oldest friendship first. */
+    @Synchronized
+    fun friendIds(personId: String): List<String> = idList("SELECT friend_id FROM friendships WHERE person_id=? ORDER BY created_at, friend_id", personId)
+
+    @Synchronized
+    fun friendCount(personId: String): Int = count("SELECT COUNT(*) FROM friendships WHERE person_id=?", personId)
+
+    /** Makes [a] and [b] friends (both rows); a no-op when they are. */
+    @Synchronized
+    fun addFriendship(a: String, b: String, nowMs: Long) = transaction {
+        update("INSERT OR IGNORE INTO friendships(person_id,friend_id,created_at) VALUES(?,?,?)", a, b, nowMs)
+        update("INSERT OR IGNORE INTO friendships(person_id,friend_id,created_at) VALUES(?,?,?)", b, a, nowMs)
+    }
+
+    /** Ends [a] and [b]'s friendship on both sides; false when they were not friends. */
+    @Synchronized
+    fun removeFriendship(a: String, b: String): Boolean = transaction {
+        update("DELETE FROM friendships WHERE (person_id=? AND friend_id=?) OR (person_id=? AND friend_id=?)", a, b, b, a) > 0
+    }
+
+    /** The pending request from [from] to [to], made now unless one is already pending; no checks (see [requestFriend]). */
+    @Synchronized
+    fun createFriendRequest(from: String, to: String, nowMs: Long): FriendRequestRow = transaction {
+        requestRows("from_id=? AND to_id=?", from, to).firstOrNull() ?: FriendRequestRow(newId(), from, to, nowMs).also {
+            update("INSERT INTO friend_requests(id,from_id,to_id,created_at) VALUES(?,?,?,?)", it.id, from, to, nowMs)
+        }
+    }
+
+    @Synchronized
+    fun friendRequest(id: String): FriendRequestRow? = requestRows("id=?", id).firstOrNull()
+
+    /** Requests sent to [personId], oldest first. */
+    @Synchronized
+    fun incomingRequests(personId: String): List<FriendRequestRow> = requestRows("to_id=?", personId)
+
+    /** Requests [personId] sent, oldest first. */
+    @Synchronized
+    fun outgoingRequests(personId: String): List<FriendRequestRow> = requestRows("from_id=?", personId)
+
+    @Synchronized
+    fun deleteFriendRequest(id: String): Boolean = update("DELETE FROM friend_requests WHERE id=?", id) > 0
+
+    /** True when [blocker] blocked [blocked]. */
+    @Synchronized
+    fun hasBlocked(blocker: String, blocked: String): Boolean = count("SELECT COUNT(*) FROM blocks WHERE blocker_id=? AND blocked_id=?", blocker, blocked) > 0
+
+    /** The people [personId] blocked, earliest first. */
+    @Synchronized
+    fun blockedIds(personId: String): List<String> = idList("SELECT blocked_id FROM blocks WHERE blocker_id=? ORDER BY created_at, blocked_id", personId)
+
+    /** May [a] and [b] write to each other in a DM: friends, and neither blocked the other. */
+    @Synchronized
+    fun mayMessage(a: String, b: String): Boolean = areFriends(a, b) && !hasBlocked(a, b) && !hasBlocked(b, a)
+
+    sealed interface FriendRequestOutcome {
+        /** A pending request: new ([created]) or the one already waiting. */
+        data class Requested(val row: FriendRequestRow, val created: Boolean) : FriendRequestOutcome
+        /** A request the other way was waiting: they are friends now. */
+        data object Accepted : FriendRequestOutcome
+        data object NoSuchUser : FriendRequestOutcome
+        data object AlreadyFriends : FriendRequestOutcome
+        data object TooManyFriends : FriendRequestOutcome
+        data object TooManyRequests : FriendRequestOutcome
+        /** The requester blocked the target (only ever told to the requester, who knows). */
+        data object BlockedByYou : FriendRequestOutcome
+    }
+
+    /**
+     * [from] asks person [to] (null: no such username) to be friends. The requester's own limits are checked first,
+     * whatever the target, so they say nothing about it. Then an unknown target, oneself, a target who blocked [from] and
+     * a target at [maxFriends] all read the same ([FriendRequestOutcome.NoSuchUser]). A request already waiting the
+     * other way is accepted.
+     */
+    @Synchronized
+    fun requestFriend(from: String, to: String?, nowMs: Long, maxFriends: Int, maxOutgoing: Int): FriendRequestOutcome = transaction {
+        if (friendCount(from) >= maxFriends) return@transaction FriendRequestOutcome.TooManyFriends
+        if (count("SELECT COUNT(*) FROM friend_requests WHERE from_id=?", from) >= maxOutgoing) return@transaction FriendRequestOutcome.TooManyRequests
+        if (to == null || to == from || hasBlocked(to, from)) return@transaction FriendRequestOutcome.NoSuchUser
+        if (areFriends(from, to)) return@transaction FriendRequestOutcome.AlreadyFriends
+        if (hasBlocked(from, to)) return@transaction FriendRequestOutcome.BlockedByYou
+        if (friendCount(to) >= maxFriends) return@transaction FriendRequestOutcome.NoSuchUser
+        val reverse = requestRows("from_id=? AND to_id=?", to, from).firstOrNull()
+        if (reverse != null) {
+            update("DELETE FROM friend_requests WHERE id=?", reverse.id)
+            addFriendship(from, to, nowMs)
+            return@transaction FriendRequestOutcome.Accepted
+        }
+        val existing = requestRows("from_id=? AND to_id=?", from, to).firstOrNull()
+        if (existing != null) FriendRequestOutcome.Requested(existing, created = false)
+        else FriendRequestOutcome.Requested(createFriendRequest(from, to, nowMs), created = true)
+    }
+
+    enum class AcceptResult { ACCEPTED, NOT_FOUND, TOO_MANY_FRIENDS }
+
+    /** [by] accepts request [id] sent to them; both must be under [maxFriends]. */
+    @Synchronized
+    fun acceptFriendRequest(id: String, by: String, nowMs: Long, maxFriends: Int): AcceptResult = transaction {
+        val row = friendRequest(id)?.takeIf { it.toId == by } ?: return@transaction AcceptResult.NOT_FOUND
+        if (friendCount(row.fromId) >= maxFriends || friendCount(row.toId) >= maxFriends) return@transaction AcceptResult.TOO_MANY_FRIENDS
+        update("DELETE FROM friend_requests WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)", row.fromId, row.toId, row.toId, row.fromId)
+        addFriendship(row.fromId, row.toId, nowMs)
+        AcceptResult.ACCEPTED
+    }
+
+    /**
+     * [blocker] blocks [blocked]: their friendship and every pending request between them go. Returns whether anything
+     * the blocked person can see changed (a friendship or a request): only then may they hear of it.
+     */
+    @Synchronized
+    fun blockPerson(blocker: String, blocked: String, nowMs: Long): Boolean = transaction {
+        val unfriended = removeFriendship(blocker, blocked)
+        val requests = update(
+            "DELETE FROM friend_requests WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)", blocker, blocked, blocked, blocker,
+        ) > 0
+        update("INSERT OR IGNORE INTO blocks(blocker_id,blocked_id,created_at) VALUES(?,?,?)", blocker, blocked, nowMs)
+        unfriended || requests
+    }
+
+    /** False when [blocker] had not blocked [blocked]. */
+    @Synchronized
+    fun unblockPerson(blocker: String, blocked: String): Boolean =
+        update("DELETE FROM blocks WHERE blocker_id=? AND blocked_id=?", blocker, blocked) > 0
+
+    // ---- DMs and group DMs ----
+
+    private fun dmKey(a: String, b: String): String = listOf(a, b).sorted().joinToString("|")
+
+    /** The DM of people [a] and [b], if they have one. */
+    @Synchronized
+    fun dmBetween(a: String, b: String): ChatRow? =
+        conn.prepareStatement("SELECT * FROM chats WHERE dm_key=?").use {
+            it.setString(1, dmKey(a, b)); it.executeQuery().use { rs -> if (rs.next()) rs.toChat() else null }
+        }
+
+    /** The DM of [a] and [b]: the existing one (second = false), or a new one with both as members (second = true). No checks. */
+    @Synchronized
+    fun openDm(a: String, b: String, nowMs: Long): Pair<ChatRow, Boolean> = transaction {
+        dmBetween(a, b)?.let { return@transaction it to false }
+        val row = ChatRow(newId(), null, "", "", nowMs, 0, ChatKind.DM)
+        update("INSERT INTO chats(id,space_id,name,owner_id,created_at,rev,kind,dm_key) VALUES(?,NULL,'','',?,0,?,?)", row.id, nowMs, ChatKind.DM.name, dmKey(a, b))
+        for (p in listOf(a, b)) update("INSERT INTO chat_members(chat_id,device_id,joined_at) VALUES(?,?,?)", row.id, p, nowMs)
+        row to true
+    }
+
+    /** A group DM of [creator] and [others] (distinct, not the creator), named [name] (empty: none). No checks. */
+    @Synchronized
+    fun createGroupDm(creator: String, others: List<String>, name: String, nowMs: Long): ChatRow = transaction {
+        val row = ChatRow(newId(), null, name, "", nowMs, 0, ChatKind.GROUP_DM)
+        update("INSERT INTO chats(id,space_id,name,owner_id,created_at,rev,kind) VALUES(?,NULL,?,'',?,0,?)", row.id, name, nowMs, ChatKind.GROUP_DM.name)
+        for (p in listOf(creator) + others) update("INSERT OR IGNORE INTO chat_members(chat_id,device_id,joined_at) VALUES(?,?,?)", row.id, p, nowMs)
+        row
+    }
+
+    enum class GroupAdd { ADDED, NOT_FOUND, ALREADY_MEMBER, FULL }
+
+    /** Adds [personId] to group DM [chatId] (recorded as their joining) while it has fewer than [max] members. */
+    @Synchronized
+    fun addGroupDmMember(chatId: String, personId: String, nowMs: Long, max: Int): GroupAdd = transaction {
+        val chat = chat(chatId)?.takeIf { it.kind == ChatKind.GROUP_DM } ?: return@transaction GroupAdd.NOT_FOUND
+        if (isChatMember(chat.id, personId)) return@transaction GroupAdd.ALREADY_MEMBER
+        if (count("SELECT COUNT(*) FROM chat_members WHERE chat_id=?", chat.id) >= max) return@transaction GroupAdd.FULL
+        update("INSERT INTO chat_members(chat_id,device_id,joined_at) VALUES(?,?,?)", chat.id, personId, nowMs)
+        recordEvent(chat.id, personId, ChatEvent.MemberJoined(personId), nowMs)
+        GroupAdd.ADDED
+    }
+
+    /** The DMs and group DMs [personId] is in, newest first. */
+    @Synchronized
+    fun privateChatsOf(personId: String): List<ChatRow> =
+        conn.prepareStatement(
+            """SELECT c.* FROM chats c JOIN chat_members m ON m.chat_id=c.id
+               WHERE m.device_id=? AND c.kind IN ('DM','GROUP_DM') ORDER BY c.created_at DESC, c.id"""
+        ).use {
+            it.setString(1, personId)
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.toChat()) } }
+        }
 
     private inline fun <T> transaction(block: () -> T): T {
         if (!conn.autoCommit) return block()

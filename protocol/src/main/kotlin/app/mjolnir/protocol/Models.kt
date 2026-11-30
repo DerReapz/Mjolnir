@@ -29,8 +29,9 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
 @Serializable data class Tab(val url: String, val title: String? = null)
 @Serializable data class SpaceRef(val id: String, val name: String)
 /**
- * [online], [lastSeenMs] and [voiceRoomId] are filled only in [Space.members]; every other Peer keeps the defaults.
- * [voiceRoomId] is the voice room of that space the member is in, if any.
+ * [online], [lastSeenMs], [away], [activeAtMs] and [voiceRoomId] are filled only in [Space.members] and
+ * [FriendsView.friends]; every other Peer keeps the defaults. [voiceRoomId] is the voice room the person is in ("in
+ * voice"), set only when the viewer may see that room (in [Space.members], only a room of that space).
  */
 @Serializable data class Peer(
     val deviceId: String,
@@ -334,8 +335,13 @@ sealed interface ChatEvent {
     /** Deleted by someone with Delete messages who is not the space admin ([deletedByAdmin] is the admin's own). */
     val deletedByModerator: Boolean = false,
 )
-/** OPEN: every member of the space is a member of the chat, and it follows the space. PRIVATE: members are invited. */
-@Serializable(with = ChatKindSerializer::class) enum class ChatKind { PRIVATE, OPEN }
+/**
+ * OPEN: every member of the space is a member of the chat, and it follows the space. PRIVATE: members are invited.
+ * DM: two friends, in no space (no name, owner, invites or leave). GROUP_DM: 3 to [Limits.MAX_GROUP_DM_PEOPLE] people,
+ * in no space; any member may add a friend, rename or leave. A space-less chat's [ChatSummary.spaceId],
+ * [ChatSummary.spaceName] and [ChatSummary.ownerId] are empty, and so is its name while it has none.
+ */
+@Serializable(with = ChatKindSerializer::class) enum class ChatKind { PRIVATE, OPEN, DM, GROUP_DM }
 
 /** Decodes leniently: a kind this version doesn't know (a newer relay's) reads as PRIVATE. */
 object ChatKindSerializer : KSerializer<ChatKind> {
@@ -410,6 +416,27 @@ object ChatKindSerializer : KSerializer<ChatKind> {
 @Serializable data class SeenRequest(val rev: Long)
 @Serializable data class ErrorResponse(val error: String, val detail: String? = null)
 
+/** A pending friend request from [from] to [to] (people), sent at [atMs]. */
+@Serializable data class FriendRequest(val id: String, val from: Peer, val to: Peer, val atMs: Long)
+/**
+ * The caller's friends (with presence and voice room, see [Peer]), the requests sent to them ([incoming]) and by them
+ * ([outgoing]), and the people they blocked. Every id in it is a person id.
+ */
+@Serializable data class FriendsView(
+    val friends: List<Peer>,
+    val incoming: List<FriendRequest>,
+    val outgoing: List<FriendRequest>,
+    val blocked: List<Peer>,
+)
+/** `POST /v1/friends/requests`: ask the person with [username] to be friends. */
+@Serializable data class SendFriendRequest(val username: String)
+/** `POST /v1/dms`: the DM with friend [personId] (the existing one, or a new one). */
+@Serializable data class CreateDmRequest(val personId: String)
+/** `POST /v1/group-dms`: [personIds] are friends of the creator; [name] null leaves it unnamed. */
+@Serializable data class CreateGroupDmRequest(val personIds: List<String>, val name: String? = null)
+/** `PUT /v1/group-dms/{id}/members`: a member adds [personId], a friend of theirs. */
+@Serializable data class AddGroupDmMemberRequest(val personId: String)
+
 @Serializable
 sealed interface RelayEvent {
     @Serializable @SerialName("delivery") data class DeliveryArrived(val delivery: Delivery) : RelayEvent
@@ -438,6 +465,9 @@ sealed interface RelayEvent {
     @Serializable @SerialName("chat_deleted") data class ChatDeleted(val chatId: String) : RelayEvent
     /** Sent when the receiver's list of actionable chat invites changed. */
     @Serializable @SerialName("chat_invites_changed") data object ChatInvitesChanged : RelayEvent
+
+    /** Sent to every device of both people when a friendship, friend request or block between them changed. */
+    @Serializable @SerialName("friends_changed") data object FriendsChanged : RelayEvent
 
     /** Sent to a room's owner when the guest redeems the invite. */
     @Serializable @SerialName("guest_joined") data class GuestJoined(val roomId: String, val guest: Peer) : RelayEvent

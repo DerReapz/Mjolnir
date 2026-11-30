@@ -52,4 +52,13 @@ object Limits {
     const val GUEST_ROOM_TTL_MS = 3_600_000L
     const val DOWNLOAD_TICKET_TTL_MS = 60_000L
     const val MAX_RELATIVE_PATH_LENGTH = 1024
+    /** Friends per person. */
+    const val MAX_FRIENDS = 500
+    /** Pending friend requests one person has sent. */
+    const val MAX_OUTGOING_FRIEND_REQUESTS = 100
+    /** Friend requests per person per hour. */
+    const val FRIEND_REQUESTS_PER_HOUR = 30
+    /** People in a group DM, its creator included: at least [MIN_GROUP_DM_PEOPLE], at most this. */
+    const val MAX_GROUP_DM_PEOPLE = 10
+    const val MIN_GROUP_DM_PEOPLE = 3
 }

@@ -60,6 +60,8 @@ class CatchService(
                 is RelayEvent.ChatChanged, is RelayEvent.ChatDeleted, is RelayEvent.ChatInvitesChanged -> onChatEvent(event)
                 is RelayEvent.PresenceChanged -> onChatEvent(event) // the member lists' online dots
                 is RelayEvent.VoiceRoomChanged, is RelayEvent.VoiceRoomDeleted -> onVoiceEvent(event)
+                // Friends have no screen here yet (stage 2, F3).
+                is RelayEvent.FriendsChanged -> Unit
             }
         }
     }

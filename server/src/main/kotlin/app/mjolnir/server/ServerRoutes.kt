@@ -225,7 +225,7 @@ fun Route.serverRoutes(deps: RelayDeps) {
             ) { id, me, kept ->
                 // Those who still see it re-read their lists (its category or place changed); gains and losses were told.
                 val chat = store.chat(id) ?: return@placement call.error(HttpStatusCode.NotFound, "not_found")
-                deps.emitToPeople(kept, RelayEvent.SpaceChanged(chat.spaceId))
+                chat.spaceId?.let { deps.emitToPeople(kept, RelayEvent.SpaceChanged(it)) }
                 call.respond(chatSummary(deps, chat, me))
             }
         }
