@@ -150,14 +150,15 @@ class AccessTest {
         assertEquals(Access(listOf(x.id)), spaceAs(b, sid).categories.single { it.id == secret.id }.access)
         assertTrue(spaceAs(c, sid).categories.any { it.id == secret.id })
         assertTrue(spaceAs(d, sid).categories.none { it.id == secret.id })
-        // A new chat can't be put in a category its maker can't see.
-        val r = jsonCall(d, "POST", "/v1/spaces/$sid/channels", """{"name":"sneaky","categoryId":"${secret.id}"}""")
-        assertError(r, HttpStatusCode.BadRequest, "invalid_category")
+        // A new chat can't be put in a category its maker can't see. Private chats, as only members with Manage channels
+        // (who see every category) may make channels (Ruling R-SR1).
+        suspend fun privateChat(who: RegisterResponse, json: String) = jsonCall(who, "POST", "/v1/spaces/$sid/chats", json)
+        assertError(privateChat(d, """{"name":"sneaky","categoryId":"${secret.id}"}"""), HttpStatusCode.BadRequest, "invalid_category")
         // With the locked category first, D's new chat goes to the first one D can see.
         assertEquals(HttpStatusCode.OK, jsonCall(a, "PATCH", "/v1/spaces/$sid/categories/${secret.id}", """{"position":0}""").status)
         val general = spaceAs(d, sid).categories.single()
-        assertEquals(general.id, newChannelIn(d, sid, "mine").categoryId)
-        assertEquals(secret.id, newChannelIn(b, sid, "theirs").categoryId)
+        assertEquals(general.id, privateChat(d, """{"name":"mine"}""").body<ChatSummary>().categoryId)
+        assertEquals(secret.id, privateChat(b, """{"name":"theirs"}""").body<ChatSummary>().categoryId)
     }
 
     @Test fun manageChannelsSeesLocked() = relayTest {

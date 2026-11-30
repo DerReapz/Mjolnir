@@ -409,7 +409,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.serverItems(
             VoiceRoomRow(room, ui.voice, ui.nicknameOf, actions.voice, canManageRoom(room, ui.selfId, server), onManageRoom, lockNote = lock)
         }
     }
-    if (ui.voice.supported) item(key = "new-room-${server.id}") { NewVoiceRoomButton(onNewRoom) }
+    if (ui.voice.supported && Permissions.canCreateChannels(server, ui.selfId)) item(key = "new-room-${server.id}") { NewVoiceRoomButton(onNewRoom) }
 }
 
 @Composable
@@ -944,7 +944,10 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
         val close = { dialog = null }
         when (dialog) {
             null -> {}
-            ChatDialog.NewChat -> NewChatDialog(spaces, onCreate = { space, name -> c.createChat(space, name); close() }, onCreateChannel = { space, name -> c.createChannel(space, name); close() }, onClose = close)
+            ChatDialog.NewChat -> NewChatDialog(
+                spaces, onCreate = { space, name -> c.createChat(space, name); close() }, onCreateChannel = { space, name -> c.createChannel(space, name); close() },
+                canMakeChannel = { Permissions.canCreateChannels(it, selfId) }, onClose = close,
+            )
             ChatDialog.Invite -> if (selected != null) {
                 val space = spaces.firstOrNull { it.id == selected.spaceId }
                 ChatInviteDialog(
@@ -981,11 +984,16 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
 /** *New chat…* from the Chats tab: pick the space (when there are several), choose *Chat* or *Channel*, and name it. */
 @Composable
 internal fun NewChatDialog(
-    spaces: List<Space>, onCreate: (Space, String) -> Unit, onCreateChannel: (Space, String) -> Unit = { _, _ -> }, onClose: () -> Unit,
+    spaces: List<Space>, onCreate: (Space, String) -> Unit, onCreateChannel: (Space, String) -> Unit = { _, _ -> },
+    /** Whether this person may make a channel in a space ([Permissions.canCreateChannels]); without it only *Chat* shows. */
+    canMakeChannel: (Space) -> Boolean = { true },
+    onClose: () -> Unit,
 ) {
     var picked by remember { mutableStateOf(spaces.firstOrNull()) }
     var name by remember { mutableStateOf("") }
-    var channel by remember { mutableStateOf(false) }
+    var chosenChannel by remember { mutableStateOf(false) }
+    val channelAllowed = picked?.let(canMakeChannel) == true
+    val channel = chosenChannel && channelAllowed
     val valid = picked != null && name.isNotBlank()
     fun create() { if (channel) onCreateChannel(picked!!, name.trim()) else onCreate(picked!!, name.trim()) }
     ForgeModal(onDismiss = onClose) {
@@ -993,13 +1001,13 @@ internal fun NewChatDialog(
         if (spaces.isEmpty()) {
             Text("Chats live in a space. Join or create a space on the Devices tab first.", style = body(13, color = Forge.muted))
         } else {
-            Row(Modifier.fillMaxWidth().border(1.dp, Forge.border, Forge.buttonShape).clip(Forge.buttonShape), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (channelAllowed) Row(Modifier.fillMaxWidth().border(1.dp, Forge.border, Forge.buttonShape).clip(Forge.buttonShape), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 for ((label, isChannel) in listOf("Chat" to false, "Channel" to true)) {
                     val on = channel == isChannel
                     Text(
                         label, style = body(13, if (on) ForgeFonts.inter600 else ForgeFonts.inter400, if (on) Forge.onAccent else Forge.text), textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f).background(if (on) Forge.accent else Color.Transparent)
-                            .clickable(role = Role.RadioButton) { channel = isChannel }.padding(vertical = 8.dp),
+                            .clickable(role = Role.RadioButton) { chosenChannel = isChannel }.padding(vertical = 8.dp),
                     )
                 }
             }

@@ -72,12 +72,13 @@ class VoiceRoomsTest {
         val a = register("A"); val b = register("B"); val c = register("C")
         val sid = spaceOf(a, b, c)
         withEvents(a) { withEvents(c) {
-            val made = create(b, sid, " Games ")
+            // B holds Manage channels only to make it (Ruling R-SR1); afterwards B is a plain member who made the room.
+            val made = withManageChannels(sid, b) { create(b, sid, " Games ") }
             assertEquals(HttpStatusCode.Created, made.status)
             val room = made.body<VoiceRoom>()
             assertEquals("Games", room.name); assertEquals(accountOf(b), room.creatorId)
             assertEquals(room, (next() as RelayEvent.VoiceRoomChanged).room)
-            assertEquals(HttpStatusCode.BadRequest, create(b, sid, "  ").status)
+            assertEquals(HttpStatusCode.BadRequest, withManageChannels(sid, b) { create(b, sid, "  ") }.status)
 
             // A plain member cannot touch someone else's room; the creator and the admin can.
             assertEquals(HttpStatusCode.Forbidden, rename(c, room.id, "Mine").status)

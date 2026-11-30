@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
 import app.mjolnir.client.FakeRelayApi
 import app.mjolnir.client.Messages
+import app.mjolnir.client.Permissions
 import app.mjolnir.client.Presence
 import app.mjolnir.client.RelayMode
 import app.mjolnir.client.ServerSettingsTab
@@ -71,8 +72,8 @@ class ServerSettingsTest {
     private val chats = listOf(chat("c1", "general", "g"), chat("c2", "campaign", "t"), chat("c3", "staff", "g", 1, Access(personIds = listOf("ann"))))
     private val rooms = mapOf("s1" to listOf(VoiceRoom("v1", "s1", "Lounge", "ann", categoryId = "g"), VoiceRoom("v2", "s1", "Table", "ann", categoryId = "t")))
 
-    private fun ui(collapsed: Set<String> = emptySet(), space: Space = server()) = ChatsUi(
-        chats, emptyList(), emptyMap(), "ann", setOf("s1"), null, emptyList(), emptyList(), { it.name }, notice = null,
+    private fun ui(collapsed: Set<String> = emptySet(), space: Space = server(), self: String = "ann") = ChatsUi(
+        chats, emptyList(), emptyMap(), self, if (self == space.adminId) setOf("s1") else emptySet(), null, emptyList(), emptyList(), { it.name }, notice = null,
         voice = VoiceUi(true, listOf(space), rooms), servers = true, spaces = listOf(space), collapsedCategories = collapsed,
     )
 
@@ -115,6 +116,28 @@ class ServerSettingsTest {
         onAllNodesWithContentDescription("Only D&D can see this channel.").assertCountEquals(3)
         // #staff has its own lock; #general and Lounge none.
         onAllNodesWithContentDescription("Only Ann can see this channel.").assertCountEquals(1)
+    }
+
+    @Test fun createActionsOnlyWithManageChannels() = runComposeUiTest {
+        var space by mutableStateOf(server(setOf(Permission.CREATE_INVITES)))
+        var dialog by mutableStateOf(false)
+        setContent {
+            MjolnirTheme {
+                ChatsTabContent(ui(space = space, self = "dee"), ChatsActions(), now = { now })
+                if (dialog) NewChatDialog(listOf(space), onCreate = { _, _ -> }, canMakeChannel = { Permissions.canCreateChannels(it, "dee") }, onClose = {})
+            }
+        }
+        // Dee (Ruling R-SR1): no Manage channels, so no New voice room and no Channel choice.
+        onNodeWithText(Messages.NEW_VOICE_ROOM).assertDoesNotExist()
+        dialog = true
+        onNodeWithText("Chat").assertDoesNotExist()
+        onNodeWithText("Channel").assertDoesNotExist()
+        onNodeWithText("New chat").assertExists()
+        dialog = false
+        space = server(setOf(Permission.CREATE_INVITES, Permission.MANAGE_CHANNELS))
+        onNodeWithText(Messages.NEW_VOICE_ROOM).assertExists()
+        dialog = true
+        onNodeWithText("Channel").assertExists()
     }
 
     @Test fun settingsTabsOnlyWithPermission() = runComposeUiTest {

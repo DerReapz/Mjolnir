@@ -730,8 +730,9 @@ class ChatRoutesTest {
     private suspend fun RelayTestScope.channelResponse(d: RegisterResponse, spaceId: String, name: String = "games"): HttpResponse =
         client.post("/v1/spaces/$spaceId/channels") { bearerAuth(d.token); contentType(ContentType.Application.Json); setBody(CreateChatRequest(name)) }
 
+    /** [d] makes an open channel, holding Manage channels (Ruling R-SR1) only while making it: afterwards they just own it. */
     private suspend fun RelayTestScope.newChannel(d: RegisterResponse, spaceId: String, name: String = "games"): ChatSummary {
-        val r = channelResponse(d, spaceId, name)
+        val r = withManageChannels(spaceId, d) { channelResponse(d, spaceId, name) }
         check(r.status == HttpStatusCode.Created) { "create channel ${r.status}" }
         return r.body()
     }
@@ -747,7 +748,7 @@ class ChatRoutesTest {
     @Test fun createOpenChannelAddsEveryone() = relayTest {
         val k = cast()
         withEvents(k.admin) { val ea = this; withEvents(k.owner) { val eb = this; withEvents(k.member) { val ec = this; withEvents(k.outsider) { val ed = this
-            val r = channelResponse(k.member, k.space.id)
+            val r = withManageChannels(k.space.id, k.member) { channelResponse(k.member, k.space.id) }
             assertEquals(HttpStatusCode.Created, r.status)
             val chat = r.body<ChatSummary>()
             assertEquals(ChatKind.OPEN, chat.kind); assertEquals("games", chat.name); assertEquals(accountOf(k.member), chat.ownerId)
@@ -759,7 +760,7 @@ class ChatRoutesTest {
             }
         } } } }
         // Same checks as chat create: a space member, a valid name.
-        assertEquals(HttpStatusCode.BadRequest, channelResponse(k.member, k.space.id, " ").status)
+        assertEquals(HttpStatusCode.BadRequest, withManageChannels(k.space.id, k.member) { channelResponse(k.member, k.space.id, " ") }.status)
         assertEquals(HttpStatusCode.NotFound, channelResponse(register("S"), k.space.id).status)
         // The private-chat route still makes private chats.
         assertEquals(ChatKind.PRIVATE, newChat(k.owner, k.space.id).kind)

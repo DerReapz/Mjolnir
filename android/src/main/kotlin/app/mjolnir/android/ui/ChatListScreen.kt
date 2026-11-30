@@ -106,7 +106,10 @@ fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: Vo
         onApprove = vm::approve, onDeny = vm::deny, onJoin = vm::join, onDecline = vm::decline, onDismissNotice = vm::dismissNotice,
         voice = voice, voiceActions = voiceActions, onToggleCategory = vm::toggleCategory,
     )
-    if (creating) NewChatDialog(spaces, onCreate = { space, name, channel -> if (channel) vm.createChannel(space, name) else vm.createChat(space, name); creating = false }, onClose = { creating = false })
+    if (creating) NewChatDialog(
+        spaces, onCreate = { space, name, channel -> if (channel) vm.createChannel(space, name) else vm.createChat(space, name); creating = false },
+        canMakeChannel = { vm.canCreateChannels(it.id) }, onClose = { creating = false },
+    )
     newRoomIn?.let { spaceId ->
         val spaceName = voice.spaces.firstOrNull { it.id == spaceId }?.name ?: ui.groups.firstOrNull { it.spaceId == spaceId }?.spaceName.orEmpty()
         NewVoiceRoomDialog(spaceName, onCreate = { name -> voiceVm?.createRoom(spaceId, name); newRoomIn = null }, onClose = { newRoomIn = null })
@@ -174,7 +177,7 @@ fun ChatListContent(
                             is ServerItem.Room -> item(key = "room-${entry.room.id}") { VoiceRoomRow(entry.room, voice, nameOf, voiceActions, entry.lockNote) }
                         }
                     }
-                    if (voice.supported) item(key = "new-room-$spaceId") { NewVoiceRoomButton(spaceId, voiceActions) }
+                    if (voice.supported && spaceId in ui.canCreateIn) item(key = "new-room-$spaceId") { NewVoiceRoomButton(spaceId, voiceActions) }
                     continue
                 }
                 if (group.channels.isNotEmpty()) {
@@ -314,11 +317,14 @@ private fun InviteCard(text: androidx.compose.ui.text.AnnotatedString, yes: Stri
 
 /** *New chat*: choose Chat or Channel, pick the space (when there are several) and name it (a channel has just a name). */
 @Composable
-fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Unit, onClose: () -> Unit) {
-    var channel by rememberSaveable { mutableStateOf(false) }
+fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Unit, onClose: () -> Unit, canMakeChannel: (Space) -> Boolean = { true }) {
+    var chosenChannel by rememberSaveable { mutableStateOf(false) }
     var pickedId by rememberSaveable { mutableStateOf(spaces.firstOrNull()?.id) }
     var name by rememberSaveable { mutableStateOf("") }
     val picked = spaces.firstOrNull { it.id == pickedId } ?: spaces.firstOrNull()
+    // Without Manage channels in the picked server (Ruling R-SR1) only Chat shows.
+    val channelAllowed = picked?.let(canMakeChannel) == true
+    val channel = chosenChannel && channelAllowed
     val valid = picked != null && name.isNotBlank()
     AlertDialog(
         onDismissRequest = onClose,
@@ -328,10 +334,10 @@ fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Uni
                 if (spaces.isEmpty()) {
                     Text("Chats live in a space. Join or create a space on the Devices tab first.", color = Forge.Muted)
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (channelAllowed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         for ((label, isChannel) in listOf("Chat" to false, "Channel" to true)) {
                             Row(
-                                Modifier.heightIn(min = 48.dp).selectable(channel == isChannel, role = Role.RadioButton) { channel = isChannel },
+                                Modifier.heightIn(min = 48.dp).selectable(channel == isChannel, role = Role.RadioButton) { chosenChannel = isChannel },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 RadioButton(channel == isChannel, onClick = null)

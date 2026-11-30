@@ -3,6 +3,7 @@ package app.mjolnir.client
 import app.mjolnir.protocol.CreateAccountRequest
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.PROTOCOL_HEADER
+import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.PROTOCOL_VERSION
 import app.mjolnir.protocol.SessionResponse
 import app.mjolnir.protocol.SignInRequest
@@ -91,6 +92,19 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
 /** [admin] makes an invite link to [spaceId] and [joiner] joins with it. */
 suspend fun ClientTestScope.joinSpace(admin: TestDevice, spaceId: String, joiner: TestDevice) {
     joiner.api.joinServerInvite(admin.api.inviteLink(admin.api.createInvite(spaceId).code))
+}
+
+/**
+ * Runs [block] with [who] also holding a role with Manage channels in [spaceId] (Ruling R-SR1: making channels and voice
+ * rooms needs it), then gives back exactly the roles they had. Straight on the relay's store, so no events are sent.
+ */
+suspend fun <T> ClientTestScope.withManageChannels(spaceId: String, who: TestDevice, block: suspend () -> T): T {
+    val store = deps.store
+    val role = store.rolesIn(spaceId).firstOrNull { it.name == "Builders" }
+        ?: store.createRole(spaceId, "Builders", "teal", setOf(Permission.MANAGE_CHANNELS), false, 0L)!!
+    val had = store.memberRoles(spaceId)[who.accountId].orEmpty()
+    store.setMemberRoles(spaceId, who.accountId, had + role.id)
+    try { return block() } finally { store.setMemberRoles(spaceId, who.accountId, had) }
 }
 
 /** A PC and a phone of one person, so they may send to each other (device pairing went with accounts): (pc, phone). */

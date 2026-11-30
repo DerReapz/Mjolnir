@@ -82,6 +82,18 @@ suspend fun RelayTestScope.grant(admin: RegisterResponse, spaceId: String, who: 
     check(r.status == HttpStatusCode.OK) { "set roles ${r.status}" }
 }
 
+/**
+ * Runs [block] with [who] also holding a "Builders" role with Manage channels in [spaceId] (Ruling R-SR1: creating channels
+ * and voice rooms needs it), then gives back exactly the roles they had. Straight on the store, so no events are sent.
+ */
+suspend fun <T> RelayTestScope.withManageChannels(spaceId: String, who: RegisterResponse, block: suspend () -> T): T {
+    val role = store.rolesIn(spaceId).firstOrNull { it.name == "Builders" }
+        ?: store.createRole(spaceId, "Builders", "teal", setOf(Permission.MANAGE_CHANNELS), false, clock.now)!!
+    val had = store.memberRoles(spaceId)[accountOf(who)].orEmpty()
+    store.setMemberRoles(spaceId, accountOf(who), had + role.id)
+    try { return block() } finally { store.setMemberRoles(spaceId, accountOf(who), had) }
+}
+
 suspend fun RelayTestScope.chatsAs(d: RegisterResponse, spaceId: String): List<ChatSummary> =
     client.get("/v1/spaces/$spaceId/chats") { bearerAuth(d.token) }.body()
 

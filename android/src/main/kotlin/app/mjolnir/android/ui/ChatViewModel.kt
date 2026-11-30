@@ -85,6 +85,8 @@ data class ChatListUi(
     val servers: Map<String, Space> = emptyMap(),
     /** The categories collapsed on this phone, by id. */
     val collapsed: Set<String> = emptySet(),
+    /** The [servers] this person may make channels and voice rooms in (Manage channels, Ruling R-SR1), by id. */
+    val canCreateIn: Set<String> = emptySet(),
 )
 
 /** One line of a server's part of the chat list. [lockNote] is set on a locked item: who may see it (the lock's description). */
@@ -265,7 +267,12 @@ class ChatViewModel(
 
     val list: StateFlow<ChatListUi> = combine(baseList, _spaces, serverFeatures, collapsed) { base, spaces, servers, shut ->
         if (!servers) base
-        else base.copy(servers = spaces.filter { it.categories.isNotEmpty() }.associateBy { it.id }, collapsed = shut)
+        else spaces.filter { it.categories.isNotEmpty() }.let { shown ->
+            base.copy(
+                servers = shown.associateBy { it.id }, collapsed = shut,
+                canCreateIn = shown.filter { Permissions.canCreateChannels(it, selfId()) }.mapTo(HashSet()) { it.id },
+            )
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatListUi())
 
     /** Collapses or expands category [id] in the list; this phone remembers it. */
@@ -400,6 +407,10 @@ class ChatViewModel(
     /** Deleting others' messages in [chat]: the space admin, or *Delete others' messages* through a role. */
     fun canDeleteOthers(chat: ChatSummary): Boolean =
         isSpaceAdmin(chat) || spaceOf(chat)?.let { Permissions.can(it, Permission.DELETE_MESSAGES, selfId()) } == true
+
+    /** Making a channel or voice room in space [spaceId] ([Permissions.canCreateChannels]); unknown spaces are left to the relay. */
+    fun canCreateChannels(spaceId: String): Boolean =
+        _spaces.value.firstOrNull { it.id == spaceId }?.let { Permissions.canCreateChannels(it, selfId()) } ?: true
 
     /** Rename and delete [chat]: its owner, the space admin, or *Manage channels* for an open channel. */
     fun canManageChat(chat: ChatSummary): Boolean = app.mjolnir.client.canManage(chat, selfId(), spaceOf(chat))

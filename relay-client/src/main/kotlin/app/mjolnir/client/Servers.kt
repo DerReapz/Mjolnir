@@ -40,6 +40,13 @@ object Permissions {
     fun can(space: Space, permission: Permission, selfId: String? = null): Boolean =
         isAdmin(space, selfId) || permission in space.myPermissions
 
+    /**
+     * Making a channel or voice room (Ruling R-SR1): Manage channels, which the admin always holds. A relay from before
+     * servers sends no roles; there any member may, as before.
+     */
+    fun canCreateChannels(space: Space, selfId: String?): Boolean =
+        space.roles.isEmpty() || can(space, Permission.MANAGE_CHANNELS, selfId)
+
     /** The position of [personId]'s highest role (lower is higher): 0 for the admin, @everyone's for someone with no role. */
     fun rank(space: Space, personId: String): Int {
         if (personId == space.adminId) return 0

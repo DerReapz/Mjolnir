@@ -17,6 +17,7 @@ import app.mjolnir.protocol.InviteState
 import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.Peer
 import java.io.File
+import app.mjolnir.protocol.Permission
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -388,5 +389,25 @@ class ChatViewModelTest {
         assertEquals(listOf("General", chat), serverItems(server, rows, emptyList(), emptySet()).map {
             when (it) { is ServerItem.Heading -> it.category.name; is ServerItem.Chat -> it.row.chat.id; is ServerItem.Room -> it.room.id }
         })
+    }
+
+    @Test fun createActionsOnlyWithManageChannels() = runTest {
+        val servers = MutableStateFlow(true)
+        val roles = listOf(app.mjolnir.protocol.Role("r-all", "@everyone", "blue", 1, false, setOf(Permission.CREATE_INVITES), "everyone"))
+        val general = listOf(app.mjolnir.protocol.Category("g", "General", 0))
+        api.spaceList[0] = api.spaceList[0].copy(categories = general, roles = roles, myPermissions = setOf(Permission.CREATE_INVITES))
+        val vm = ChatViewModel(controller, api, nicknames, { me.deviceId }, foreground, chatsVisible, SavedStateHandle(), io = main.dispatcher, serverFeatures = servers)
+        vm.refresh(); controller.refresh(); advanceUntilIdle()
+        // Ruling R-SR1: no Manage channels, no New voice room and no Channel choice in this server.
+        assertFalse(vm.canCreateChannels("s1"))
+        assertTrue(vm.list.value.canCreateIn.isEmpty())
+        api.spaceList[0] = api.spaceList[0].copy(myPermissions = setOf(Permission.CREATE_INVITES, Permission.MANAGE_CHANNELS))
+        vm.refresh(); advanceUntilIdle()
+        assertTrue(vm.canCreateChannels("s1"))
+        assertEquals(setOf("s1"), vm.list.value.canCreateIn)
+        // A space on a relay from before servers (no roles): any member may, as before.
+        api.asMemberOf("s2", admin, name = "Old")
+        vm.refresh(); advanceUntilIdle()
+        assertTrue(vm.canCreateChannels("s2"))
     }
 }

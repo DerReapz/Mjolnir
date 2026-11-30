@@ -145,6 +145,11 @@ class ServersClientTest {
     @Test fun rulesFollowPermissions() {
         assertTrue(Permissions.can(asMo, Permission.MANAGE_CHANNELS, "mo"))
         assertFalse(Permissions.can(asDee, Permission.MANAGE_CHANNELS, "dee"))
+        // Ruling R-SR1: making channels and voice rooms needs Manage channels; a relay without roles lets any member.
+        assertTrue(Permissions.canCreateChannels(asMo, "mo"))
+        assertTrue(Permissions.canCreateChannels(asAdmin.copy(myPermissions = emptySet()), "ann"))
+        assertFalse(Permissions.canCreateChannels(asDee, "dee"))
+        assertTrue(Permissions.canCreateChannels(asDee.copy(roles = emptyList(), myPermissions = emptySet()), "dee"), "a relay before servers")
         // An older relay sends no permissions: the admin still may.
         assertTrue(Permissions.can(asAdmin.copy(myPermissions = emptySet()), Permission.KICK_MEMBERS, "ann"))
 

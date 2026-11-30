@@ -213,7 +213,7 @@ class RelayClientChatTest {
 
     @Test fun createsAnOpenChannel() = clientTest {
         val c = crew()
-        val channel = c.ann.api.createChannel(c.spaceId, "games")
+        val channel = withManageChannels(c.spaceId, c.ann) { c.ann.api.createChannel(c.spaceId, "games") } // Ruling R-SR1
         assertEquals(ChatKind.OPEN, channel.kind); assertEquals("games", channel.name)
         assertEquals(ChatKind.OPEN, c.bob.api.chats(c.spaceId).single().kind) // everyone in the space is in it
     }
@@ -233,7 +233,7 @@ class RelayClientChatTest {
 
     @Test fun refusesInviteToChannel() = clientTest {
         val c = crew()
-        val channel = c.ann.api.createChannel(c.spaceId, "games")
+        val channel = withManageChannels(c.spaceId, c.ann) { c.ann.api.createChannel(c.spaceId, "games") } // Ruling R-SR1
         val e = runCatching { c.ann.api.inviteToChat(channel.id, c.bob.accountId) }.exceptionOrNull()
         assertIs<RelayException>(e)
         assertEquals("not_for_open_channels", e.message)

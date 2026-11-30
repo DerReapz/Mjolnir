@@ -2,6 +2,7 @@ package app.mjolnir.client.voice
 
 import app.mjolnir.client.ClientTestScope
 import app.mjolnir.client.joinSpace
+import app.mjolnir.client.withManageChannels
 import app.mjolnir.client.RelayClient
 import app.mjolnir.client.RelayErrorKind
 import app.mjolnir.client.TestDevice
@@ -62,12 +63,13 @@ class RelayClientVoiceTest {
         val lounge = a.api.voiceRooms(spaceId).single()
         assertEquals("Lounge", lounge.name); assertEquals(spaceId, lounge.spaceId)
         assertEquals(8, lounge.maxParticipants, "the relay's default MJOLNIR_MAX_VOICE")
-        val games = b.api.createVoiceRoom(spaceId, "Games")
+        // B holds Manage channels only to make it (Ruling R-SR1); afterwards B is a plain member who made the room.
+        val games = withManageChannels(spaceId, b) { b.api.createVoiceRoom(spaceId, "Games") }
         assertEquals(b.accountId, games.creatorId)
         assertEquals(listOf("Lounge", "Games"), a.api.voiceRooms(spaceId).map { it.name })
         assertEquals("Board games", b.api.renameVoiceRoom(games.id, "Board games").name)
         assertKind(RelayErrorKind.NOT_PAIRED) { b.api.renameVoiceRoom(lounge.id, "Mine") } // 403 not_owner
-        assertKind(RelayErrorKind.INVALID) { b.api.createVoiceRoom(spaceId, "  ") }
+        assertKind(RelayErrorKind.INVALID) { withManageChannels(spaceId, b) { b.api.createVoiceRoom(spaceId, "  ") } }
         b.api.deleteVoiceRoom(games.id)
         assertEquals(listOf("Lounge"), a.api.voiceRooms(spaceId).map { it.name })
         assertKind(RelayErrorKind.NOT_FOUND) { a.api.voiceRooms("nope") }

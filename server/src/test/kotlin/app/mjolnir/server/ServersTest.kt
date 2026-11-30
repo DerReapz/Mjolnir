@@ -279,6 +279,23 @@ class ServersTest {
 }
 
 class ServerPermissionsTest {
+    @Test fun creatingChannelsAndRoomsNeedsManageChannels() = relayTest {
+        val a = register("A"); val b = register("B")
+        val sid = spaceOf(a, b)
+        fun channel(name: String) = MjolnirJson.encodeToString(CreateChatRequest.serializer(), CreateChatRequest(name))
+        fun room(name: String) = MjolnirJson.encodeToString(CreateVoiceRoomRequest.serializer(), CreateVoiceRoomRequest(name))
+        assertError(jsonCall(b, "POST", "/v1/spaces/$sid/channels", channel("mine")), HttpStatusCode.Forbidden, "missing_permission", "channel")
+        assertError(jsonCall(b, "POST", "/v1/spaces/$sid/voice-rooms", room("Mine")), HttpStatusCode.Forbidden, "missing_permission", "room")
+        assertEquals(listOf("general"), chatsAs(b, sid).map { it.name }, "nothing was made")
+        assertEquals(listOf("Lounge"), roomsAs(b, sid).map { it.name })
+        // A private chat stays open to every member until stage 2 moves them to group DMs.
+        assertEquals(HttpStatusCode.Created, jsonCall(b, "POST", "/v1/spaces/$sid/chats", channel("trip")).status)
+        // The admin always may; a member given Manage channels may.
+        newChannelIn(a, sid, "news"); newRoomIn(a, sid, "Games")
+        grant(a, sid, b, newRole(a, sid, "Builders", Permission.MANAGE_CHANNELS).id)
+        newChannelIn(b, sid, "mine"); newRoomIn(b, sid, "Mine")
+    }
+
     @Test fun deleteMessagesAndManageChannelsAct() = relayTest {
         val a = register("A"); val b = register("B"); val c = register("C")
         val sid = spaceOf(a, b, c)

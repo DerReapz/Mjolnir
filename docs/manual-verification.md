@@ -111,7 +111,7 @@ Needs two PCs (A, B) and a phone (C) in one space, plus a spare device or enough
 - **Quitting:** quit A from the tray while in a room: B and C see A leave at once (not 10 s later).
 - **Reconnect:** turn C's Wi-Fi off and on: it shows `Reconnecting…` and rejoins by itself. Off for more than 30 s shows `You left Lounge (connection lost)`.
 - **Removed from the space:** remove C from the space; C drops out of voice.
-- **Manage:** create a room with *New voice room*; its creator and the admin can rename and delete it (`Delete {room}? Anyone in it is disconnected.`), another member cannot.
+- **Manage:** create a room with *New voice room*; its creator and the admin can rename and delete it (`Delete {room}? Anyone in it is disconnected.`), another member cannot. On a relay with servers, a member without *Manage channels* sees neither *New voice room* nor *New chat* → *Channel*.
 - **Old app:** an app from before this feature ignores voice and keeps working normally.
 
 ## Voice clarity

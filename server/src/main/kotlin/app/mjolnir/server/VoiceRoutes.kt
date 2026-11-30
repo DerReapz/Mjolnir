@@ -327,6 +327,8 @@ fun Route.voiceRoutes(deps: RelayDeps) {
             val me = call.principal<DevicePrincipal>()!!.personId
             val space = store.space(call.parameters["id"]!!)
             if (space == null || store.members(space.id).none { it.id == me }) return@post call.error(HttpStatusCode.NotFound, "not_found")
+            // Ruling R-SR1: only Manage channels (the admin always) shapes the server's layout.
+            if (Permission.MANAGE_CHANNELS !in deps.access.permissions(space.id, me)) return@post call.error(HttpStatusCode.Forbidden, "missing_permission")
             val req = call.receive<CreateVoiceRoomRequest>()
             val name = validSpaceName(req.name) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_name")
             val category = deps.categoryForNew(space.id, req.categoryId, me) ?: return@post call.error(HttpStatusCode.BadRequest, "invalid_category")
