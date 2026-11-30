@@ -116,6 +116,10 @@ data class RelayDeps(
     val voiceGraceMs: Long = 10_000,
     /** Ping interval and pong timeout of a voice socket, so a half-open link is noticed well within [voiceGraceMs]. */
     val voicePingMs: Long = 5_000,
+    /** Runs the calls' timeouts (ringing for 30 s); tests pass one they drive. */
+    val callTimer: CallTimer = CoroutineCallTimer(asyncScope),
+    /** The calls of DMs and group DMs going on now (in memory only). */
+    val calls: CallService = CallService(),
 )
 
 internal fun readRelayVersion(): String {

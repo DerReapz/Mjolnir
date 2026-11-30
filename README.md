@@ -144,6 +144,15 @@ These notes are for whoever runs the relay host. The relay now speaks protocol 3
   - Opening a link in a browser shows a small page with the server's name and the code, and nothing else about the server. An unknown or dead code shows "This invite has expired". The relay must be reachable over HTTPS for links to work from elsewhere, as for guest rooms.
 - **Away:** each app tells the relay when its device is idle (a PC after 10 minutes without input; a phone in the background, or with its screen off for 10 minutes). A person shows as away when every device they have connected is idle and they are not in a voice room, so a phone in a pocket never makes someone away while they use their PC. Members see when the person was last active. Idle state is kept in memory only.
 
+### Friends on the relay (protocol 4)
+
+These notes are for whoever runs the relay host. The relay now speaks protocol 4 (friends, DMs, group DMs and calls); `/version` reports `"protocol":4`, and apps that send protocol 3 or older get "update required" until they are updated.
+
+- **Backup when you update:** the first time this relay starts against a database from before friends, it copies it to `mjolnir.pre-friends.db` in the data folder before changing anything, the same way as `mjolnir.pre-accounts.db` and `mjolnir.pre-servers.db` above. To go back, stop the relay, put `mjolnir.pre-friends.db` back as `mjolnir.db`, and run the previous image tag (or jar). Anything done since the update is lost. A new database is never backed up.
+- **Private chats become group DMs:** the update moves every private chat of a server out of it, once. Each becomes a group DM named "{its name} (from {server name})", with the same members, messages, read receipts, mutes and files. A private chat of two becomes a group DM too, not a DM. Invites to those chats that were still pending are dropped. Open channels stay in their servers. The server's admin no longer sees a private chat they were not in. No friendships are made: people add their friends themselves.
+- **Friends and DMs:** people add friends by username, and DM or call them. A group DM holds 3 to 10 people.
+- **Calls:** a DM call rings every device of the other person for 30 seconds; answering on one stops the rest. If nobody answers, or the call is declined, both see a call line in the DM. A group DM's call is a voice room any member can join, with no ringing. A call uses a voice room of its own (2 people in a DM, up to 10 in a group DM) and goes when it ends. Calls are kept in memory only, so a relay restart ends any call going on. Someone who blocked a person never hears them ring.
+
 ## Guest room
 
 A guest room lets someone with no Mjolnir exchange files, folders and links with you through a web page. It needs nothing installed on their side.

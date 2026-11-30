@@ -134,6 +134,7 @@ fun Route.friendRoutes(deps: RelayDeps) {
             val me = me(call)
             val other = call.parameters["personId"]!!
             if (!store.removeFriendship(me, other)) return@delete call.error(HttpStatusCode.NotFound, "not_found")
+            deps.endDmCallBetween(me, other)
             deps.emitFriendsChanged(me, other)
             call.respond(deps.friendsView(me))
         }
@@ -143,6 +144,8 @@ fun Route.friendRoutes(deps: RelayDeps) {
             val other = call.parameters["personId"]!!
             if (other == me || store.account(other) == null) return@put call.noSuchUser()
             val theyLost = store.blockPerson(me, other, deps.clock.nowMs())
+            // A call between them stops (ringing included): a blocked person never rings the blocker.
+            deps.endDmCallBetween(me, other)
             if (theyLost) deps.emitFriendsChanged(me, other) else deps.emitFriendsChanged(me)
             call.respond(deps.friendsView(me))
         }

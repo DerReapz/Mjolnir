@@ -1,6 +1,7 @@
 package app.mjolnir.client
 
 import app.mjolnir.protocol.AttachmentKind
+import app.mjolnir.protocol.CallOutcome
 import app.mjolnir.protocol.ChatEvent
 import app.mjolnir.protocol.ChatMessage
 import java.time.Instant
@@ -260,6 +261,18 @@ object Messages {
             if (event.byAdmin) "${nameOf(event.deviceId)} · $REMOVED_BY_ADMIN" else "${nameOf(event.deviceId)} was removed"
         is ChatEvent.OwnerChanged -> "${nameOf(event.deviceId)} is now the owner"
         is ChatEvent.Renamed -> "Renamed to ${event.name}"
+        // A call line as the callee reads it (the caller's own wording comes with the call screens, stage 2).
+        is ChatEvent.Call -> when (event.outcome) {
+            CallOutcome.ENDED -> "Call ended · ${callDuration(event.durationMs ?: 0)}"
+            CallOutcome.NO_ANSWER -> "No answer"
+            CallOutcome.MISSED, CallOutcome.DECLINED -> "Missed call"
+        }
+    }
+
+    /** A call's length as `m:ss` (minutes not padded, so an hour reads 60:00). */
+    fun callDuration(ms: Long): String {
+        val s = ms.coerceAtLeast(0) / 1000
+        return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
     }
 
     fun channelHint(space: String) = "Everyone in $space can see this channel."

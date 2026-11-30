@@ -34,12 +34,12 @@ class RelayClientTest {
         val client = RelayClient.create("https://relay.example/", "1.0.0") { token }
         client.use {
             assertEquals(
-                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "3", "Authorization" to "Bearer tok-9")),
+                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "4", "Authorization" to "Bearer tok-9")),
                 it.chatFileRequest("f1"),
             )
             token = null // read live: no token, no bearer; the app's version and protocol still go
             assertEquals(
-                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "3")),
+                FileRequest("https://relay.example/v1/files/f1", mapOf(APP_VERSION_HEADER to "1.0.0", PROTOCOL_HEADER to "4")),
                 it.chatFileRequest("f1"),
             )
         }

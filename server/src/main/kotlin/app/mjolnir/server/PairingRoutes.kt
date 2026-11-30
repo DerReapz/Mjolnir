@@ -149,6 +149,8 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                     ?.let { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.UpdateAvailable(deps.version)))) }
                 // Stored notices (a link that went when devices moved onto accounts) are delivered once, here.
                 store.takeNotices(me.deviceId).forEach { send(Frame.Text(it)) }
+                // A call ringing for this person, or going on in their group DMs, is told to a device that connects late.
+                if (tracked) deps.callsOnConnect(person).forEach { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), it))) }
                 heartbeat = launch {
                     while (true) {
                         delay(deps.heartbeatMs)

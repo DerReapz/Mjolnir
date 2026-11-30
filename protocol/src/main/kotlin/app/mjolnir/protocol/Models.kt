@@ -300,7 +300,30 @@ sealed interface ChatEvent {
     @Serializable @SerialName("member_joined") data class MemberJoined(val deviceId: String) : ChatEvent
     @Serializable @SerialName("owner_changed") data class OwnerChanged(val deviceId: String) : ChatEvent
     @Serializable @SerialName("renamed") data class Renamed(val name: String) : ChatEvent
+    /**
+     * A call line, authored by whoever started the call. [outcome] MISSED (nobody answered in time, or the caller hung
+     * up first) reads "Missed call" to the callee and "No answer" to the caller; DECLINED likewise; ENDED reads
+     * "Call ended · {m:ss}" with [durationMs] (from the answer in a DM, from the first join in a group DM).
+     */
+    @Serializable @SerialName("call") data class Call(val outcome: CallOutcome, val durationMs: Long? = null) : ChatEvent
 }
+
+/** How a call went (see [ChatEvent.Call]). The relay stores MISSED, DECLINED and ENDED; NO_ANSWER is MISSED as the caller sees it. */
+@Serializable enum class CallOutcome { MISSED, NO_ANSWER, DECLINED, ENDED }
+
+/** The reasons of [RelayEvent.CallEnded]. */
+object CallEndReason {
+    /** The callee answered on another of their devices: this one stops ringing. */
+    const val ANSWERED_ELSEWHERE = "answered_elsewhere"
+    const val DECLINED = "declined"
+    /** Nobody answered within [Limits.CALL_RING_MS], or the caller hung up while it rang. */
+    const val MISSED = "missed"
+    /** The call was over: hung up, emptied, never joined, or the two stopped being friends. */
+    const val ENDED = "ended"
+}
+
+/** `POST /v1/chats/{id}/call` (and `/call/accept`): the call's voice room, joined through `/v1/voice/{roomId}`. */
+@Serializable data class CallResponse(val roomId: String)
 @Serializable enum class AttachmentKind { IMAGE, GIF, VIDEO, FILE }
 /** A file attached to a chat message: [fileId] (and [thumbFileId]) name relay files downloadable by the chat's members. */
 @Serializable data class Attachment(
@@ -468,6 +491,22 @@ sealed interface RelayEvent {
 
     /** Sent to every device of both people when a friendship, friend request or block between them changed. */
     @Serializable @SerialName("friends_changed") data object FriendsChanged : RelayEvent
+
+    /** A DM call rings: sent to every device of the callee (never of someone who blocked the caller). */
+    @Serializable @SerialName("call_ringing") data class CallRinging(val chatId: String, val roomId: String, val from: Peer) : RelayEvent
+    /**
+     * The DM call was answered: sent to every device of both people but the one that answered (the callee's others stop
+     * ringing; they also get [CallEnded] with [CallEndReason.ANSWERED_ELSEWHERE]).
+     */
+    @Serializable @SerialName("call_answered") data class CallAnswered(val chatId: String) : RelayEvent
+    /** The chat's call (or its ringing) ended; [reason] is one of [CallEndReason]. Sent to every device of its members. */
+    @Serializable @SerialName("call_ended") data class CallEnded(val chatId: String, val reason: String) : RelayEvent
+    /** A group DM's call and who is in it now: sent to every member when it starts and whenever that changes. */
+    @Serializable @SerialName("call_in_progress") data class CallInProgress(
+        val chatId: String,
+        val roomId: String,
+        val participants: List<Peer>,
+    ) : RelayEvent
 
     /** Sent to a room's owner when the guest redeems the invite. */
     @Serializable @SerialName("guest_joined") data class GuestJoined(val roomId: String, val guest: Peer) : RelayEvent

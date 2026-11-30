@@ -130,6 +130,24 @@ class ChatEventModelsTest {
     }
 }
 
+class CallModelsTest {
+    @Test fun callWireShapes() {
+        assertEquals("""{"type":"call","outcome":"ENDED","durationMs":65000}""", MjolnirJson.encodeToString(ChatEvent.serializer(), ChatEvent.Call(CallOutcome.ENDED, 65_000)))
+        assertEquals(ChatEvent.Call(CallOutcome.MISSED), MjolnirJson.decodeFromString(ChatEvent.serializer(), """{"type":"call","outcome":"MISSED"}"""))
+        val from = Peer("acc-a", "Ann", DeviceKind.PHONE)
+        val events = listOf(
+            RelayEvent.CallRinging("c", "r", from),
+            RelayEvent.CallAnswered("c"),
+            RelayEvent.CallEnded("c", CallEndReason.ANSWERED_ELSEWHERE),
+            RelayEvent.CallInProgress("c", "r", listOf(from)),
+        )
+        for (e in events) assertEquals(e, MjolnirJson.decodeFromString(RelayEvent.serializer(), MjolnirJson.encodeToString(RelayEvent.serializer(), e)))
+        assertEquals("""{"type":"call_ended","chatId":"c","reason":"missed"}""", MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.CallEnded("c", CallEndReason.MISSED)))
+        assertEquals("""{"roomId":"r"}""", MjolnirJson.encodeToString(CallResponse.serializer(), CallResponse("r")))
+        assertEquals(4, PROTOCOL_VERSION)
+    }
+}
+
 class OpenChannelModelsTest {
     @Test fun unknownChatKindDecodesAsPrivate() {
         assertEquals(ChatKind.PRIVATE, MjolnirJson.decodeFromString(ChatKind.serializer(), "\"VOICE\""))

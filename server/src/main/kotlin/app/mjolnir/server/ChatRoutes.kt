@@ -1,5 +1,6 @@
 package app.mjolnir.server
 
+import app.mjolnir.protocol.CallResponse
 import app.mjolnir.protocol.ChatInvite
 import app.mjolnir.protocol.ChatKind
 import app.mjolnir.protocol.ChatMessage
@@ -391,12 +392,17 @@ fun Route.chatRoutes(deps: RelayDeps) {
                 Store.RemoveResult.NOT_MEMBER -> return@delete call.error(HttpStatusCode.NotFound, "not_found")
                 Store.RemoveResult.OWNER_MUST_TRANSFER -> return@delete call.error(HttpStatusCode.Conflict, "owner_must_transfer")
                 Store.RemoveResult.REMOVED -> {
+                    // A group DM's member who leaves leaves its call too.
+                    deps.leaveCallOf(a.chat.id, target)
                     // A member removed by the admin drops the chat at once; the admin may still see it, so they just re-sync.
                     val dropped = if (self || target == adminOf(a.chat) || target !in before) emptySet() else setOf(target)
                     emitChanged(a.chat.id, before - dropped)
                     deps.emitToPeople(dropped, RelayEvent.ChatDeleted(a.chat.id))
                 }
-                Store.RemoveResult.LAST_MEMBER_DELETED -> deps.emitToPeople(before, RelayEvent.ChatDeleted(a.chat.id))
+                Store.RemoveResult.LAST_MEMBER_DELETED -> {
+                    deps.leaveCallOf(a.chat.id, target)
+                    deps.emitToPeople(before, RelayEvent.ChatDeleted(a.chat.id))
+                }
             }
             emitInvites(parties)
             call.respond(HttpStatusCode.NoContent)
@@ -411,6 +417,31 @@ fun Route.chatRoutes(deps: RelayDeps) {
             if (!store.addChatMember(a.chat.id, a.me, deps.clock.nowMs())) return@post call.error(HttpStatusCode.NotFound, "not_found")
             emitChanged(a.chat.id, audience(a.chat))
             call.respondChat(a.chat.id, a.me)
+        }
+
+        // ---- Calls (DMs and group DMs) ----
+
+        // Starts the chat's call, or gives the one going on: a DM's rings the other person, a group DM's just starts.
+        post("/v1/chats/{id}/call") {
+            val a = call.access() ?: return@post
+            if (!a.chat.isDirect) return@post call.error(HttpStatusCode.Conflict, "not_for_calls")
+            when (val started = deps.startCall(a.chat, a.me)) {
+                CallStart.NotFriends -> call.error(HttpStatusCode.Forbidden, "not_friends")
+                is CallStart.Started -> call.respond(CallResponse(started.roomId))
+            }
+        }
+
+        // The callee answers a ringing DM call (then joins its room); their other devices stop ringing.
+        post("/v1/chats/{id}/call/accept") {
+            val a = call.access() ?: return@post
+            val roomId = deps.acceptCall(a.chat.id, a.me, device(call)) ?: return@post call.error(HttpStatusCode.NotFound, "no_call")
+            call.respond(CallResponse(roomId))
+        }
+
+        post("/v1/chats/{id}/call/decline") {
+            val a = call.access() ?: return@post
+            if (!deps.declineCall(a.chat.id, a.me)) return@post call.error(HttpStatusCode.NotFound, "no_call")
+            call.respond(HttpStatusCode.NoContent)
         }
 
         // ---- Messages ----

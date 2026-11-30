@@ -226,6 +226,40 @@ fun backupBeforeServers(conn: Connection, dataDir: File?): Boolean {
     return true
 }
 
+/** The `meta` key set once private chats were moved to group DMs ([Store]'s friends migration). */
+const val FRIENDS_MIGRATION_KEY = "friends_migration"
+
+/**
+ * On the first start against a database from before friends (it has a `chats` table but no [FRIENDS_MIGRATION_KEY] in
+ * `meta`), copies it to `<dataDir>/mjolnir.pre-friends.db` the way [backupBeforeAccounts] does (`VACUUM INTO` a `.tmp`,
+ * then an atomic rename), before any schema change. Skipped if that file exists; a new database (no `chats` table) and
+ * one in memory are never backed up.
+ */
+fun backupBeforeFriends(conn: Connection, dataDir: File?) {
+    fun tableExists(name: String) = conn.prepareStatement("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").use {
+        it.setString(1, name)
+        it.executeQuery().use { rs -> rs.next() }
+    }
+    if (dataDir == null || !tableExists("chats")) return
+    if (tableExists("meta")) {
+        val migrated = conn.prepareStatement("SELECT 1 FROM meta WHERE key=?").use {
+            it.setString(1, FRIENDS_MIGRATION_KEY)
+            it.executeQuery().use { rs -> rs.next() }
+        }
+        if (migrated) return
+    }
+    val target = File(dataDir, "mjolnir.pre-friends.db")
+    if (target.exists()) return
+    dataDir.mkdirs()
+    val tmp = File(dataDir, "mjolnir.pre-friends.db.tmp")
+    Files.deleteIfExists(tmp.toPath())
+    conn.prepareStatement("VACUUM INTO ?").use {
+        it.setString(1, tmp.absolutePath)
+        it.execute()
+    }
+    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+}
+
 data class ChatInviteRow(
     val id: String,
     val chatId: String,
@@ -287,6 +321,7 @@ private fun ChatEvent.replacingPerson(from: String, to: String): ChatEvent = whe
     is ChatEvent.MemberJoined -> if (deviceId == from) copy(deviceId = to) else this
     is ChatEvent.OwnerChanged -> if (deviceId == from) copy(deviceId = to) else this
     is ChatEvent.Renamed -> this
+    is ChatEvent.Call -> this
 }
 
 /** Thrown inside [Store.postMessage]'s transaction (rolling it back) when the attachments are unusable. */
@@ -324,6 +359,9 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     private val freedBlobs = ArrayList<String>()
 
     init {
+        // First of all, so a database from before friends is copied untouched (before the chats table is rebuilt for
+        // space-less chats and private chats move to group DMs).
+        backupBeforeFriends(conn, dataDir)
         // Before any schema change, so a pre-accounts database is copied untouched.
         if (dataDir != null) backupBeforeAccounts(conn, dataDir)
         // Likewise for a database from before servers (categories and roles).
@@ -638,8 +676,38 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
                     PRIMARY KEY(blocker_id, blocked_id))"""
             )
             it.executeUpdate("CREATE INDEX IF NOT EXISTS blocks_blocked ON blocks(blocked_id)")
+            // One-off steps already done (key -> value).
+            it.executeUpdate("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         }
         moveToServers(preServers, System.currentTimeMillis())
+        moveToFriends()
+    }
+
+    /**
+     * Once per database (flagged in `meta`): every private chat of a server becomes a group DM, out of its server
+     * (no space, owner, category or lock), named "{name} (from {server})". Its members, messages, receipts, mutes and
+     * files stay as they are; its invites go. A private chat of two is a group DM too, not a DM. No friendships are made.
+     */
+    private fun moveToFriends() = transaction {
+        val done = conn.prepareStatement("SELECT 1 FROM meta WHERE key=?").use {
+            it.setString(1, FRIENDS_MIGRATION_KEY)
+            it.executeQuery().use { rs -> rs.next() }
+        }
+        if (done) return@transaction
+        val chats = conn.createStatement().use { st ->
+            st.executeQuery(
+                "SELECT c.id, c.name, s.name FROM chats c LEFT JOIN spaces s ON s.id=c.space_id WHERE c.kind='PRIVATE' AND c.space_id IS NOT NULL"
+            ).use { rs -> buildList { while (rs.next()) add(Triple(rs.getString(1), rs.getString(2), rs.getString(3))) } }
+        }
+        for ((id, name, server) in chats) {
+            val newName = if (server != null) "$name (from $server)" else name
+            update(
+                "UPDATE chats SET kind=?, space_id=NULL, owner_id='', category_id=NULL, position=0, access_json=NULL, dm_key=NULL, name=? WHERE id=?",
+                ChatKind.GROUP_DM.name, newName, id,
+            )
+            update("DELETE FROM chat_invites WHERE chat_id=?", id)
+        }
+        update("INSERT INTO meta(key,value) VALUES(?,?)", FRIENDS_MIGRATION_KEY, "done")
     }
 
     /**
@@ -2305,6 +2373,14 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             "INSERT INTO chat_messages(id,chat_id,author_id,rev,created_rev,sent_at,body_json,event_json) VALUES(?,?,?,?,?,?,?,?)",
             newId(), chatId, actorId, rev, rev, nowMs, bodyJson(null), MjolnirJson.encodeToString(ChatEvent.serializer(), event),
         )
+    }
+
+    /** Records a call line in [chatId], authored by [callerId] (who started the call); false when the chat is gone. */
+    @Synchronized
+    fun recordCall(chatId: String, callerId: String, event: ChatEvent.Call, nowMs: Long): Boolean = transaction {
+        if (chat(chatId) == null) return@transaction false
+        recordEvent(chatId, callerId, event, nowMs)
+        true
     }
 
     /** Replaces the text of [authorId]'s own undeleted message in [chatId]; false when it is not theirs, deleted or missing. */

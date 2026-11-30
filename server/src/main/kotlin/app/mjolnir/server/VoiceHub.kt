@@ -128,14 +128,30 @@ class VoiceHub {
     /** Removes [personId] from [roomId]; false when they were not there. */
     fun leave(roomId: String, personId: String): Boolean = synchronized(lock) { removeLocked(roomId, personId) }
 
-    /** Empties [roomId] (it was deleted) and tells [onRemoved]; returns who was in it. */
-    fun closeRoom(roomId: String): List<String> {
+    /**
+     * The close reason [onRemoved] gives the sockets of a room being closed by [closeRoom] with a reason (a call that
+     * ended), while it runs.
+     */
+    internal val closeReasons = ConcurrentHashMap<String, String>()
+
+    /**
+     * Empties [roomId] (it was deleted, or its call ended) and tells [onRemoved]; returns who was in it. [reason] is the
+     * close reason their sockets get (by default `room_deleted` or `removed`, see the voice routes).
+     */
+    fun closeRoom(roomId: String, reason: String? = null): List<String> {
         val gone = synchronized(lock) {
             val members = rooms.remove(roomId)?.toList() ?: emptyList()
             members.forEach { roomByPerson.remove(it); muted.remove(it) }
             members
         }
-        if (gone.isNotEmpty()) onRemoved(roomId, gone)
+        if (gone.isNotEmpty()) {
+            reason?.let { closeReasons[roomId] = it }
+            try {
+                onRemoved(roomId, gone)
+            } finally {
+                if (reason != null) closeReasons.remove(roomId, reason)
+            }
+        }
         return gone
     }
 

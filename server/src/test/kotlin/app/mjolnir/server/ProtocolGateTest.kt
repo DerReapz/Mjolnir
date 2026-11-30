@@ -68,20 +68,20 @@ class ProtocolGateTest {
         assertEquals(HttpStatusCode.OK, client.get("/v1/spaces") { bearerAuth(dev.token) }.status)
     }
 
-    @Test fun protocol2AppsGet426() = relayTest {
-        assertEquals(3, PROTOCOL_VERSION)
+    @Test fun protocol3AppsGet426() = relayTest {
+        assertEquals(4, PROTOCOL_VERSION)
         val dev = register()
-        for (old in listOf("1", "2", "two")) {
+        for (old in listOf("1", "2", "3", "two")) {
             val r = rawClient.get("/v1/spaces") { bearerAuth(dev.token); header(PROTOCOL_HEADER, old) }
             assertEquals(HttpStatusCode.UpgradeRequired, r.status, old)
             assertEquals("update_required", r.error(), old)
             assertEquals(HttpStatusCode.UpgradeRequired, refusedUpgrade(rawClient, "/v1/ws", dev.token, protocol = old), old)
         }
-        for (now in listOf("3", "4")) {
+        for (now in listOf("4", "5")) {
             assertEquals(HttpStatusCode.OK, rawClient.get("/v1/spaces") { bearerAuth(dev.token); header(PROTOCOL_HEADER, now) }.status, now)
         }
         // The version and the invite page stay open to anyone.
-        assertEquals("""{"version":"1.0.0","protocol":3}""", rawClient.get("/version") { header(PROTOCOL_HEADER, "2") }.bodyAsText())
+        assertEquals("""{"version":"1.0.0","protocol":4}""", rawClient.get("/version") { header(PROTOCOL_HEADER, "2") }.bodyAsText())
         assertEquals(HttpStatusCode.OK, rawClient.get("/i/ABCD2345") { header(PROTOCOL_HEADER, "2") }.status)
     }
 
@@ -137,7 +137,7 @@ class ProtocolGateTest {
         assertEquals(HttpStatusCode.OK, rawClient.get("/health").status)
         val v = rawClient.get("/version")
         assertEquals(HttpStatusCode.OK, v.status)
-        assertEquals("""{"version":"1.0.42","protocol":3}""", v.bodyAsText())
+        assertEquals("""{"version":"1.0.42","protocol":4}""", v.bodyAsText())
         assertEquals("1.0.42", v.headers[RELAY_VERSION_HEADER])
     }
 }

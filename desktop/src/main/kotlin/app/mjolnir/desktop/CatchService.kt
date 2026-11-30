@@ -62,6 +62,8 @@ class CatchService(
                 is RelayEvent.VoiceRoomChanged, is RelayEvent.VoiceRoomDeleted -> onVoiceEvent(event)
                 // Friends have no screen here yet (stage 2, F3).
                 is RelayEvent.FriendsChanged -> Unit
+                // Calls have no screen here yet (stage 2, F3/F4).
+                is RelayEvent.CallRinging, is RelayEvent.CallAnswered, is RelayEvent.CallEnded, is RelayEvent.CallInProgress -> Unit
             }
         }
     }

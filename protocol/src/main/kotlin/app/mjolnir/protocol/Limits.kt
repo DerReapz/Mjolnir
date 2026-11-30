@@ -10,10 +10,10 @@ const val RELAY_VERSION_HEADER = "Mjolnir-Relay-Version"
 const val PROTOCOL_HEADER = "Mjolnir-Protocol"
 
 /**
- * The protocol this build speaks: 2 is username + PIN accounts, 3 is servers (categories, roles, invite links, away).
- * Also reported by the relay's `/version`.
+ * The protocol this build speaks: 2 is username + PIN accounts, 3 is servers (categories, roles, invite links, away),
+ * 4 is friends (friend requests, blocks, DMs, group DMs and calls). Also reported by the relay's `/version`.
  */
-const val PROTOCOL_VERSION = 3
+const val PROTOCOL_VERSION = 4
 
 object Limits {
     const val MAX_TABS_PER_SEND = 100
@@ -61,4 +61,8 @@ object Limits {
     /** People in a group DM, its creator included: at least [MIN_GROUP_DM_PEOPLE], at most this. */
     const val MAX_GROUP_DM_PEOPLE = 10
     const val MIN_GROUP_DM_PEOPLE = 3
+    /** How long a DM call rings before it is missed (and how long a group call may wait for its first person). */
+    const val CALL_RING_MS = 30_000L
+    /** People in a DM call. A group DM's call takes up to [MAX_GROUP_DM_PEOPLE]. */
+    const val MAX_DM_CALL_PEOPLE = 2
 }

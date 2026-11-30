@@ -251,7 +251,10 @@ class DmsTest {
         }
         val store = Store(url, dir)
         val old = store.chat("c1")!!
-        assertEquals(listOf("s1", "Trip", "p1"), listOf(old.spaceId, old.name, old.ownerId))
+        // The row was copied, then (a private chat) moved to a group DM by the friends migration; its space is gone, so
+        // its name stays as it was.
+        assertEquals(listOf(null, "Trip", ""), listOf(old.spaceId, old.name, old.ownerId))
+        assertEquals(ChatKind.GROUP_DM, old.kind)
         assertEquals(7, old.rev)
         val (dm, created) = store.openDm("a", "b", 10)
         assertTrue(created)
