@@ -12,7 +12,10 @@ import kotlinx.coroutines.launch
 /** The relay's "doorbell": a data message `{"type":"inbox"}` (no content) that triggers a drain. */
 class MjolnirMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["type"] == "inbox") enqueueInboxDrain(applicationContext)
+        if (message.data["type"] != "inbox") return
+        enqueueInboxDrain(applicationContext)
+        // The doorbell also rings for a call: the ringing is replayed to a device that connects.
+        (applicationContext as MjolnirApp).container.ringListener.check()
     }
 
     override fun onNewToken(token: String) {

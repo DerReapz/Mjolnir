@@ -151,6 +151,8 @@ fun SettingsScreen(
     /** The *Check for updates* line (`Checking…`, `Up to date (…)`, …) and the tap that runs the check. */
     updateCheck: String? = null,
     onCheckUpdates: () -> Unit = {},
+    /** Privacy → Blocked, with Unblock (a relay with friends). */
+    friends: FriendsViewModel? = null,
 ) {
     var licences by rememberSaveable { mutableStateOf(false) }
     if (licences) {
@@ -215,6 +217,12 @@ fun SettingsScreen(
         Choices(options = THRESHOLDS.map { it to "$it" }, selected = config.largeFileThresholdMb, onSelect = vm::setThreshold)
 
         VoiceSettingsSection(voiceVm, Modifier.onGloballyPositioned { voiceTop = it.positionInParent().y.roundToInt() })
+
+        friends?.let { f ->
+            val friendsUi by f.ui.collectAsState()
+            LaunchedEffect(friendsUi.enabled) { if (friendsUi.enabled) f.refresh() }
+            BlockedSection(friendsUi, onUnblock = f::unblock)
+        }
 
         SectionLabel("About")
         val checking = updateCheck == Messages.CHECKING_FOR_UPDATES

@@ -68,24 +68,51 @@ private val OfflineDot = androidx.compose.ui.graphics.Color(0xFF6E7681)
 private val AvatarIdle = androidx.compose.ui.graphics.Color(0xFF262626)
 private val AwayDot = androidx.compose.ui.graphics.Color(0xFFEAB308)
 
-/** The Chats tab: the list, and over it the open chat or its settings. Back steps out one level. */
+/** The Chats tab: the list (or Friends), and over it the open chat or its settings. Back steps out one level. */
 @Composable
-fun ChatsScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voice: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {}) {
+fun ChatsScreen(
+    vm: ChatViewModel, modifier: Modifier = Modifier, voice: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {},
+    friends: FriendsViewModel? = null,
+) {
     val selected by vm.selectedId.collectAsState()
     var settings by rememberSaveable { mutableStateOf(false) }
+    var friendsOpen by rememberSaveable { mutableStateOf(false) }
+    val friendFeatures by vm.friendFeatures.collectAsState()
     LaunchedEffect(Unit) { vm.refresh() }
     LaunchedEffect(selected) { if (selected == null) settings = false }
-    BackHandler(enabled = selected != null) { if (settings) settings = false else vm.close() }
+    LaunchedEffect(friendFeatures) { if (!friendFeatures) friendsOpen = false }
+    BackHandler(enabled = selected != null || friendsOpen) {
+        when {
+            settings -> settings = false
+            selected != null -> vm.close()
+            else -> friendsOpen = false
+        }
+    }
     when {
-        selected != null && settings -> ChatSettingsScreen(vm, onBack = { settings = false }, modifier)
-        selected != null -> ChatScreen(vm, onBack = vm::close, onSettings = { settings = true }, modifier)
-        else -> ChatListScreen(vm, modifier, voice, onOpenSettings, onVoiceSettings)
+        selected != null && settings -> ChatSettingsScreen(vm, onBack = { settings = false }, modifier, friends)
+        selected != null -> ChatScreen(vm, onBack = vm::close, onSettings = { settings = true }, modifier, voice)
+        friendsOpen && friends != null -> {
+            val presence by vm.presence.collectAsState()
+            FriendsScreen(
+                friends, presence, onBack = { friendsOpen = false },
+                // Message opens the DM over the list; Call also rings them (Back from the DM returns to the list).
+                onMessage = { p -> friendsOpen = false; vm.openDm(p.deviceId) },
+                onCall = { p -> friendsOpen = false; vm.openDm(p.deviceId) { chat -> voice?.call(chat, p.name) } },
+                modifier = modifier,
+            )
+        }
+        else -> ChatListScreen(vm, modifier, voice, onOpenSettings, onVoiceSettings, friends, onFriends = { friendsOpen = true })
     }
 }
 
 @Composable
-fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {}) {
+fun ChatListScreen(
+    vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {},
+    friendsVm: FriendsViewModel? = null, onFriends: () -> Unit = {},
+) {
     val ui by vm.list.collectAsState()
+    val friends = friendsVm?.ui?.collectAsState()?.value ?: FriendsUi()
+    var newDirect by rememberSaveable { mutableStateOf(false) }
     val spaces by vm.spaces.collectAsState()
     val notice by vm.notice.collectAsState()
     val names by vm.nicknameMap.collectAsState()
@@ -105,7 +132,9 @@ fun ChatListScreen(vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: Vo
         onOpen = vm::open, onNewChat = { creating = true },
         onApprove = vm::approve, onDeny = vm::deny, onJoin = vm::join, onDecline = vm::decline, onDismissNotice = vm::dismissNotice,
         voice = voice, voiceActions = voiceActions, onToggleCategory = vm::toggleCategory,
+        pendingFriends = friends.pendingCount, onFriends = onFriends, onNewDirect = { newDirect = true },
     )
+    if (newDirect) NewDirectDialog(friends.allFriends, onStart = { ids, name -> vm.startDirect(ids, name); newDirect = false }, onClose = { newDirect = false })
     if (creating) NewChatDialog(
         spaces, onCreate = { space, name, channel -> if (channel) vm.createChannel(space, name) else vm.createChat(space, name); creating = false },
         canMakeChannel = { vm.canCreateChannels(it.id) }, onClose = { creating = false },
@@ -132,10 +161,31 @@ fun ChatListContent(
     voice: PhoneVoiceUi = PhoneVoiceUi(), voiceActions: PhoneVoiceActions = PhoneVoiceActions(),
     /** A category heading was tapped: collapse or expand it (a relay with servers). */
     onToggleCategory: (String) -> Unit = {},
+    /** On a relay with friends ([ChatListUi.friends]): the Friends button's badge (requests waiting), and its tap. */
+    pendingFriends: Int = 0, onFriends: () -> Unit = {},
+    /** The Direct messages section's "+": New DM / New group DM. */
+    onNewDirect: () -> Unit = {},
 ) {
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text("Chats", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            if (ui.friends) {
+                OutlinedButton(
+                    onClick = onFriends, shape = ButtonShape,
+                    modifier = Modifier.heightIn(min = 44.dp).then(if (pendingFriends > 0) Modifier.semantics { contentDescription = "${Messages.FRIENDS}, $pendingFriends pending" } else Modifier),
+                ) {
+                    Text(Messages.FRIENDS)
+                    if (pendingFriends > 0) {
+                        Text(
+                            pendingFriends.toString(), color = Forge.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 6.dp).background(Forge.Accent, RoundedCornerShape(10.dp)).padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
             OutlinedButton(onClick = onNewChat, shape = ButtonShape, modifier = Modifier.heightIn(min = 44.dp)) { Text(Messages.NEW_CHAT_PHONE) }
         }
         notice?.let { NoticeBar(it, onDismissNotice) }
@@ -157,6 +207,23 @@ fun ChatListContent(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
+            }
+            // DMs and group DMs first, in no space (old private chats moved here too).
+            if (ui.friends) {
+                item(key = "direct-heading") {
+                    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            Messages.DIRECT_MESSAGES.uppercase(), Modifier.weight(1f), color = Forge.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.sp,
+                        )
+                        Box(
+                            Modifier.size(44.dp).clickable(role = Role.Button, onClick = onNewDirect)
+                                .semantics { contentDescription = "${Messages.NEW_DM} or ${Messages.NEW_GROUP_DM.replaceFirstChar(Char::lowercaseChar)}" },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("+", fontSize = 20.sp, color = Forge.Accent) }
+                    }
+                }
+                for (row in ui.direct) item(key = row.chat.id) { ChatRowItem(row, now, onClick = { onOpen(row.chat.id) }) }
             }
             for (spaceId in spaceIds) {
                 val group = byId[spaceId] ?: ChatGroup(spaceNames[spaceId].orEmpty(), emptyList(), emptyList(), spaceId)
@@ -242,13 +309,13 @@ private fun ChatRowItem(row: ChatRow, now: () -> Long, onClick: () -> Unit, lock
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                row.chat.name.take(1).uppercase(), fontFamily = SpaceGrotesk, fontWeight = FontWeight.Bold,
+                row.title.removePrefix("# ").take(1).uppercase(), fontFamily = SpaceGrotesk, fontWeight = FontWeight.Bold,
                 color = if (unread) Forge.Accent else Forge.Text,
             )
         }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(chatTitle(row.chat), Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.title, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (lockNote != null) LockIcon(lockNote)
                 if (!row.chat.member) {
                     Text(
@@ -419,8 +486,8 @@ fun ShareToChatDialog(offer: ShareOffer, onPick: (chatId: String) -> Unit, onThr
                 items(offer.chats.size) { i ->
                     val chat = offer.chats[i]
                     Column(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) { onPick(chat.id) }.padding(horizontal = 4.dp, vertical = 6.dp)) {
-                        Text(chatTitle(chat), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(chat.spaceName, color = Forge.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(offer.titles[chat.id] ?: chatTitle(chat), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(chat.spaceName.ifEmpty { Messages.DIRECT_MESSAGE }, color = Forge.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

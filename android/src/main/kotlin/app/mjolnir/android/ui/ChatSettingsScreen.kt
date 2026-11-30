@@ -43,6 +43,7 @@ import app.mjolnir.client.canRemoveMembers
 import app.mjolnir.client.canTransferOwner
 import app.mjolnir.client.inviteCandidates
 import app.mjolnir.protocol.ChatKind
+import app.mjolnir.client.isDirect
 import app.mjolnir.protocol.ChatInvite
 import app.mjolnir.protocol.ChatSummary
 import app.mjolnir.protocol.DeviceKind
@@ -60,7 +61,8 @@ private class Confirm(val title: String, val label: String, val action: () -> Un
  * sees no *Leave chat* (deleting the chat is the way out); an owner with other members must hand over first.
  */
 @Composable
-fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier = Modifier, friends: FriendsViewModel? = null) {
+    val friendsUi = friends?.ui?.collectAsState()?.value ?: FriendsUi()
     val chat by vm.chat.collectAsState()
     val members by vm.members.collectAsState()
     val spaces by vm.spaces.collectAsState()
@@ -75,7 +77,11 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
     val owner = current.ownerId == self
     val isAdmin = vm.isSpaceAdmin(current)
     val channel = current.kind == ChatKind.OPEN
-    val canManage = vm.canManageChat(current)
+    // A DM or group DM has no owner and is in no space: nobody deletes it; any member renames a group DM and adds friends.
+    val direct = isDirect(current)
+    val groupDm = current.kind == ChatKind.GROUP_DM && current.member
+    val title = vm.titleOf(current)
+    val canManage = !direct && vm.canManageChat(current)
     val soleOwner = owner && members.isNotEmpty() && members.all { it.deviceId == self }
     val canLeave = canLeave(current) && !soleOwner
     val livePresence by vm.presence.collectAsState()
@@ -84,14 +90,20 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var inviting by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(chatTitle(current), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back") }
         }
         Text(
-            if (channel) Messages.channelHint(current.spaceName) else "${current.spaceName} · private chat · only members and the space admin can see it",
+            when {
+                current.kind == ChatKind.DM -> Messages.DIRECT_MESSAGE
+                current.kind == ChatKind.GROUP_DM -> "Group DM · ${members.size} ${if (members.size == 1) "member" else "members"}"
+                channel -> Messages.channelHint(current.spaceName)
+                else -> "${current.spaceName} · private chat · only members and the space admin can see it"
+            },
             color = Forge.Muted, fontSize = 12.sp,
         )
         notice?.let { NoticeBar(it, vm::dismissNotice) }
@@ -123,12 +135,15 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
                 onClick = { vm.setMuted(current.id, !current.muted) }, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text(if (current.muted) Messages.UNMUTE else Messages.MUTE) }
         }
-        if (canManage) {
+        if (groupDm && friendsUi.enabled) {
+            OutlinedButton(onClick = { adding = true }, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(Messages.ADD_PEOPLE) }
+        }
+        if (canManage || groupDm) {
             OutlinedButton(onClick = { renaming = true }, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(Messages.RENAME_CHAT) }
         }
         if (canLeave) {
             OutlinedButton(
-                onClick = { confirm = Confirm("Leave ${current.name}?", Messages.LEAVE_CHAT) { vm.leave(current.id) } },
+                onClick = { confirm = Confirm("Leave $title?", Messages.LEAVE_CHAT) { vm.leave(current.id) } },
                 enabled = !owner, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text(Messages.LEAVE_CHAT) }
             if (owner) Text("Make someone else the owner to leave.", color = Forge.Muted, fontSize = 12.sp)
@@ -146,6 +161,12 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
             onDismissRequest = { confirm = null }, title = { Text(c.title) },
             confirmButton = { TextButton(onClick = { confirm = null; c.action() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(c.label) } },
             dismissButton = { TextButton(onClick = { confirm = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
+        )
+    }
+    if (adding) {
+        AddPeopleDialog(
+            friendsUi.allFriends.filter { f -> members.none { it.deviceId == f.deviceId } }, room = app.mjolnir.protocol.Limits.MAX_GROUP_DM_PEOPLE - members.size,
+            onAdd = { ids -> vm.addToGroupDm(current.id, ids); adding = false }, onClose = { adding = false },
         )
     }
     if (renaming) RenameDialog(current, onSave = { vm.rename(current.id, it); renaming = false }, onClose = { renaming = false })

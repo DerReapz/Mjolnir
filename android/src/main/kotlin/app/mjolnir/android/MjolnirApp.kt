@@ -32,6 +32,15 @@ import app.mjolnir.android.ui.VideoPlayerState
 import app.mjolnir.android.chat.enqueueChatSends
 import app.mjolnir.android.chat.scheduleChatSendsWhenWaiting
 import app.mjolnir.client.ChatController
+import app.mjolnir.client.FriendsController
+import app.mjolnir.client.Messages
+import app.mjolnir.client.voice.CallController
+import app.mjolnir.android.calls.AndroidCallAlerts
+import app.mjolnir.android.calls.PhoneCalls
+import app.mjolnir.android.calls.RingListener
+import app.mjolnir.android.calls.canRingFullScreen
+import app.mjolnir.android.voice.startVoiceService
+import app.mjolnir.protocol.VoiceRoom
 import app.mjolnir.client.ChatMediaCache
 import app.mjolnir.client.ChatOutbox
 import kotlinx.coroutines.launch
@@ -92,6 +101,7 @@ class MjolnirApp : Application() {
         createChatChannel(this)
         createChatSendingChannel(this)
         createVoiceChannel(this)
+        app.mjolnir.android.calls.createCallChannel(this)
         schedulePeriodicInboxDrain(this)
         syncPushToken(this)
         resumeChatSendsOnNetwork()
@@ -189,9 +199,10 @@ class AppContainer(context: Context) {
      * The one registration guard for the whole app, and the account side (it owns the [AccountController]): Welcome or
      * signed in on an accounts relay, registration and pairing on one from before accounts.
      */
-    val session = PhoneSession(
-        api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); chatExportDir.deleteRecursively() },
-        nicknames = nicknames, onSignOut = { fromDeviceMode -> signedOutCleanup(voice, chatController, chatExportDir)(fromDeviceMode) },
+    val session: PhoneSession = PhoneSession(
+        api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); friends.clear(); calls.clear(); chatExportDir.deleteRecursively() },
+        nicknames = nicknames,
+        onSignOut = { fromDeviceMode -> signedOutCleanup(voice, chatController, chatExportDir)(fromDeviceMode); friends.clear(); calls.clear() },
         beforeSignOut = { voice.leave() },
         onDropQueue = { chatController.dropQueuedSends(); outbox.clear() },
     )
@@ -234,11 +245,17 @@ class AppContainer(context: Context) {
      * Everything about the chats: lists, messages (cached in `chats/`), unread counts, and sends with files (kept in
      * `chat-outbox/` so they resume after the process dies). App-wide, so background work can sync, send and notify.
      */
-    val chatController = ChatController(
+    val chatController: ChatController = ChatController(
         api = { api }, store = ChatStore(File(filesDir, "chats").also { it.mkdirs() }),
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         outbox = ChatOutbox(File(filesDir, "chat-outbox")), media = chatMediaCache,
+        friendFeatures = { session.account.friendFeatures.value },
         selfId = ::selfId,
+    )
+
+    /** Friends, requests and blocks (a relay with friends, signed in); kept current by [chatWatcher]'s events. */
+    val friends: FriendsController = FriendsController(
+        { api }, CoroutineScope(SupervisorJob() + Dispatchers.IO), enabled = { session.account.friendFeatures.value && relayUsable.value },
     )
 
     init {
@@ -280,6 +297,22 @@ class AppContainer(context: Context) {
     /** Why the VoiceService ended a session (Android would not let it run in the foreground); shown by the voice UI. */
     val voiceServiceNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
+    /**
+     * DM and group DM calls: rings become the full-screen call notification; a call's room is joined like any voice room,
+     * in the VoiceService (started first, from the foreground: the app or the ringing screen).
+     */
+    val calls: PhoneCalls = CoroutineScope(SupervisorJob() + Dispatchers.IO).let { scope ->
+        PhoneCalls(
+            CallController({ api }, scope, joinRoom = ::joinCallRoom, leaveRoom = { voice.leave() }, selfId = ::selfId),
+            scope, AndroidCallAlerts(appContext), fullScreen = { canRingFullScreen(appContext) },
+        )
+    }
+
+    /** Never voice without the foreground service: if Android refuses it, the call's room is not joined and the voice UI says why. */
+    private fun joinCallRoom(room: VoiceRoom) {
+        if (startVoiceService(appContext, room.name)) voice.join(room) else voiceServiceNotices.tryEmit(Messages.VOICE_AUDIO_ERROR)
+    }
+
     /** True while an activity of the app is started. */
     val appForeground = MutableStateFlow(false)
 
@@ -298,7 +331,13 @@ class AppContainer(context: Context) {
         chatController, events = { api.events().forwardingUpdates(updater) }, scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         // Not on Welcome or Change PIN: the socket is refused there. Signing in (or changing the PIN) starts it again.
         active = combine(appForeground, relayUsable) { foreground, usable -> foreground && usable },
-        alsoTo = { voice.onEvent(it); session.account.onEvent(it); idleReporter.onEvent(it) },
+        alsoTo = { voice.onEvent(it); session.account.onEvent(it); idleReporter.onEvent(it); friends.onEvent(it); calls.controller.onEvent(it) },
+    )
+
+    /** In the background: each push doorbell listens briefly for a call ringing (see [RingListener]). */
+    val ringListener = RingListener(
+        events = { api.events() }, calls.controller, CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        enabled = { session.account.friendFeatures.value && relayUsable.value && !appForeground.value },
     )
 
     /**

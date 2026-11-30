@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Calls: a ringing DM call wakes the phone into the ringing screen, also over the lock screen (Android 14+ may refuse
+         it; then the call is a heads-up notification). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- In-app updates: the app is distributed outside Play (GitHub releases), so it installs its own verified APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -56,6 +59,21 @@
             android:name="app.mjolnir.android.voice.VoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- A ringing call: its notification's full-screen intent and Accept open it, over the lock screen. -->
+        <activity
+            android:name="app.mjolnir.android.calls.IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:turnScreenOn="true" />
+
+        <!-- A ringing call's Decline, from its notification. -->
+        <receiver
+            android:name="app.mjolnir.android.calls.CallActionReceiver"
+            android:exported="false" />
 
         <receiver
             android:name="app.mjolnir.android.send.SendNowReceiver"

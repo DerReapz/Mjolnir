@@ -9,6 +9,12 @@ import app.mjolnir.client.voice.VoiceController
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.VoiceRoom
 import app.mjolnir.client.canManageRoom
+import app.mjolnir.android.calls.PhoneCalls
+import app.mjolnir.client.voice.GroupCall
+import app.mjolnir.client.voice.IncomingCall
+import app.mjolnir.client.voice.OutgoingCall
+import app.mjolnir.protocol.ChatSummary
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -43,6 +49,12 @@ data class PhoneVoiceUi(
     val notice: String? = null,
     val micPrompt: MicPrompt? = null,
     val selfId: String? = null,
+    /** DM calls ringing on this phone: the in-app ringing card ("{name} is calling" with Accept and Decline). */
+    val ringing: List<IncomingCall> = emptyList(),
+    /** This person's DM call while it rings the other person: "Calling {name}…" with Hang up. */
+    val outgoing: OutgoingCall? = null,
+    /** Group DM calls going on, by chat id ("Call in progress · Join"). */
+    val groupCalls: Map<String, GroupCall> = emptyMap(),
 ) {
     /** The room [active] is in, as last listed. */
     val activeRoom: VoiceRoom? get() = active?.let { a -> rooms.values.firstNotNullOfOrNull { list -> list.find { it.id == a.roomId } } }
@@ -65,6 +77,8 @@ class VoiceViewModel(
     private val startService: (VoiceRoom) -> Boolean,
     /** Why the service ended a session (it could not run in the foreground). */
     private val serviceNotices: Flow<String> = emptyFlow(),
+    /** DM and group DM calls (a relay with friends); null leaves calls out. */
+    private val calls: PhoneCalls? = null,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Each move into SignedOut (a reset, Sign out): Welcome shows, and no voice notice waits for the next sign-in. */
     private val signedOut: Flow<Unit> = emptyFlow(),
@@ -74,17 +88,20 @@ class VoiceViewModel(
     private val self = MutableStateFlow<String?>(null)
     private val notice = MutableStateFlow<String?>(null)
     private val micPrompt = MutableStateFlow<MicPrompt?>(null)
-    /** The room waiting for the permission answer. */
-    private var pending: VoiceRoom? = null
+    /** What waits for the permission answer: joining a room, or a call action. */
+    private var pending: (() -> Unit)? = null
 
     private val _effects = Channel<VoiceEffect>(Channel.BUFFERED)
     val effects: Flow<VoiceEffect> = _effects.receiveAsFlow()
 
+    private val callState = calls?.controller?.let { c -> combine(c.ringing, c.outgoing, c.groupCalls, ::Triple) }
+        ?: flowOf(Triple(emptyList<IncomingCall>(), null as OutgoingCall?, emptyMap<String, GroupCall>()))
+
     val ui: StateFlow<PhoneVoiceUi> = combine(
         combine(controller.supported, spaces, controller.rooms, ::Triple),
-        controller.active, notice, micPrompt, self,
-    ) { (supported, spaces, rooms), active, notice, prompt, self ->
-        PhoneVoiceUi(supported, spaces, rooms, active, notice, prompt, self)
+        combine(controller.active, notice, micPrompt, ::Triple), self, callState,
+    ) { (supported, spaces, rooms), (active, notice, prompt), self, (ringing, outgoing, groupCalls) ->
+        PhoneVoiceUi(supported, spaces, rooms, active, notice, prompt, self, ringing, outgoing, groupCalls)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, PhoneVoiceUi())
 
     init {
@@ -104,22 +121,56 @@ class VoiceViewModel(
     }
 
     fun join(room: VoiceRoom) {
+        if (controller.active.value?.roomId == room.id) { notice.value = null; micPrompt.value = null; return }
+        withMic { start(room) }
+    }
+
+    /** Runs [action] (it joins voice) once the microphone is allowed: at once, or after the permission answer. */
+    private fun withMic(action: () -> Unit) {
         notice.value = null
         micPrompt.value = null
-        if (controller.active.value?.roomId == room.id) return
         if (!hasMicPermission()) {
-            pending = room
+            pending = action
             _effects.trySend(VoiceEffect.RequestMicPermission)
             return
         }
-        start(room)
+        action()
     }
 
     /** The answer to [VoiceEffect.RequestMicPermission]. */
     fun onMicPermission(granted: Boolean) {
-        val room = pending ?: return
+        val action = pending ?: return
         pending = null
-        if (granted) start(room) else micPrompt.value = MicPrompt()
+        if (granted) action() else micPrompt.value = MicPrompt()
+    }
+
+    // ---- Calls ----
+
+    /** *Call* in a DM (it rings the other person) or *Start call* in a group DM; [name] names the call's voice room. */
+    fun call(chat: ChatSummary, name: String) = withMic { callAction { calls?.controller?.call(chat, name) } }
+
+    /** *Accept* on the in-app ringing card. */
+    fun accept(call: IncomingCall) = withMic { callAction { calls?.accept(call.chatId, call.from.name) } }
+
+    /** *Decline* on the in-app ringing card. */
+    fun decline(call: IncomingCall) = callAction { calls?.decline(call.chatId) }
+
+    /** *Join* on a group DM's call in progress. */
+    fun joinCall(chatId: String, name: String) = withMic { calls?.controller?.join(chatId, name) }
+
+    /** *Hang up* on "Calling {name}…". */
+    fun hangUp() { calls?.controller?.hangUp() }
+
+    private fun callAction(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RelayException) {
+                notice.value = Messages.friendError(e)
+            }
+        }
     }
 
     private fun readSelf() {
@@ -158,4 +209,4 @@ class VoiceViewModel(
 
 /** "No chats yet": only when there is nothing else to show, voice rooms included. */
 internal fun showNoChatsHint(ui: ChatListUi, voice: PhoneVoiceUi): Boolean =
-    ui.groups.isEmpty() && ui.invitations.isEmpty() && ui.approvals.isEmpty() && (!voice.supported || voice.rooms.values.all { it.isEmpty() })
+    ui.groups.isEmpty() && ui.direct.isEmpty() && ui.invitations.isEmpty() && ui.approvals.isEmpty() && (!voice.supported || voice.rooms.values.all { it.isEmpty() })

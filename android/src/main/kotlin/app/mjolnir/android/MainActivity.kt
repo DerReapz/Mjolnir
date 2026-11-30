@@ -57,6 +57,9 @@ import app.mjolnir.android.ui.ChatViewModel
 import app.mjolnir.android.ui.ShareToChatDialog
 import app.mjolnir.android.ui.SharedContent
 import app.mjolnir.android.ui.ChatsScreen
+import app.mjolnir.android.ui.CallingBar
+import app.mjolnir.android.ui.FriendsViewModel
+import app.mjolnir.android.ui.RingingCard
 import app.mjolnir.android.ui.CaughtViewModel
 import app.mjolnir.android.ui.DevicesScreen
 import app.mjolnir.android.ui.DevicesViewModel
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
                     serverFeatures = c.session.account.serverFeatures,
                     collapsedCategories = { try { c.config.read().collapsedCategories } catch (e: java.io.IOException) { emptySet() } },
                     saveCollapsedCategories = { ids -> try { c.config.update { it.copy(collapsedCategories = ids) } } catch (e: java.io.IOException) { } },
+                    friendFeatures = c.session.account.friendFeatures,
                 ) as T
             }
             if (modelClass != SpacesViewModel::class.java) return create(modelClass)
@@ -165,7 +169,7 @@ class MainActivity : ComponentActivity() {
                         c.voice, selfId = c::selfId,
                         hasMicPermission = { appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
                         startService = { room -> startVoiceService(appContext, room.name) }, serviceNotices = c.voiceServiceNotices,
-                        signedOut = c.session.account.signOuts.drop(1).map { },
+                        signedOut = c.session.account.signOuts.drop(1).map { }, calls = c.calls,
                     )
                 }
                 VoiceSettingsViewModel::class.java -> {
@@ -178,6 +182,7 @@ class MainActivity : ComponentActivity() {
                 }
                 SettingsViewModel::class.java -> SettingsViewModel(c.api, c.config, session, onRelayUrlChanged = c::invalidateRelayClient)
                 AccountViewModel::class.java -> AccountViewModel(session, onRelayUrlChanged = c::invalidateRelayClient)
+                FriendsViewModel::class.java -> FriendsViewModel(c.friends, c.chatController.presence, c.session.account.friendFeatures)
                 else -> error("Unknown ViewModel $modelClass")
             } as T
         }
@@ -187,6 +192,7 @@ class MainActivity : ComponentActivity() {
     private val chatVm: ChatViewModel by viewModels { factory }
     private val voiceVm: VoiceViewModel by viewModels { factory }
     private val accountVm: AccountViewModel by viewModels { factory }
+    private val friendsVm: FriendsViewModel by viewModels { factory }
     private val importer by lazy { UriImporter(applicationContext, container.outboxDir) } // never captures the Activity
 
     private var requestedScreen by mutableStateOf<Screen?>(null)
@@ -219,6 +225,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val voiceActive by container.voice.active.collectAsState()
+                val voiceUi by voiceVm.ui.collectAsState()
                 val chatUnread by container.chatController.unread.collectAsState()
                 val chatOpen by chatVm.selectedId.collectAsState()
                 val shareOffer by chatVm.shareOffer.collectAsState()
@@ -260,6 +267,9 @@ class MainActivity : ComponentActivity() {
                             UpdateBanner(updateBanner, onInstall = { container.updateFlow.install() })
                             AccountNotices(accountNotices, onDismiss = accountVm::dismissNotice)
                             // Wherever the voice panel (at the foot of the chat list) is out of sight: a tap goes back to it.
+                            // A DM call ringing here (the notification rings too), and this person's own call while it rings.
+                            for (call in voiceUi.ringing) RingingCard(call.from.name, onAccept = { voiceVm.accept(call) }, onDecline = { voiceVm.decline(call) })
+                            voiceUi.outgoing?.let { CallingBar(it.name, onHangUp = voiceVm::hangUp) }
                             voiceActive?.let { a -> if (screen != Screen.CHATS || chatOpen != null) InVoiceBar(a.roomName, onOpen = { chatVm.close(); screen = Screen.CHATS }) }
                         }
                     },
@@ -269,10 +279,10 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize().padding(padding)) {
                         when (screen) {
                             Screen.THROW -> ThrowScreen(throwVm, importer, onPairDevice = { screen = Screen.DEVICES })
-                            Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings, onVoiceSettings = { focusVoiceSettings = true; screen = Screen.SETTINGS })
+                            Screen.CHATS -> ChatsScreen(chatVm, voice = voiceVm, onOpenSettings = ::openAppSettings, onVoiceSettings = { focusVoiceSettings = true; screen = Screen.SETTINGS }, friends = friendsVm)
                             Screen.CAUGHT -> CaughtScreen(viewModel(factory = factory))
                             Screen.DEVICES -> DevicesScreen(viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), viewModel(factory = factory), account = accountVm, serverSettings = viewModel(factory = factory))
-                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings, account = accountVm, updateCheck = updateCheck, onCheckUpdates = { container.updateFlow.checkNow() })
+                            Screen.SETTINGS -> SettingsScreen(viewModel(factory = factory), viewModel(factory = factory), focusVoice = focusVoiceSettings, account = accountVm, updateCheck = updateCheck, onCheckUpdates = { container.updateFlow.checkNow() }, friends = friendsVm)
                         }
                     }
                 }

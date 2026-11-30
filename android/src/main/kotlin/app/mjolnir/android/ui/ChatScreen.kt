@@ -136,8 +136,10 @@ internal fun shareFilesIntent(context: Context, request: ShareRequest): Intent {
 
 /** A conversation per the `PhoneChat` mockup: bubbles, a long-press sheet, and the composer. */
 @Composable
-fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, modifier: Modifier = Modifier) {
+fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, modifier: Modifier = Modifier, voiceVm: VoiceViewModel? = null) {
     val chat by vm.chat.collectAsState()
+    val friendFeatures by vm.friendFeatures.collectAsState()
+    val voice = voiceVm?.ui?.collectAsState()?.value
     val loaded by vm.loaded.collectAsState()
     val messages by vm.messages.collectAsState()
     val members by vm.members.collectAsState()
@@ -189,7 +191,6 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
     LaunchedEffect(covered) { if (covered) videos?.pause() }
     val shownName = { p: Peer -> names[p.deviceId] ?: p.name }
     val latestOwn = remember(messages, self) { latestOwnMessage(messages, self) }
-    val nameOf = { id: String -> names[id] ?: members.firstOrNull { it.deviceId == id }?.name ?: messages.firstOrNull { it.author.deviceId == id }?.author?.name ?: "Someone" }
     // The keyboard slides over the chat instead of pushing it up: the window stops panning while a chat is open, the
     // messages keep their place, and only the bar with the message box rides on top of the keyboard.
     KeepChatUnderKeyboard()
@@ -198,8 +199,15 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
     Box(modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         val count = members.size
-        Header(chatTitle(current), "${current.spaceName} · $count ${if (count == 1) "member" else "members"}", onBack, onSettings)
+        val title = remember(current, members, names) { vm.titleOf(current) }
+        val subtitle = when (current.kind) {
+            ChatKind.DM -> Messages.DIRECT_MESSAGE
+            ChatKind.GROUP_DM -> "Group DM · $count ${if (count == 1) "member" else "members"}"
+            else -> "${current.spaceName} · $count ${if (count == 1) "member" else "members"}"
+        }
+        Header(title, subtitle, onBack, onSettings, action = callButton(current, title, friendFeatures, voice, voiceVm))
         notice?.let { NoticeBar(it, vm::dismissNotice) }
+        voice?.notice?.let { NoticeBar(it) { voiceVm?.dismissNotice() } }
         val listState = rememberLazyListState()
         val hint = emptyChannelHint(current, messages)?.takeIf { pending.isEmpty() } // an open channel nobody has written in yet
         val hintRows = if (hint != null) 1 else 0
@@ -237,7 +245,7 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
             hint?.let { item(key = "channel-hint") { SystemLine(it) } }
             items(messages, key = { it.id }) { m ->
                 val event = m.event
-                if (event != null) SystemLine(Messages.systemLine(event, nameOf))
+                if (event != null) SystemLine(vm.lineOf(m))
                 else MessageRow(
                     m, mine = m.author.deviceId == self, authorName = names[m.author.deviceId] ?: m.author.name,
                     canAct = messageActions(m, self, moderator).isNotEmpty(), onLongPress = { sheet = m },
@@ -258,7 +266,8 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
                 MentionPicker(candidates, shownName) { p -> vm.pickMention(current.id, p) }
             }
             Composer(
-                current, draft, editing != null, onChange = { vm.setDraft(current.id, it) }, onSend = vm::send, onCancel = vm::cancelEdit,
+                // A DM's placeholder names the person ("Message Ann"), a group DM its shown name.
+                if (app.mjolnir.client.isDirect(current)) current.copy(name = vm.titleOf(current)) else current, draft, editing != null, onChange = { vm.setDraft(current.id, it) }, onSend = vm::send, onCancel = vm::cancelEdit,
                 onAttach = if (vm.mediaSource != null) ({ attach.launch(arrayOf("*/*")) }) else null,
             )
         } else if (isAdmin) {
@@ -282,7 +291,7 @@ fun ChatScreen(vm: ChatViewModel, onBack: () -> Unit, onSettings: () -> Unit, mo
             LaunchedEffect(full.key) { videos?.closeFullScreen() }
         } else {
             VideoScreen(
-                full, att, authorName = names[m.author.deviceId] ?: m.author.name, subtitle = "${current.name} · ${clockTime(m.sentAtEpochMs)}",
+                full, att, authorName = names[m.author.deviceId] ?: m.author.name, subtitle = "${vm.titleOf(current)} · ${clockTime(m.sentAtEpochMs)}",
                 media = vm.mediaSource, videos = videos, onDownload = { att?.let { vm.download(m, listOf(it)) } }, onClose = videos::closeFullScreen,
             )
         }
@@ -366,7 +375,7 @@ private fun MessageInfoDialog(
 }
 
 @Composable
-private fun Header(title: String, subtitle: String, onBack: () -> Unit, onSettings: (() -> Unit)?) {
+private fun Header(title: String, subtitle: String, onBack: () -> Unit, onSettings: (() -> Unit)?, action: (@Composable () -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -378,6 +387,7 @@ private fun Header(title: String, subtitle: String, onBack: () -> Unit, onSettin
             Text(title, fontFamily = SpaceGrotesk, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) Text(subtitle, color = Forge.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        action?.invoke()
         if (onSettings != null) {
             Box(
                 Modifier.size(44.dp).clickable(role = Role.Button, onClick = onSettings).semantics { contentDescription = "Chat settings" },
@@ -386,6 +396,25 @@ private fun Header(title: String, subtitle: String, onBack: () -> Unit, onSettin
         }
     }
     Box(Modifier.fillMaxWidth().size(1.dp).background(Forge.Border))
+}
+
+/**
+ * The header's call button, on a relay with friends: *Call* in a DM; *Start call* in a group DM, or *Call in progress · Join*
+ * while one goes on that this phone isn't in. Nothing in other chats, or while this phone is already in the call.
+ */
+private fun callButton(chat: ChatSummary, title: String, friendFeatures: Boolean, voice: PhoneVoiceUi?, voiceVm: VoiceViewModel?): (@Composable () -> Unit)? {
+    if (!friendFeatures || voice == null || voiceVm == null || !chat.member) return null
+    val group = voice.groupCalls[chat.id]
+    val inCall = voice.active != null && (voice.active.roomId == group?.roomId || voice.outgoing?.chatId == chat.id)
+    if (inCall) return null
+    return when (chat.kind) {
+        ChatKind.DM -> ({ TextButton(onClick = { voiceVm.call(chat, title) }, modifier = Modifier.heightIn(min = 44.dp)) { Text(Messages.CALL) } })
+        ChatKind.GROUP_DM -> ({
+            if (group != null) TextButton(onClick = { voiceVm.joinCall(chat.id, title) }, modifier = Modifier.heightIn(min = 44.dp)) { Text(Messages.CALL_IN_PROGRESS_JOIN) }
+            else TextButton(onClick = { voiceVm.call(chat, title) }, modifier = Modifier.heightIn(min = 44.dp)) { Text(Messages.START_CALL) }
+        })
+        else -> null
+    }
 }
 
 @Composable

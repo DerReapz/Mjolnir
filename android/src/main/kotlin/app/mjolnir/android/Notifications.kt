@@ -93,7 +93,9 @@ internal fun chatNotificationSpec(message: IncomingMessage, authorName: String):
         CHANNEL_MENTIONS, Notification.PRIORITY_HIGH, Messages.mentionNotification(authorName, message.chatName, message.text),
         notificationId("mention:${message.chatId}"),
     ) else ChatNotificationSpec(
-        CHANNEL_CHAT, Notification.PRIORITY_DEFAULT, Messages.chatNotification(authorName, message.chatName, message.text),
+        CHANNEL_CHAT, Notification.PRIORITY_DEFAULT,
+        // A DM is the person: "{name}: {text}" names them once.
+        if (message.direct) Messages.dmNotification(authorName, message.text) else Messages.chatNotification(authorName, message.chatName, message.text),
         notificationId("chat:${message.chatId}"),
     )
 

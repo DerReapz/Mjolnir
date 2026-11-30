@@ -9,6 +9,8 @@ import app.mjolnir.client.validDurationMs
 import app.mjolnir.client.MentionPicks
 import app.mjolnir.client.Presence
 import app.mjolnir.client.capCodePoints
+import app.mjolnir.client.chatDisplayName
+import app.mjolnir.client.isDirect
 import app.mjolnir.client.chatSections
 import app.mjolnir.client.insertMention
 import app.mjolnir.client.latestOwnMessage
@@ -68,7 +70,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** One line of the chat list. */
-data class ChatRow(val chat: ChatSummary, val unread: Int, val preview: String, val lastAtEpochMs: Long?, val mention: Boolean = false)
+data class ChatRow(
+    val chat: ChatSummary, val unread: Int, val preview: String, val lastAtEpochMs: Long?, val mention: Boolean = false,
+    /** What the row is called: `# name` for a channel, the other person for a DM, the name or members for a group DM. */
+    val title: String = chatTitle(chat),
+)
 
 /** The chats of one space: its open channels by name, then its private chats, most recently active first. */
 data class ChatGroup(val spaceName: String, val channels: List<ChatRow>, val privateChats: List<ChatRow>, val spaceId: String = "")
@@ -87,6 +93,10 @@ data class ChatListUi(
     val collapsed: Set<String> = emptySet(),
     /** The [servers] this person may make channels and voice rooms in (Manage channels, Ruling R-SR1), by id. */
     val canCreateIn: Set<String> = emptySet(),
+    /** On a relay with friends: DMs and group DMs (in no space), most recently active first. */
+    val direct: List<ChatRow> = emptyList(),
+    /** On a relay with friends: the Friends button, New DM and the Direct messages section show. */
+    val friends: Boolean = false,
 )
 
 /** One line of a server's part of the chat list. [lockNote] is set on a locked item: who may see it (the lock's description). */
@@ -154,7 +164,7 @@ fun sheetSummary(m: ChatMessage): String {
 class SharedContent(val text: String?, val uris: List<String>, val throwInstead: () -> Unit)
 
 /** The "Send to a chat" picker: [content] and the chats this phone can write in. */
-class ShareOffer(val content: SharedContent, val chats: List<ChatSummary>)
+class ShareOffer(val content: SharedContent, val chats: List<ChatSummary>, val titles: Map<String, String> = emptyMap())
 
 /** Files ready for Share…: each with its media type, plus the message's text. */
 data class ShareRequest(val files: List<Pair<File, String>>, val text: String?)
@@ -206,6 +216,8 @@ class ChatViewModel(
     private val collapsedCategories: () -> Set<String> = { emptySet() },
     /** Remembers the collapsed categories on this phone (called off the main thread). */
     private val saveCollapsedCategories: (Set<String>) -> Unit = {},
+    /** A relay with friends (protocol 4, signed in): DMs and group DMs show, and calls. */
+    val friendFeatures: StateFlow<Boolean> = MutableStateFlow(false),
 ) : ViewModel() {
     private val _spaces = MutableStateFlow<List<Space>>(emptyList())
     /** The spaces this phone is in: who administers them, who could be invited, where a new chat can go. */
@@ -240,16 +252,18 @@ class ChatViewModel(
 
     private val baseList = combine(controller.chats, controller.invites, controller.unread, nicknames.changes, controller.unreadMentions) { chats, invites, unread, names, mentions ->
         fun nameOf(p: Peer) = names[p.deviceId] ?: p.name
+        val self = selfId()
         val rows = chats.map { chat ->
             val last = chat.lastMessage
             val preview = when {
                 last == null -> "No messages yet"
-                last.event != null -> Messages.systemLine(last.event!!) { id -> peerName(id, chat, names) }
+                last.event != null -> Messages.systemLine(last, self) { id -> peerName(id, chat, names) }
                 else -> "${nameOf(last.author)}: ${Messages.messagePreview(last)}"
             }
-            ChatRow(chat, unread[chat.id] ?: 0, preview, last?.sentAtEpochMs, chat.id in mentions)
+            ChatRow(chat, unread[chat.id] ?: 0, preview, last?.sentAtEpochMs, chat.id in mentions, titleOf(chat, names))
         }
-        val groups = rows.groupBy { it.chat.spaceId }.values
+        val (direct, inSpaces) = rows.partition { isDirect(it.chat) }
+        val groups = inSpaces.groupBy { it.chat.spaceId }.values
             .sortedBy { it.first().chat.spaceName.lowercase() }
             .map { g ->
                 val byId = g.associateBy { it.chat.id }
@@ -262,13 +276,17 @@ class ChatViewModel(
                     g.first().chat.spaceId,
                 )
             }
-        ChatListUi(groups, invites.filter { it.state == InviteState.PENDING_APPROVAL }, invites.filter { it.state == InviteState.APPROVED })
+        ChatListUi(
+            groups, invites.filter { it.state == InviteState.PENDING_APPROVAL }, invites.filter { it.state == InviteState.APPROVED },
+            direct = direct.sortedWith(compareByDescending<ChatRow> { it.lastAtEpochMs ?: 0L }.thenBy { it.title.lowercase() }),
+        )
     }
 
-    val list: StateFlow<ChatListUi> = combine(baseList, _spaces, serverFeatures, collapsed) { base, spaces, servers, shut ->
-        if (!servers) base
+    val list: StateFlow<ChatListUi> = combine(baseList, _spaces, serverFeatures, collapsed, friendFeatures) { base, spaces, servers, shut, friends ->
+        val withFriends = base.copy(friends = friends)
+        if (!servers) withFriends
         else spaces.filter { it.categories.isNotEmpty() }.let { shown ->
-            base.copy(
+            withFriends.copy(
                 servers = shown.associateBy { it.id }, collapsed = shut,
                 canCreateIn = shown.filter { Permissions.canCreateChannels(it, selfId()) }.mapTo(HashSet()) { it.id },
             )
@@ -398,6 +416,16 @@ class ChatViewModel(
             ?: messages.value.firstOrNull { it.author.deviceId == id }?.author?.name ?: "Someone"
 
     fun nameOf(peer: Peer): String = nicknames.get(peer.deviceId) ?: peer.name
+
+    /** What [chat] is called in its row and header: a DM by the other person, a group DM by its name or members. */
+    fun titleOf(chat: ChatSummary): String = titleOf(chat, nicknames.changes.value)
+
+    private fun titleOf(chat: ChatSummary, names: Map<String, String>): String =
+        if (isDirect(chat)) chatDisplayName(chat, controller.members(chat.id).value, selfId()) { p -> names[p.deviceId] ?: p.name }
+        else chatTitle(chat)
+
+    /** A system entry of the open chat as a line, read per side (a call reads "Missed call" to the callee, "No answer" to the caller). */
+    fun lineOf(m: ChatMessage): String = Messages.systemLine(m, selfId(), ::nameOf)
 
     fun isSpaceAdmin(chat: ChatSummary): Boolean = _spaces.value.any { it.id == chat.spaceId && it.adminId == selfId() }
 
@@ -604,8 +632,9 @@ class ChatViewModel(
         viewModelScope.launch {
             fun writable() = controller.chats.value.filter { it.member }
             if (writable().isEmpty()) quietly { controller.refresh() } // e.g. a cold start from the share sheet
-            val chats = writable().sortedWith(compareBy<ChatSummary>({ it.spaceName.lowercase() }, { it.name.lowercase() }))
-            if (chats.isEmpty() || media == null) content.throwInstead() else _shareOffer.value = ShareOffer(content, chats)
+            val titles = writable().associate { it.id to titleOf(it) }
+            val chats = writable().sortedWith(compareBy<ChatSummary>({ it.spaceName.lowercase() }, { titles[it.id].orEmpty().lowercase() }))
+            if (chats.isEmpty() || media == null) content.throwInstead() else _shareOffer.value = ShareOffer(content, chats, titles)
         }
     }
 
@@ -636,6 +665,25 @@ class ChatViewModel(
 
     fun join(invite: ChatInvite) {
         viewModelScope.launch { if (call { controller.joinInvite(invite.id) } != null) open(invite.chatId) }
+    }
+
+    // ---- DMs and group DMs ----
+
+    /** *Message* on a friend: their DM (the one there is, or a new one) opens; [then] gets it (e.g. to call). */
+    fun openDm(personId: String, then: (ChatSummary) -> Unit = {}) {
+        viewModelScope.launch { call { controller.openDm(personId) }?.let { open(it.id); then(it) } }
+    }
+
+    /** *New DM* / *New group DM*: one friend opens their DM; two or more make a group DM named [name] (optional). */
+    fun startDirect(personIds: List<String>, name: String?) {
+        if (personIds.isEmpty()) return
+        if (personIds.size == 1) return openDm(personIds.single())
+        viewModelScope.launch { call { controller.createGroupDm(personIds, name) }?.let { open(it.id) } }
+    }
+
+    /** *Add people* in a group DM: each friend picked joins it. */
+    fun addToGroupDm(chatId: String, personIds: List<String>) {
+        viewModelScope.launch { for (id in personIds) if (call { controller.addGroupDmMember(chatId, id) } == null) break }
     }
 
     // ---- Chats ----

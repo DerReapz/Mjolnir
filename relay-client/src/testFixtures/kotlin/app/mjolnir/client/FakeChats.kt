@@ -270,7 +270,15 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
         Chat("chat-${++nextChat}", "", name, "", (listOf(api.me) + others).distinctBy { it.deviceId }.toMutableList(), kind = ChatKind.GROUP_DM)
             .also { chats[it.id] = it }.id
 
-    fun dms(): List<ChatSummary> = chats.values.filter { it.spaceId.isEmpty() && isMember(it, meId) }.map(::summary)
+    /** Test setup: the relay records a call line in [chatId], authored by the caller [callerId]; the viewer is told. */
+    fun recordCall(chatId: String, callerId: String, outcome: app.mjolnir.protocol.CallOutcome, durationMs: Long? = null) {
+        val chat = chats.getValue(chatId)
+        val caller = chat.members.firstOrNull { it.deviceId == callerId } ?: peer(callerId)
+        chat.messages += ChatMessage("e-${++nextMessage}", chat.id, caller, ++chat.rev, tick(), event = ChatEvent.Call(outcome, durationMs))
+        changed(chat)
+    }
+
+    fun dms(): List<ChatSummary> =chats.values.filter { it.spaceId.isEmpty() && isMember(it, meId) }.map(::summary)
 
     private fun friend(id: String): Peer = api.friendList.firstOrNull { it.deviceId == id } ?: throw err(RelayErrorKind.NOT_PAIRED, "not_friends")
 
