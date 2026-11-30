@@ -306,7 +306,8 @@ private fun MembersTab(ui: ServerSettingsUi, space: Space, vm: ServerSettingsVie
             }
             if (Permissions.canSetRolesOf(space, ui.selfId, member.deviceId) && assignable.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (role in assignable) {
+                    // A role they can't give (Ruling R-SR3) shows only where it can be taken away.
+                    for (role in assignable.filter { it.id in held || Permissions.canGive(space, ui.selfId, it) }) {
                         val on = role.id in held
                         Text(
                             (if (on) "✓ " else "") + role.name, color = if (on) roleColor(role.color) else Forge.Muted, fontSize = 13.sp,

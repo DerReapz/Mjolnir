@@ -258,6 +258,26 @@ class ServersTest {
         assertError(createRole(m, sid, "Again"), HttpStatusCode.Forbidden, "missing_permission")
     }
 
+    /** Ruling R-SR3: assigning a role can't hand out (or gain) a permission the manager lacks, even below them. */
+    @Test fun assigningCantEscalate() = relayTest {
+        val a = register("A"); val m = register("M"); val x = register("X")
+        val sid = spaceOf(a, m, x)
+        val mod = newRole(a, sid, "Mod", Permission.MANAGE_ROLES)
+        val kickers = newRole(a, sid, "Kickers", Permission.KICK_MEMBERS) // made by the admin, below Mod
+        val helper = newRole(a, sid, "Helper")
+        grant(a, sid, m, mod.id)
+        assertError(setRoles(m, sid, accountOf(m), mod.id, kickers.id), HttpStatusCode.Forbidden, "missing_permission", "self")
+        assertError(setRoles(m, sid, accountOf(x), kickers.id), HttpStatusCode.Forbidden, "missing_permission", "someone else")
+        assertNull(spaceAs(a, sid).memberRoles[accountOf(x)], "nothing changed")
+        assertEquals(HttpStatusCode.OK, setRoles(m, sid, accountOf(x), helper.id).status, "a role with nothing they lack")
+        // The admin may; and taking such a role away isn't handing anything out.
+        grant(a, sid, x, kickers.id, helper.id)
+        assertEquals(HttpStatusCode.OK, setRoles(m, sid, accountOf(x), helper.id).status)
+        // With the permission themselves, they may give it.
+        grant(a, sid, m, mod.id, kickers.id)
+        assertEquals(HttpStatusCode.OK, setRoles(m, sid, accountOf(x), kickers.id).status)
+    }
+
     @Test fun kickNeedsPermissionAndHierarchy() = relayTest {
         val a = register("A"); val k = register("K"); val peer = register("Peer"); val low = register("Low"); val plain = register("Plain")
         val sid = spaceOf(a, k, peer, low, plain)

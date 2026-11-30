@@ -190,6 +190,11 @@ class ServersClientTest {
         assertEquals(listOf(dndRole, quietRole), Permissions.assignableRoles(asMo, "mo"))
         assertEquals(listOf(modRole, dndRole, quietRole), Permissions.assignableRoles(asAdmin, "ann"))
         assertTrue(Permissions.assignableRoles(asDee, "dee").isEmpty())
+        // Ruling R-SR3: a role carrying a permission Mo lacks can't be given by Mo (only taken away), the admin always may.
+        val deleters = dndRole.copy(id = "r-del", permissions = setOf(Permission.DELETE_MESSAGES))
+        assertFalse(Permissions.canGive(asMo, "mo", deleters))
+        assertTrue(Permissions.canGive(asMo, "mo", dndRole))
+        assertTrue(Permissions.canGive(asAdmin, "ann", deleters))
         assertFalse(Permissions.canEditRole(asMo, "mo", modRole))
         assertTrue(Permissions.canEditRole(asMo, "mo", dndRole))
         assertFalse(Permissions.canEditRole(asAdmin, "ann", adminRole), "the Admin role never changes")

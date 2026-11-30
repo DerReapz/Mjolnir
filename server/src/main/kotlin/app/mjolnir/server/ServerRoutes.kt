@@ -318,6 +318,9 @@ fun Route.serverRoutes(deps: RelayDeps) {
                 val current = ctx.held[target].orEmpty().toSet()
                 val changed = (wanted.toSet() - current) + (current - wanted.toSet())
                 if (changed.any { byId[it]!!.position <= ctx.rank(me) }) return@put call.error(HttpStatusCode.Forbidden, "hierarchy")
+                // Ruling R-SR3: nor hand out (themselves included) a permission they lack through a role made by someone else.
+                val given = (wanted.toSet() - current).flatMapTo(HashSet()) { byId[it]!!.permissions }
+                if (call.refuseEscalation(ctx, me, given)) return@put
             }
             deps.withAccessDiff(ctx.space.id) { store.setMemberRoles(ctx.space.id, target, wanted) }
             spaceChanged(ctx.space.id)

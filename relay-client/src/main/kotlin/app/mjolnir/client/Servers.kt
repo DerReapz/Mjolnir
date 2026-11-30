@@ -79,6 +79,13 @@ object Permissions {
         return space.roles.filter { it.builtIn == null && (isAdmin(space, selfId) || it.position > mine) }.sortedBy { it.position }
     }
 
+    /**
+     * Giving [role] to someone (themselves included): only when it carries no permission [selfId] lacks (Ruling R-SR3);
+     * the admin always may. Taking it away is not limited by this.
+     */
+    fun canGive(space: Space, selfId: String?, role: Role): Boolean =
+        isAdmin(space, selfId) || space.myPermissions.containsAll(role.permissions)
+
     /** Editing or deleting [role]: Manage roles and the role below the editor's highest; the Admin role never changes. */
     fun canEditRole(space: Space, selfId: String?, role: Role): Boolean =
         selfId != null && role.builtIn != BUILT_IN_ADMIN && can(space, Permission.MANAGE_ROLES, selfId) &&
