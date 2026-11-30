@@ -176,6 +176,15 @@ class AccountController(
 
     private fun featuresOf(s: AccountState) = s != AccountState.DeviceMode && accountsMode.serverFeatures
 
+    private val _friendFeatures = MutableStateFlow(friendsOf(_state.value))
+    /**
+     * Whether the apps show friends, DMs, group DMs and calls: a relay of protocol 4 or later ([RelayMode.FRIENDS]) and
+     * not device mode. Starts from the saved mode, like [state]; below it every friend feature is hidden.
+     */
+    val friendFeatures: StateFlow<Boolean> = _friendFeatures.asStateFlow()
+
+    private fun friendsOf(s: AccountState) = s != AccountState.DeviceMode && accountsMode.friendFeatures
+
     private val _notices = MutableStateFlow<List<String>>(emptyList())
     /** One-time notices to show (e.g. [Messages.linkRemoved]); [dismissNotice] removes one. */
     val notices: StateFlow<List<String>> = _notices.asStateFlow()
@@ -204,6 +213,7 @@ class AccountController(
         _state.value = s
         _selfId.value = selfOf(s)
         _serverFeatures.value = featuresOf(s)
+        _friendFeatures.value = friendsOf(s)
         val saved = tokenStore.session()
         val next = when (s) {
             AccountState.DeviceMode -> saved.copy(mode = RelayMode.DEVICE, account = null)
@@ -244,6 +254,7 @@ class AccountController(
         if (mode.hasAccounts) synchronized(lock) {
             accountsMode = mode
             _serverFeatures.value = featuresOf(_state.value)
+            _friendFeatures.value = friendsOf(_state.value)
         }
         if (mode == RelayMode.DEVICE) {
             if (deviceId == null) deviceId = tokenStore.deviceId() ?: quietly { a.me().deviceId }

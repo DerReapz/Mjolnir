@@ -30,6 +30,10 @@ class CatchService(
     private val onVoiceEvent: (RelayEvent) -> Unit = {},
     /** Runs for the events the account side lives on: each (re)connect (which probes the relay's mode) and removed links. */
     private val onAccountEvent: (RelayEvent) -> Unit = {},
+    /** Runs for the friends list's events: friends changed, and each (re)connect. */
+    private val onFriendsEvent: (RelayEvent) -> Unit = {},
+    /** Runs for the call events: ringing, answered, ended and group calls in progress. */
+    private val onCallEvent: (RelayEvent) -> Unit = {},
 ) {
     /** Collects relay events until cancelled; RelayException(UNAUTHORIZED) and any drain failure propagate. */
     suspend fun run() {
@@ -43,7 +47,7 @@ class CatchService(
     private suspend fun collect() {
         api.events().collect { event ->
             when (event) {
-                is RelayEvent.Connected -> { onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event) }
+                is RelayEvent.Connected -> { onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event); onFriendsEvent(event) }
                 is RelayEvent.Disconnected -> onConnectionChange(false)
                 is RelayEvent.DeliveryArrived -> drain()
                 is RelayEvent.PairRequested -> onPairRequest(event)
@@ -60,10 +64,9 @@ class CatchService(
                 is RelayEvent.ChatChanged, is RelayEvent.ChatDeleted, is RelayEvent.ChatInvitesChanged -> onChatEvent(event)
                 is RelayEvent.PresenceChanged -> onChatEvent(event) // the member lists' online dots
                 is RelayEvent.VoiceRoomChanged, is RelayEvent.VoiceRoomDeleted -> onVoiceEvent(event)
-                // Friends have no screen here yet (stage 2, F3).
-                is RelayEvent.FriendsChanged -> Unit
-                // Calls have no screen here yet (stage 2, F3/F4).
-                is RelayEvent.CallRinging, is RelayEvent.CallAnswered, is RelayEvent.CallEnded, is RelayEvent.CallInProgress -> Unit
+                // The friends list, and the DM list (a block hides a DM, an unblock brings it back).
+                is RelayEvent.FriendsChanged -> { onFriendsEvent(event); onChatEvent(event) }
+                is RelayEvent.CallRinging, is RelayEvent.CallAnswered, is RelayEvent.CallEnded, is RelayEvent.CallInProgress -> onCallEvent(event)
             }
         }
     }

@@ -175,9 +175,12 @@ private fun <T> groupByFolder(items: List<T>, path: (T) -> String?, size: (T) ->
     }
 }
 
-/** Open channels hold the whole space: nobody is invited, leaves or hands over ownership; private chats work as before. */
+/**
+ * Open channels hold the whole space: nobody is invited, leaves or hands over ownership; private chats work as before.
+ * Any member leaves a group DM (members add friends there instead of inviting); a DM is never left.
+ */
 fun canInvite(chat: ChatSummary): Boolean = chat.kind == ChatKind.PRIVATE && chat.member
-fun canLeave(chat: ChatSummary): Boolean = chat.kind == ChatKind.PRIVATE && chat.member
+fun canLeave(chat: ChatSummary): Boolean = (chat.kind == ChatKind.PRIVATE || chat.kind == ChatKind.GROUP_DM) && chat.member
 fun canTransferOwner(chat: ChatSummary, selfId: String?): Boolean = chat.kind == ChatKind.PRIVATE && chat.ownerId == selfId
 
 /** Removing a member: the space admin, from a private chat only (everyone in the space is in an open channel). */

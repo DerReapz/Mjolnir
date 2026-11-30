@@ -96,6 +96,8 @@ import app.mjolnir.client.mentionSpans
 import app.mjolnir.client.messageReceipts
 import app.mjolnir.client.Presence
 import app.mjolnir.client.canInvite
+import app.mjolnir.client.chatDisplayName
+import app.mjolnir.client.isDirect
 import app.mjolnir.client.chatSections
 import app.mjolnir.client.canManageRoom
 import app.mjolnir.client.categoryTree
@@ -181,6 +183,12 @@ class ChatsUi(
     val spaces: List<Space> = emptyList(),
     /** The categories collapsed on this PC, by id. */
     val collapsedCategories: Set<String> = emptySet(),
+    /** A relay with friends (protocol 4): DMs and group DMs are listed under "Direct messages", with New DM. */
+    val friends: Boolean = false,
+    /** How a chat is named in the list and its header: a DM by the other person, a group DM by its name or members. */
+    val titleOf: (ChatSummary) -> String = ::chatTitle,
+    /** The group DMs' calls going on, by chat id: their header offers "Call in progress · Join". */
+    val groupCalls: Map<String, app.mjolnir.client.voice.GroupCall> = emptyMap(),
 ) {
     val selected: ChatSummary? get() = chats.firstOrNull { it.id == selectedId }
 
@@ -223,6 +231,12 @@ class ChatsActions(
     val onOverlayChange: (Boolean) -> Unit = {},
     /** A category heading was clicked: collapse or expand it. */
     val onToggleCategory: (String) -> Unit = {},
+    /** "+" by Direct messages: New DM or New group DM. */
+    val onNewDm: () -> Unit = {},
+    /** *Call* in a DM (rings the other person) or *Start call* in a group DM. */
+    val onCall: (ChatSummary) -> Unit = {},
+    /** *Join* on a group DM's call in progress. */
+    val onJoinCall: (ChatSummary) -> Unit = {},
 )
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -331,7 +345,8 @@ fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System
 private fun ChatList(ui: ChatsUi, actions: ChatsActions, now: () -> Long, onNewRoom: (String) -> Unit, onManageRoom: (VoiceRoom) -> Unit) {
     val approvals = ui.invites.filter { it.state == InviteState.PENDING_APPROVAL }
     val invitations = ui.invites.filter { it.state == InviteState.APPROVED }
-    val chatGroups = ui.chats.groupBy { it.spaceId }.mapValues { (_, chats) ->
+    val direct = if (ui.friends) ui.chats.filter(::isDirect).sortedByDescending { it.lastMessage?.sentAtEpochMs ?: 0L } else emptyList()
+    val chatGroups = ui.chats.filter { !isDirect(it) }.groupBy { it.spaceId }.mapValues { (_, chats) ->
         chats.sortedWith(compareByDescending<ChatSummary> { it.lastMessage?.sentAtEpochMs ?: 0L }.thenBy { it.name.lowercase() })
     }
     // Every space with chats, and (on a relay with voice rooms) every space of this device: each has a Voice section.
@@ -345,6 +360,21 @@ private fun ChatList(ui: ChatsUi, actions: ChatsActions, now: () -> Long, onNewR
         }
         for (invite in approvals) ApprovalCard(invite, ui.nicknameOf, actions)
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (ui.friends) {
+                item(key = "direct-messages") {
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { ForgeSectionLabel(Messages.DIRECT_MESSAGES) }
+                        Box(
+                            Modifier.size(24.dp).clip(Forge.buttonShape).semantics { contentDescription = "New DM or group DM" }
+                                .clickable(role = Role.Button, onClick = actions.onNewDm),
+                            contentAlignment = Alignment.Center,
+                        ) { Text("+", style = body(16, ForgeFonts.inter600, Forge.muted)) }
+                    }
+                }
+                items(direct, key = { it.id }) { chat ->
+                    ChatListItem(chat, selected = chat.id == ui.selectedId, unread = ui.unread[chat.id] ?: 0, mention = chat.id in ui.unreadMentions, ui, now, onClick = { actions.onSelect(chat.id) })
+                }
+            }
             for (spaceId in spaceIds) {
                 val chats = chatGroups[spaceId].orEmpty()
                 item(key = "space-$spaceId") {
@@ -417,7 +447,7 @@ private fun ChatListItem(chat: ChatSummary, selected: Boolean, unread: Int, ment
     val last = chat.lastMessage
     val preview = when {
         last == null -> "No messages yet"
-        last.event != null -> Messages.systemLine(last.event!!, ui.nameResolver(last))
+        last.event != null -> Messages.systemLine(last, ui.selfId, ui.nameResolver(last))
         else -> "${ui.nicknameOf(last.author)}: ${Messages.messagePreview(last)}"
     }
     Column(
@@ -428,7 +458,7 @@ private fun ChatListItem(chat: ChatSummary, selected: Boolean, unread: Int, ment
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(chatTitle(chat), Modifier.weight(1f, fill = false), style = body(14, ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ui.titleOf(chat), Modifier.weight(1f, fill = false), style = body(14, ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (lockNote != null) LockIcon(lockNote)
                 if (chat.muted) Text(Messages.MUTED, style = body(11, color = Forge.muted), maxLines = 1)
                 if (!chat.member) {
@@ -555,7 +585,7 @@ private fun Conversation(ui: ChatsUi, actions: ChatsActions) {
                 hint?.let { item(key = "channel-hint") { SystemLine(it) } }
                 items(ui.messages, key = { it.id }) { m ->
                     val event = m.event
-                    if (event != null) SystemLine(Messages.systemLine(event, nameOf))
+                    if (event != null) SystemLine(Messages.systemLine(m, ui.selfId, nameOf))
                     else MessageRow(
                         m, mine = m.author.deviceId == ui.selfId, byAdmin = moderator, ui, actions, onEdit = { editing = it }, onInfo = { info = it },
                         receiptLine = if (m.id == latestOwn?.id) receiptLineOf(m, ui) else "",
@@ -625,8 +655,21 @@ private fun ConversationHeader(chat: ChatSummary, ui: ChatsUi, actions: ChatsAct
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(chatTitle(chat), style = titleStyle(17), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${chat.spaceName} · $count ${if (count == 1) "member" else "members"} · owner: $owner", style = body(12, color = Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(ui.titleOf(chat), style = titleStyle(17), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val line = when (chat.kind) {
+                ChatKind.DM -> Messages.DIRECT_MESSAGE
+                ChatKind.GROUP_DM -> "Group DM · $count ${if (count == 1) "member" else "members"}"
+                else -> "${chat.spaceName} · $count ${if (count == 1) "member" else "members"} · owner: $owner"
+            }
+            Text(line, style = body(12, color = Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (ui.friends && isDirect(chat) && chat.member) {
+            val going = ui.groupCalls[chat.id]
+            when {
+                chat.kind == ChatKind.DM -> ChatButton(Messages.CALL, { actions.onCall(chat) }, tall = true)
+                going != null && ui.voice.active?.roomId != going.roomId -> ChatButton(Messages.CALL_IN_PROGRESS_JOIN, { actions.onJoinCall(chat) }, primary = true, tall = true)
+                going == null -> ChatButton(Messages.START_CALL, { actions.onCall(chat) }, tall = true)
+            }
         }
         if (canInvite(chat)) ChatButton(Messages.INVITE, actions.onInvite, tall = true)
         Box(
@@ -808,7 +851,7 @@ private fun Composer(chat: ChatSummary, editing: ChatMessage?, ui: ChatsUi, acti
                         .border(1.dp, Forge.border, Forge.inputShape).padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (text.isEmpty()) Text(Messages.messageChat(chat.name), style = body(14, color = Forge.muted), maxLines = 1)
+                    if (text.isEmpty()) Text(Messages.messageChat(ui.titleOf(chat).removePrefix("# ")), style = body(14, color = Forge.muted), maxLines = 1)
                     inner()
                 }
             },
@@ -845,6 +888,8 @@ private fun MentionPicker(candidates: List<Peer>, nicknameOf: (Peer) -> String, 
 // ---- the stateful tab ----
 
 private sealed interface ChatDialog {
+    data object NewDm : ChatDialog
+    data object AddPeople : ChatDialog
     data object Settings : ChatDialog
     data object Invite : ChatDialog
     data object NewChat : ChatDialog
@@ -878,6 +923,9 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
     val voiceActive by c.voice.active.collectAsState()
     val voiceNotice by c.voiceNotice.collectAsState()
     val receipts by remember(id) { id?.let(c.chats::receipts) ?: MutableStateFlow(emptyList()) }.collectAsState()
+    val friendFeatures by c.friendFeatures.collectAsState()
+    val friendsView by c.friends.view.collectAsState()
+    val groupCalls by c.calls.groupCalls.collectAsState()
     var dialog by remember { mutableStateOf<ChatDialog?>(null) }
     var conversationOverlay by remember { mutableStateOf(false) }
     // Ctrl+V sends files to the open chat only while no dialog or viewer covers it (MainWindow asks chatPasteTarget).
@@ -885,8 +933,13 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
     DisposableEffect(c) { onDispose { c.chatOverlayOpen = false } }
     val nicknameOf = { p: Peer -> nicknames.nicknameOr(p.deviceId, p.name) }
     val adminSpaceIds = spaces.filter { it.adminId == selfId }.mapTo(HashSet()) { it.id }
+    // A DM is named by the other person, a group DM by its name or members (cached with each chat's sync).
+    val titleOf = { chat: ChatSummary ->
+        if (isDirect(chat)) chatDisplayName(chat, if (chat.id == id) members else c.chats.members(chat.id).value, selfId, nicknameOf) else chatTitle(chat)
+    }
 
     LaunchedEffect(Unit) { c.chats.refresh(); c.chats.refreshInvites(); c.spaces.refresh() }
+    LaunchedEffect(friendFeatures) { if (friendFeatures) c.friends.refresh() }
     // The chat on screen is open: its messages are read, and do not notify.
     DisposableEffect(id, showing) { // a minimised window shows nothing: not open, not read
         if (id != null && showing) c.chats.openChat.value = id
@@ -924,6 +977,9 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
         onDismissSend = c.chats::dismissSend,
         onOverlayChange = { conversationOverlay = it },
         onToggleCategory = c::toggleCategory,
+        onNewDm = { dialog = ChatDialog.NewDm },
+        onCall = { chat -> c.callChat(chat, titleOf(chat)) },
+        onJoinCall = { chat -> c.joinGroupCall(chat.id, titleOf(chat)) },
         voice = VoiceActions(
             onJoin = c::joinVoice, onLeave = c.voice::leave, onMute = c.voice::setMuted, onTalking = c.voice::setTalking,
             onOpenMic = c.voice::setOpenMic, onCreateRoom = c::createVoiceRoom, onRename = { r, n -> c.renameVoiceRoom(r.id, n) }, onDelete = { c.deleteVoiceRoom(it.id) }, onDismissNotice = c::dismissVoiceNotice, onVoiceSettings = onVoiceSettings,
@@ -938,12 +994,18 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
                 overlayOpen = dialog != null, presence = presence,
                 voice = VoiceUi(voiceSupported, spaces, voiceRooms, voiceActive, voiceNotice),
                 servers = serverFeatures, spaces = spaces, collapsedCategories = config.collapsedCategories,
+                friends = friendFeatures, titleOf = titleOf, groupCalls = groupCalls,
             ),
             actions,
         )
         val close = { dialog = null }
         when (dialog) {
             null -> {}
+            ChatDialog.NewDm -> NewDmDialog(friendsView.friends, nicknameOf, onCreate = { people, name -> c.startDirect(people, name); close() }, onClose = close)
+            ChatDialog.AddPeople -> if (selected != null) {
+                val inChat = members.mapTo(HashSet()) { it.deviceId }
+                AddPeopleDialog(friendsView.friends.filter { it.deviceId !in inChat }, nicknameOf, onAdd = { c.addToGroupDm(selected.id, it); close() }, onClose = close)
+            }
             ChatDialog.NewChat -> NewChatDialog(
                 spaces, onCreate = { space, name -> c.createChat(space, name); close() }, onCreateChannel = { space, name -> c.createChannel(space, name); close() },
                 canMakeChannel = { Permissions.canCreateChannels(it, selfId) }, onClose = close,
@@ -970,9 +1032,11 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
                             onDelete = { run { deleteChat(selected.id) }; close() },
                             onApprove = { i -> run { approveInvite(i.id) } },
                             onDeny = { i -> run { denyInvite(i.id) } },
+                            onAddPeople = { dialog = ChatDialog.AddPeople },
                         ),
                         presence = presence,
                         space = spaces.firstOrNull { it.id == selected.spaceId },
+                        title = titleOf(selected),
                     ),
                     onClose = close,
                 )

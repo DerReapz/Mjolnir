@@ -31,6 +31,12 @@ import app.mjolnir.protocol.RenameSpaceRequest
 import app.mjolnir.protocol.RoomResponse
 import app.mjolnir.protocol.RoomStatus
 import app.mjolnir.protocol.Space
+import app.mjolnir.protocol.AddGroupDmMemberRequest
+import app.mjolnir.protocol.CallResponse
+import app.mjolnir.protocol.CreateDmRequest
+import app.mjolnir.protocol.CreateGroupDmRequest
+import app.mjolnir.protocol.FriendsView
+import app.mjolnir.protocol.SendFriendRequest
 import app.mjolnir.protocol.TransferAdminRequest
 import app.mjolnir.protocol.Delivery
 import app.mjolnir.protocol.DeviceKind
@@ -555,6 +561,28 @@ class RelayClient(
     override suspend fun messageReceipts(chatId: String, msgId: String): List<MessageReceipt> = callBody {
         http.get("$base/v1/chats/$chatId/messages/$msgId/receipts") { auth() }
     }
+
+    override suspend fun friends(): FriendsView = callBody { http.get("$base/v1/friends") { auth() } }
+    override suspend fun sendFriendRequest(username: String): FriendsView = callBody {
+        http.post("$base/v1/friends/requests") { auth(); jsonBody(SendFriendRequest(username)) }
+    }
+    override suspend fun acceptFriendRequest(requestId: String): FriendsView = callBody { http.post("$base/v1/friends/requests/$requestId/accept") { auth() } }
+    override suspend fun declineFriendRequest(requestId: String): FriendsView = callBody { http.post("$base/v1/friends/requests/$requestId/decline") { auth() } }
+    override suspend fun cancelFriendRequest(requestId: String): FriendsView = callBody { http.delete("$base/v1/friends/requests/$requestId") { auth() } }
+    override suspend fun unfriend(personId: String): FriendsView = callBody { http.delete("$base/v1/friends/$personId") { auth() } }
+    override suspend fun block(personId: String): FriendsView = callBody { http.put("$base/v1/blocks/$personId") { auth() } }
+    override suspend fun unblock(personId: String): FriendsView = callBody { http.delete("$base/v1/blocks/$personId") { auth() } }
+    override suspend fun dms(): List<ChatSummary> = callBody { http.get("$base/v1/dms") { auth() } }
+    override suspend fun openDm(personId: String): ChatSummary = callBody { http.post("$base/v1/dms") { auth(); jsonBody(CreateDmRequest(personId)) } }
+    override suspend fun createGroupDm(personIds: List<String>, name: String?): ChatSummary = callBody {
+        http.post("$base/v1/group-dms") { auth(); jsonBody(CreateGroupDmRequest(personIds, name)) }
+    }
+    override suspend fun addGroupDmMember(chatId: String, personId: String): ChatSummary = callBody {
+        http.put("$base/v1/group-dms/$chatId/members") { auth(); jsonBody(AddGroupDmMemberRequest(personId)) }
+    }
+    override suspend fun startCall(chatId: String): CallResponse = callBody { http.post("$base/v1/chats/$chatId/call") { auth() } }
+    override suspend fun acceptCall(chatId: String): CallResponse = callBody { http.post("$base/v1/chats/$chatId/call/accept") { auth() } }
+    override suspend fun declineCall(chatId: String) { call { http.post("$base/v1/chats/$chatId/call/decline") { auth() } } }
 
     override suspend fun voiceRooms(spaceId: String): List<VoiceRoom> = callBody { http.get("$base/v1/spaces/$spaceId/voice-rooms") { auth() } }
 

@@ -110,6 +110,10 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
     val inCall by c.voice.active.collectAsState()
     val accountState by c.account.state.collectAsState()
     val myDevices by c.myDevices.collectAsState()
+    val friendFeatures by c.friendFeatures.collectAsState()
+    val friendsView by c.friends.view.collectAsState()
+    val nicknames by c.nicknames.changes.collectAsState()
+    LaunchedEffect(friendFeatures) { if (friendFeatures) c.friends.refresh() }
     var accountMessage by remember { mutableStateOf<String?>(null) }
     val signedIn = accountState as? AccountState.SignedIn
     LaunchedEffect(signedIn != null) { if (signedIn != null) c.loadMyDevices() }
@@ -184,6 +188,11 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
                     )
                 }
             },
+            privacyCard = if (!friendFeatures) null else {
+                {
+                    PrivacySection(friendsView.blocked, nicknameOf = { p -> nicknames.nicknameOr(p.deviceId, p.name) }, onUnblock = { c.unblock(it.deviceId) }, heading = false)
+                }
+            },
             voiceCard = {
                 VoiceSettingsCard(
                     settings = config.voice, status = voiceStatus, mics = mics, speakers = speakers, micCheck = micLevels,
@@ -228,6 +237,8 @@ fun SettingsTabContent(
     onCheckUpdates: () -> Unit = {},
     /** The Voice card, under the others; it applies at once, not with Save. */
     voiceCard: (@Composable () -> Unit)? = null,
+    /** *Privacy* (the people blocked, with *Unblock*) on a relay with friends; it applies at once, not with Save. */
+    privacyCard: (@Composable () -> Unit)? = null,
     /** The Account card ([AccountSection]), first, while signed in to an accounts relay; it applies at once, not with Save. */
     accountCard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -280,6 +291,7 @@ fun SettingsTabContent(
                 }
             }
             voiceCard?.invoke()
+            privacyCard?.let { card -> SettingsCard(Messages.PRIVACY, Modifier.fillMaxWidth()) { card() } }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val small = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted)

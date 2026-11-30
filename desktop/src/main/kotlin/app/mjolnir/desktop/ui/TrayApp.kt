@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +56,7 @@ fun ApplicationScope.TrayApp(c: AppController, incoming: Flow<List<String>> = em
     val tooltip = trayTooltip(idleTooltip, voiceActive?.roomName)
     val pairRequest by c.pairRequest.collectAsState()
     val update by c.updateState.collectAsState()
+    val ringing by c.calls.ringing.collectAsState()
     val icon = remember { loadIcon() }
 
     // First run without a relay address: open straight on Settings. A Start menu launch shows the window; sign-in ([background]) stays in the tray.
@@ -107,6 +109,8 @@ fun ApplicationScope.TrayApp(c: AppController, incoming: Flow<List<String>> = em
         )
     }
     pairRequest?.let { PairRequestDialog(c, it, icon) }
+    // Each call ringing here: its card in a window of its own (the tray notification came with the ring).
+    for (call in ringing) key(call.chatId) { RingingWindow(c, call, nicknames.nicknameOr(call.from.deviceId, call.from.name), icon) }
 }
 
 /** The tray tooltip: `In voice: {room}` while in a voice room (sending progress shows only when not in one), else [idle]. */

@@ -258,6 +258,48 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
         chats.values.filter { it.spaceId == spaceId }.map { it.id }.forEach(::drop)
     }
 
+    // ---- DMs and group DMs (no space; members only) ----
+
+    /** Test setup: the DM of the viewer and [other] (the one there is, or a new one at rev 0). */
+    fun addDm(other: Peer): String =
+        chats.values.firstOrNull { it.kind == ChatKind.DM && it.members.map { m -> m.deviceId }.toSet() == setOf(meId, other.deviceId) }?.id
+            ?: Chat("chat-${++nextChat}", "", "", "", mutableListOf(api.me, other), kind = ChatKind.DM).also { chats[it.id] = it }.id
+
+    /** Test setup: a group DM of the viewer and [others], named [name] ("" while unnamed). */
+    fun addGroupDm(others: List<Peer>, name: String = ""): String =
+        Chat("chat-${++nextChat}", "", name, "", (listOf(api.me) + others).distinctBy { it.deviceId }.toMutableList(), kind = ChatKind.GROUP_DM)
+            .also { chats[it.id] = it }.id
+
+    fun dms(): List<ChatSummary> = chats.values.filter { it.spaceId.isEmpty() && isMember(it, meId) }.map(::summary)
+
+    private fun friend(id: String): Peer = api.friendList.firstOrNull { it.deviceId == id } ?: throw err(RelayErrorKind.NOT_PAIRED, "not_friends")
+
+    fun openDm(personId: String): ChatSummary = summary(chats.getValue(addDm(friend(personId))))
+
+    fun createGroupDm(personIds: List<String>, name: String?): ChatSummary {
+        val others = personIds.distinct() - meId
+        if (others.size + 1 < Limits.MIN_GROUP_DM_PEOPLE) throw err(RelayErrorKind.INVALID, "too_few_people")
+        if (others.size + 1 > Limits.MAX_GROUP_DM_PEOPLE) throw err(RelayErrorKind.INVALID, "group_full")
+        return summary(chats.getValue(addGroupDm(others.map(::friend), name?.let(::validName).orEmpty())))
+    }
+
+    fun addGroupDmMember(chatId: String, personId: String): ChatSummary {
+        val chat = chats[chatId]?.takeIf { it.kind == ChatKind.GROUP_DM && isMember(it, meId) } ?: throw notFound
+        val peer = friend(personId)
+        if (isMember(chat, personId)) throw err(RelayErrorKind.ALREADY_SENT, "already_member")
+        if (chat.members.size >= Limits.MAX_GROUP_DM_PEOPLE) throw err(RelayErrorKind.ALREADY_SENT, "group_full")
+        chat.members += peer
+        record(chat, meId, ChatEvent.MemberJoined(personId)); changed(chat)
+        return summary(chat)
+    }
+
+    /** A DM takes posts only while the two are friends (the relay's 403 `not_friends`). */
+    private fun mayPost(chat: Chat) {
+        if (chat.kind == ChatKind.DM && chat.members.any { m -> m.deviceId != meId && api.friendList.none { it.deviceId == m.deviceId } }) {
+            throw err(RelayErrorKind.NOT_PAIRED, "not_friends")
+        }
+    }
+
     // ---- The relay API ----
 
     fun list(spaceId: String): List<ChatSummary> {
@@ -423,6 +465,7 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
         limited()
         val a = access(chatId)
         if (!a.isMember) throw err(RelayErrorKind.NOT_PAIRED, "not_member")
+        mayPost(a.chat)
         val body = if (attachments.isEmpty() || !raw.isNullOrBlank()) text(raw.orEmpty()) else null
         if (attachments.size > Limits.MAX_ATTACHMENTS_PER_MESSAGE) throw err(RelayErrorKind.INVALID, "too_many_attachments")
         val ids = mentionsOf(a.chat, mentions)

@@ -55,6 +55,8 @@ class ChatSettingsActions(
     val onDeny: (ChatInvite) -> Unit = {},
     /** *Mute* (true) or *Unmute* (false) this chat. */
     val onMute: (Boolean) -> Unit = {},
+    /** A group DM's *Add people*: friends of this person not in it yet. */
+    val onAddPeople: () -> Unit = {},
 )
 
 /**
@@ -73,6 +75,8 @@ class ChatSettings(
     val presence: Map<String, Presence> = emptyMap(),
     /** The chat's space: on a relay with servers, Manage channels also renames and deletes open channels. */
     val space: app.mjolnir.protocol.Space? = null,
+    /** The chat as named on this device (a DM by the other person, a group DM by its name or members). */
+    val title: String = chat.name,
 )
 
 private sealed interface Mode {
@@ -95,7 +99,9 @@ fun ChatSettingsDialog(s: ChatSettings, onClose: () -> Unit) {
     val chat = s.chat
     var mode by remember { mutableStateOf<Mode>(Mode.Main) }
     val owner = chat.ownerId == s.selfId
-    val canDelete = canManage(chat, s.selfId, s.isSpaceAdmin) || canManage(chat, s.selfId, s.space)
+    val direct = chat.kind == ChatKind.DM || chat.kind == ChatKind.GROUP_DM
+    // A DM or group DM has no owner and can't be deleted; any member renames a group DM.
+    val canDelete = !direct && (canManage(chat, s.selfId, s.isSpaceAdmin) || canManage(chat, s.selfId, s.space))
     val soleOwner = owner && s.members.isNotEmpty() && s.members.all { it.deviceId == s.selfId }
     val canLeave = canLeave(chat) && !soleOwner
     ForgeModal(onDismiss = onClose, maxWidth = 460.dp) {
@@ -126,12 +132,17 @@ fun ChatSettingsDialog(s: ChatSettings, onClose: () -> Unit) {
 private fun Main(s: ChatSettings, owner: Boolean, canLeave: Boolean, canDelete: Boolean, soleOwner: Boolean, onClose: () -> Unit, setMode: (Mode) -> Unit) {
     val chat = s.chat
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(chat.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(s.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         ForgeTextButton("Close", muted = true, onClick = onClose)
     }
     val channel = chat.kind == ChatKind.OPEN
     Text(
-        if (channel) Messages.channelHint(chat.spaceName) else "${chat.spaceName} · private chat · only members and the space admin can see it",
+        when {
+            channel -> Messages.channelHint(chat.spaceName)
+            chat.kind == ChatKind.DM -> Messages.DIRECT_MESSAGE
+            chat.kind == ChatKind.GROUP_DM -> "Group DM · only its members can see it"
+            else -> "${chat.spaceName} · private chat · only members and the space admin can see it"
+        },
         style = small(12, Forge.muted),
     )
     val now = rememberMinuteClock(System::currentTimeMillis)
@@ -174,10 +185,11 @@ private fun Main(s: ChatSettings, owner: Boolean, canLeave: Boolean, canDelete: 
         }
     }
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (canDelete) ChatButton(Messages.RENAME_CHAT, { setMode(Mode.Renaming) }, tall = true)
+        if (canDelete || (chat.kind == ChatKind.GROUP_DM && chat.member)) ChatButton(Messages.RENAME_CHAT, { setMode(Mode.Renaming) }, tall = true)
+        if (chat.kind == ChatKind.GROUP_DM && chat.member) ChatButton(Messages.ADD_PEOPLE, { onClose(); s.actions.onAddPeople() }, tall = true)
         if (chat.member) ChatButton(if (chat.muted) Messages.UNMUTE else Messages.MUTE, { s.actions.onMute(!chat.muted) }, tall = true)
         if (canLeave(chat) && !soleOwner) {
-            ChatButton(Messages.LEAVE_CHAT, { setMode(Mode.Confirm("Leave ${chat.name}?", Messages.LEAVE_CHAT) { s.actions.onLeave() }) }, enabled = !owner, tall = true)
+            ChatButton(Messages.LEAVE_CHAT, { setMode(Mode.Confirm("Leave ${s.title}?", Messages.LEAVE_CHAT) { s.actions.onLeave() }) }, enabled = !owner, tall = true)
         }
         Box(Modifier.weight(1f))
         if (canDelete) ChatButton(Messages.DELETE_CHAT, {

@@ -37,6 +37,8 @@ import app.mjolnir.protocol.InviteCode
 import app.mjolnir.protocol.Role
 import app.mjolnir.protocol.UpdateRoleRequest
 import app.mjolnir.protocol.Access
+import app.mjolnir.protocol.CallResponse
+import app.mjolnir.protocol.FriendsView
 import app.mjolnir.client.voice.VoiceLink
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -192,6 +194,35 @@ interface RelayApi {
     suspend fun setIdle(idle: Boolean, lastActiveAtMs: Long? = null)
     /** The shareable link of invite [code] on this relay (`https://{relay}/i/{code}`), or null when there is no relay address. */
     fun inviteLink(code: String): String? = null
+
+    // ---- Friends, DMs and calls (a relay of protocol 4 or later: [RelayMode.FRIENDS]). Errors carry the relay's code as
+    // the message (no_such_user, already_friends, not_friends, group_full, too_many_friends, ...; see [Messages.friendError]).
+    // Every id is a person id. Each friends call answers the caller's fresh [FriendsView].
+
+    suspend fun friends(): FriendsView
+    /** Asks the person with [username] to be friends (a request they sent you is accepted instead). */
+    suspend fun sendFriendRequest(username: String): FriendsView
+    suspend fun acceptFriendRequest(requestId: String): FriendsView
+    suspend fun declineFriendRequest(requestId: String): FriendsView
+    /** The sender takes back request [requestId]. */
+    suspend fun cancelFriendRequest(requestId: String): FriendsView
+    suspend fun unfriend(personId: String): FriendsView
+    /** Blocks [personId]: the friendship and requests both ways go. */
+    suspend fun block(personId: String): FriendsView
+    suspend fun unblock(personId: String): FriendsView
+    /** This person's DMs and group DMs, newest activity first. */
+    suspend fun dms(): List<ChatSummary>
+    /** The DM with friend [personId]: the one there is, or a new one (403 `not_friends` otherwise). */
+    suspend fun openDm(personId: String): ChatSummary
+    /** A group DM of the caller and [personIds] (their friends; 3–10 people in all); [name] null leaves it unnamed. */
+    suspend fun createGroupDm(personIds: List<String>, name: String? = null): ChatSummary
+    /** Any member adds a friend of theirs to group DM [chatId] (409 `group_full` at 10). */
+    suspend fun addGroupDmMember(chatId: String, personId: String): ChatSummary
+    /** Starts the call of DM or group DM [chatId] (a DM rings the other person), or answers the one going on. */
+    suspend fun startCall(chatId: String): CallResponse
+    /** Answers the DM call ringing for this person in [chatId] (404 `no_call` once it isn't); then join its room. */
+    suspend fun acceptCall(chatId: String): CallResponse
+    suspend fun declineCall(chatId: String)
 
     // ---- Chats. Errors carry the relay's code as the exception message (not_owner, too_long, 429 as RATE_LIMITED, ...). ----
 

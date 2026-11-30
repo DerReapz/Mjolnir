@@ -106,6 +106,9 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
     val relayTooOld by c.relayTooOld.collectAsState()
     val accountState by c.account.state.collectAsState()
     val accountNotices by c.account.notices.collectAsState()
+    val friendFeatures by c.friendFeatures.collectAsState()
+    val pendingFriends by c.friends.pendingCount.collectAsState()
+    val outgoingCall by c.calls.outgoing.collectAsState()
     var pairOnOpen by remember { mutableStateOf(false) } // the Send tab's *Pair a device* opens Devices with pairing started
     val scope = rememberCoroutineScope()
     val previews = remember { mutableStateMapOf<String, ItemPreview>() }
@@ -197,11 +200,17 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
             Column(Modifier.fillMaxSize()) {
                 UpdateBanner(update, relayTooOld, onInstall = { c.installUpdate() }) // runs in the controller's scope
                 for (notice in accountNotices) NoticeStrip(notice, onClose = { c.account.dismissNotice(notice) })
+                outgoingCall?.let { OutgoingCallStrip(it, onHangUp = c.calls::hangUp) } // "Calling {name}…" while it rings
                 // On an accounts relay, not signed in (or a PIN to change after a reset): that screen instead of the app.
                 if (accountState is AccountState.SignedOut || accountState is AccountState.MustChangePin) {
                     Box(Modifier.fillMaxWidth().weight(1f)) { SignInGate(c, accountState) }
                 } else Row(Modifier.fillMaxWidth().weight(1f).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)) {
-                    Sidebar(selected = tab, relayStatus = relayStatus.label, guestBadge = guestLeft, onSelect = onTab, chatsBadge = chatUnread.values.sum())
+                    // Below protocol 4 there is no Friends tab; one left open on it falls back to Chats.
+                    LaunchedEffect(friendFeatures, tab) { if (!friendFeatures && tab == MainTab.FRIENDS) onTab(MainTab.CHATS) }
+                    Sidebar(
+                        selected = tab, relayStatus = relayStatus.label, guestBadge = guestLeft, onSelect = onTab, chatsBadge = chatUnread.values.sum(),
+                        friends = friendFeatures, friendsBadge = pendingFriends,
+                    )
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (tab) {
                             MainTab.SEND -> SendTabContent(
@@ -226,6 +235,7 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
                                 guestLeft = guestLeft,
                             )
                             MainTab.CHATS -> ChatsTab(c, parent = awtWindow, onVoiceSettings = { onTab(MainTab.SETTINGS) })
+                            MainTab.FRIENDS -> FriendsTab(c)
                             MainTab.RECEIVED -> ReceivedTab(c)
                             MainTab.DEVICES -> DevicesTab(c, openPairing = pairOnOpen, onPairingOpened = { pairOnOpen = false })
                             MainTab.SETTINGS -> SettingsTab(c, parent = awtWindow)
@@ -334,6 +344,7 @@ private class NavItem(val tab: MainTab, val label: String, val icon: List<String
 private val NAV = listOf(
     NavItem(MainTab.SEND, "Send", listOf("M22 2L11 13", "M22 2l-7 20-4-9-9-4z")),
     NavItem(MainTab.CHATS, "Chats", listOf("M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z")),
+    NavItem(MainTab.FRIENDS, Messages.FRIENDS, listOf("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8z", "M22 21v-2a4 4 0 0 0-3-3.9", "M16 3.1a4 4 0 0 1 0 7.8")),
     NavItem(MainTab.GUEST, "Guest room", listOf("M3 21V8l9-5 9 5v13", "M9 21v-7h6v7")),
     NavItem(MainTab.RECEIVED, "Received", listOf("M12 3v12", "M7 10l5 5 5-5", "M4 21h16")),
     NavItem(MainTab.DEVICES, "Devices", listOf("M3 4h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M18 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z", "M6 18h6")),
@@ -356,9 +367,16 @@ internal fun ForgeIcon(paths: List<String>, tint: Color, size: Dp) {
     }
 }
 
-/** 208 px sidebar: wordmark, nav items, relay status. The Guest room item carries [guestBadge] (the room's countdown) while a room is open; Chats carries [chatsBadge], the unread total. */
+/**
+ * 208 px sidebar: wordmark, nav items, relay status. The Guest room item carries [guestBadge] (the room's countdown) while a
+ * room is open; Chats carries [chatsBadge], the unread total. Friends shows only with [friends] (protocol 4), carrying
+ * [friendsBadge], the requests waiting on this person.
+ */
 @Composable
-fun Sidebar(selected: MainTab, relayStatus: String, guestBadge: String?, onSelect: (MainTab) -> Unit, chatsBadge: Int = 0) {
+fun Sidebar(
+    selected: MainTab, relayStatus: String, guestBadge: String?, onSelect: (MainTab) -> Unit, chatsBadge: Int = 0,
+    friends: Boolean = false, friendsBadge: Int = 0,
+) {
     Column(
         Modifier.width(208.dp).fillMaxHeight().background(Forge.panel)
             .drawBehind { drawLine(Forge.border, Offset(size.width, 0f), Offset(size.width, size.height), 1.dp.toPx()) }
@@ -370,6 +388,7 @@ fun Sidebar(selected: MainTab, relayStatus: String, guestBadge: String?, onSelec
             Text("MJOLNIR", style = TextStyle(fontFamily = ForgeFonts.grotesk700, fontSize = 18.sp, letterSpacing = 0.5.sp, color = Forge.text))
         }
         for (item in NAV) {
+            if (item.tab == MainTab.FRIENDS && !friends) continue
             if (item.tab == MainTab.SETTINGS) Spacer(Modifier.weight(1f))
             val active = item.tab == selected
             val tint = if (active) Forge.accent else Forge.muted
@@ -383,6 +402,7 @@ fun Sidebar(selected: MainTab, relayStatus: String, guestBadge: String?, onSelec
                 Text(item.label, style = TextStyle(fontFamily = if (active) ForgeFonts.inter600 else ForgeFonts.inter400, fontSize = 14.sp, color = tint), modifier = Modifier.weight(1f))
                 if (item.tab == MainTab.GUEST && guestBadge != null) ForgeBadge(guestBadge)
                 if (item.tab == MainTab.CHATS && chatsBadge > 0) ForgeBadge(chatsBadge.toString()) // all chats' unread messages
+                if (item.tab == MainTab.FRIENDS && friendsBadge > 0) ForgeBadge(friendsBadge.toString()) // friend requests to answer
             }
         }
         Row(Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -315,7 +315,7 @@ class ServersClientTest {
         assertEquals(RelayMode.DEVICE, probeRelayMode(http("""{"version":"1.0.150"}"""), "https://r"))
         assertEquals(RelayMode.ACCOUNTS, probeRelayMode(http("""{"version":"1.0.200","protocol":2}"""), "https://r"))
         assertEquals(RelayMode.SERVERS, probeRelayMode(http("""{"version":"1.0.300","protocol":3}"""), "https://r"))
-        assertEquals(RelayMode.SERVERS, probeRelayMode(http("""{"version":"1.0.400","protocol":4}"""), "https://r"))
+        assertEquals(RelayMode.FRIENDS, probeRelayMode(http("""{"version":"1.0.400","protocol":4}"""), "https://r")) // friends too (still servers)
         assertFalse(RelayMode.DEVICE.serverFeatures)
         assertFalse(RelayMode.ACCOUNTS.serverFeatures)
         assertTrue(RelayMode.SERVERS.serverFeatures)

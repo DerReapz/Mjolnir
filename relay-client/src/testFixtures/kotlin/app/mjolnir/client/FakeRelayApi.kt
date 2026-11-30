@@ -506,6 +506,77 @@ class FakeRelayApi : RelayApi {
     override suspend fun markChatSeen(chatId: String, rev: Long) { check(); chatState.markSeen(chatId, rev) }
     override suspend fun messageReceipts(chatId: String, msgId: String) = run { check(); chatState.messageReceipts(chatId, msgId) }
 
+    // ---- Friends, DMs and calls ----
+
+    /** The viewer's friends, requests and blocks: what [friends] answers. */
+    val friendList = mutableListOf<Peer>()
+    val incomingRequests = mutableListOf<app.mjolnir.protocol.FriendRequest>()
+    val outgoingRequests = mutableListOf<app.mjolnir.protocol.FriendRequest>()
+    val blockedList = mutableListOf<Peer>()
+    /** People who accept friend requests, by username. */
+    val people = mutableMapOf<String, Peer>()
+    /** How many times [friends] and [dms] were asked. */
+    var friendCalls = 0
+        private set
+    var dmListCalls = 0
+        private set
+    /** `(action, chatId)` of every call action: "start", "accept", "decline". */
+    val callActions = mutableListOf<Pair<String, String>>()
+    private var nextRequest = 0
+
+    /** Test setup: [peer] is a friend of the viewer. */
+    fun addFriend(peer: Peer) { friendList += peer }
+    /** Test setup: [from] asks the viewer to be friends. */
+    fun requestFrom(from: Peer): app.mjolnir.protocol.FriendRequest =
+        app.mjolnir.protocol.FriendRequest("fr-${++nextRequest}", from, me, 0).also { incomingRequests += it }
+
+    private fun view() = app.mjolnir.protocol.FriendsView(friendList.toList(), incomingRequests.toList(), outgoingRequests.toList(), blockedList.toList())
+
+    override suspend fun friends(): app.mjolnir.protocol.FriendsView { check(); friendCalls++; return view() }
+    override suspend fun sendFriendRequest(username: String): app.mjolnir.protocol.FriendsView {
+        check()
+        val to = people[username] ?: throw err(RelayErrorKind.NOT_FOUND, "no_such_user")
+        if (friendList.any { it.deviceId == to.deviceId }) throw err(RelayErrorKind.ALREADY_SENT, "already_friends")
+        val theirs = incomingRequests.firstOrNull { it.from.deviceId == to.deviceId }
+        if (theirs != null) { incomingRequests -= theirs; friendList += to }
+        else if (outgoingRequests.none { it.to.deviceId == to.deviceId }) outgoingRequests += app.mjolnir.protocol.FriendRequest("fr-${++nextRequest}", me, to, 0)
+        return view()
+    }
+    override suspend fun acceptFriendRequest(requestId: String): app.mjolnir.protocol.FriendsView {
+        check()
+        val r = incomingRequests.firstOrNull { it.id == requestId } ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
+        incomingRequests -= r; friendList += r.from
+        return view()
+    }
+    override suspend fun declineFriendRequest(requestId: String): app.mjolnir.protocol.FriendsView {
+        check(); if (!incomingRequests.removeAll { it.id == requestId }) throw err(RelayErrorKind.NOT_FOUND, "not_found"); return view()
+    }
+    override suspend fun cancelFriendRequest(requestId: String): app.mjolnir.protocol.FriendsView {
+        check(); if (!outgoingRequests.removeAll { it.id == requestId }) throw err(RelayErrorKind.NOT_FOUND, "not_found"); return view()
+    }
+    override suspend fun unfriend(personId: String): app.mjolnir.protocol.FriendsView {
+        check(); if (!friendList.removeAll { it.deviceId == personId }) throw err(RelayErrorKind.NOT_FOUND, "not_found"); return view()
+    }
+    override suspend fun block(personId: String): app.mjolnir.protocol.FriendsView {
+        check()
+        val who = (friendList + incomingRequests.map { it.from } + outgoingRequests.map { it.to } + people.values).firstOrNull { it.deviceId == personId }
+            ?: throw err(RelayErrorKind.NOT_FOUND, "no_such_user")
+        friendList.removeAll { it.deviceId == personId }
+        incomingRequests.removeAll { it.from.deviceId == personId }; outgoingRequests.removeAll { it.to.deviceId == personId }
+        if (blockedList.none { it.deviceId == personId }) blockedList += who
+        return view()
+    }
+    override suspend fun unblock(personId: String): app.mjolnir.protocol.FriendsView {
+        check(); if (!blockedList.removeAll { it.deviceId == personId }) throw err(RelayErrorKind.NOT_FOUND, "not_found"); return view()
+    }
+    override suspend fun dms(): List<ChatSummary> { check(); dmListCalls++; return chatState.dms() }
+    override suspend fun openDm(personId: String): ChatSummary { check(); return chatState.openDm(personId) }
+    override suspend fun createGroupDm(personIds: List<String>, name: String?): ChatSummary { check(); return chatState.createGroupDm(personIds, name) }
+    override suspend fun addGroupDmMember(chatId: String, personId: String): ChatSummary { check(); return chatState.addGroupDmMember(chatId, personId) }
+    override suspend fun startCall(chatId: String): app.mjolnir.protocol.CallResponse { check(); callActions += "start" to chatId; return app.mjolnir.protocol.CallResponse("call-$chatId") }
+    override suspend fun acceptCall(chatId: String): app.mjolnir.protocol.CallResponse { check(); callActions += "accept" to chatId; return app.mjolnir.protocol.CallResponse("call-$chatId") }
+    override suspend fun declineCall(chatId: String) { check(); callActions += "decline" to chatId }
+
     /** In-memory voice rooms by space, in creation order. */
     val voiceRoomsBySpace: MutableMap<String, MutableList<VoiceRoom>> = mutableMapOf()
     /** While true, [voiceRooms] answers like a relay without voice rooms (a bare 404). */

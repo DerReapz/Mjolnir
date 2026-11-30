@@ -53,6 +53,10 @@ import app.mjolnir.client.guestRoomSecretStore
 import app.mjolnir.client.sendInBatches
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Peer
+import app.mjolnir.protocol.ChatSummary
+import app.mjolnir.client.FriendsController
+import app.mjolnir.client.voice.CallController
+import app.mjolnir.client.voice.IncomingCall
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.SpaceRef
@@ -113,7 +117,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
 /** Tabs of the main window. */
-enum class MainTab { SEND, CHATS, GUEST, RECEIVED, DEVICES, SETTINGS }
+enum class MainTab { SEND, CHATS, FRIENDS, GUEST, RECEIVED, DEVICES, SETTINGS }
 
 /** The sidebar's relay line. */
 enum class RelayStatus(val label: String) {
@@ -227,6 +231,12 @@ class AppController(
      */
     val serverFeatures: StateFlow<Boolean> get() = account.serverFeatures
 
+    /** Whether the relay has friends, DMs and calls (protocol 4); below it the Friends tab and DMs are hidden. */
+    val friendFeatures: StateFlow<Boolean> get() = account.friendFeatures
+
+    /** Friends, requests and blocks (the Friends tab, Settings → Privacy). */
+    val friends = FriendsController(::api, scope, enabled = { account.friendFeatures.value })
+
     /** Tells the relay when this PC goes idle or is in use again (and again after each reconnect while idle). */
     private val idle = IdleReporter(::api, scope, enabled = { account.serverFeatures.value })
 
@@ -288,6 +298,7 @@ class AppController(
     val chats = ChatController(
         api = ::api, store = ChatStore(File(dataDir, "chats").also { it.mkdirs() }), scope = scope,
         outbox = ChatOutbox(File(dataDir, "chat-outbox")), media = chatMedia,
+        friendFeatures = { account.friendFeatures.value },
         selfId = ::currentSelfId,
     )
 
@@ -375,6 +386,80 @@ class AppController(
     }
 
     fun joinVoice(room: VoiceRoom) { micCheck.stop(); _voiceNotice.value = null; voice.join(room) }
+
+    /** DM and group DM calls: the ringing cards, "Calling {name}…" and group calls; their rooms join through [joinVoice]. */
+    val calls = CallController(::api, scope, joinRoom = ::joinVoice, leaveRoom = { voice.leave() }, selfId = ::currentSelfId)
+
+    init {
+        // A ring: the card shows (TrayApp) and a tray notification says who is calling.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            calls.rings.collect { notify(Messages.isCalling(nicknames.get(it.from.deviceId) ?: it.from.name)) }
+        }
+    }
+
+    /** The relay's call events (ringing, answered, ended, group calls in progress). */
+    fun onCallEvent(e: RelayEvent) = calls.onEvent(e)
+
+    private val _friendsNotice = MutableStateFlow<String?>(null)
+    /** The last failed friends, DM or call action, as a sentence; null once dismissed. */
+    val friendsNotice: StateFlow<String?> = _friendsNotice.asStateFlow()
+    fun dismissFriendsNotice() { _friendsNotice.value = null }
+
+    /** Runs a friends, DM or call action in the controller's scope; a refusal shows as [friendsNotice]. */
+    private fun friendsCall(block: suspend () -> Unit): Job = scope.launch {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RelayException) {
+            _friendsNotice.value = Messages.friendError(e)
+        }
+    }
+
+    /** *Send request* on Add Friend: the line to show under the field ([Messages.FRIEND_REQUEST_SENT], or why not). */
+    suspend fun sendFriendRequest(username: String): String = try {
+        scope.async { friends.sendRequest(username) }.await()
+    } catch (e: RelayException) {
+        Messages.friendError(e)
+    }
+
+    fun acceptFriend(requestId: String) = friendsCall { friends.accept(requestId) }
+    fun declineFriend(requestId: String) = friendsCall { friends.decline(requestId) }
+    fun cancelFriendRequest(requestId: String) = friendsCall { friends.cancel(requestId) }
+    fun unfriend(personId: String) = friendsCall { friends.unfriend(personId) }
+    fun block(personId: String) = friendsCall { friends.block(personId); chats.refresh() }
+    fun unblock(personId: String) = friendsCall { friends.unblock(personId); chats.refresh() }
+
+    /** *Message* on a friend: opens the DM with them on the Chats tab. */
+    fun messageFriend(friend: Peer): Job = friendsCall {
+        val dm = chats.openDm(friend.deviceId)
+        selectChat(dm.id)
+        openWindow(MainTab.CHATS)
+    }
+
+    /** *Call* on a friend: rings them from the DM with them. */
+    fun callFriend(friend: Peer): Job = friendsCall {
+        val dm = chats.openDm(friend.deviceId)
+        calls.call(dm, nicknames.get(friend.deviceId) ?: friend.name)
+    }
+
+    /** *Call* in a DM (rings the other person) or *Start call* in a group DM; [name] names the call's room. */
+    fun callChat(chat: ChatSummary, name: String): Job = friendsCall { calls.call(chat, name) }
+
+    /** *Join* on a group DM's call in progress. */
+    fun joinGroupCall(chatId: String, name: String) = calls.join(chatId, name)
+
+    fun acceptCall(call: IncomingCall): Job = friendsCall { calls.accept(call, nicknames.get(call.from.deviceId) ?: call.from.name) }
+    fun declineCall(call: IncomingCall): Job = friendsCall { calls.decline(call) }
+
+    /** *New DM* / *New group DM*: one friend opens the DM with them, more make a group DM (named [name], if given). */
+    fun startDirect(people: List<Peer>, name: String?): Job = friendsCall {
+        val chat = if (people.size == 1) chats.openDm(people.single().deviceId) else chats.createGroupDm(people.map { it.deviceId }, name)
+        selectChat(chat.id)
+    }
+
+    /** A member adds their friends [people] to group DM [chatId]. */
+    fun addToGroupDm(chatId: String, people: List<Peer>): Job = friendsCall { people.forEach { chats.addGroupDmMember(chatId, it.deviceId) } }
 
     fun createVoiceRoom(spaceId: String, name: String) = voiceCall { voice.createRoom(spaceId, name) }
     fun renameVoiceRoom(id: String, name: String) = voiceCall { voice.renameRoom(id, name) }
@@ -498,6 +583,8 @@ class AppController(
     /** Forgets the chats here; [keepQueue] keeps the queued sends (a forced sign-out, ruling R-F-A1). */
     private fun clearChats(keepQueue: Boolean = false) {
         chats.clear(keepQueue)
+        friends.clear()
+        calls.clear()
         deletePlayerCopies(playerCopies)
         _selectedChat.value = null
         _chatNotice.value = null
@@ -516,6 +603,7 @@ class AppController(
     internal fun onIncomingChatMessage(m: IncomingMessage) {
         if (chats.openChat.value == m.chatId && mainWindowVisible && mainWindowTab == MainTab.CHATS) return
         val name = nicknames.get(m.authorId) ?: m.authorName
+        if (m.direct && !m.mentionedMe) return notify(Messages.dmNotification(name, m.text))
         notify(if (m.mentionedMe) Messages.mentionNotification(name, m.chatName, m.text) else Messages.chatNotification(name, m.chatName, m.text))
     }
 
@@ -738,6 +826,8 @@ class AppController(
                     onSpaceChanged = { spaces.refresh() },
                     onChatEvent = chats::onEvent,
                     onVoiceEvent = voice::onEvent,
+                    onFriendsEvent = friends::onEvent,
+                    onCallEvent = ::onCallEvent,
                     onSpaceDeleted = { onSpaceDeleted(it.space) },
                     onGuestRoomEvent = ::onGuestRoomEvent,
                     onUpdateAvailable = updater::onUpdateAvailable,

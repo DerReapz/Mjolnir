@@ -43,6 +43,8 @@ data class IncomingMessage(
     val text: String,
     /** The message mentions this device: it gets the louder [Messages.mentionNotification], even if the chat was read elsewhere. */
     val mentionedMe: Boolean = false,
+    /** A DM: [chatName] is the other person, so the notification names them once ([Messages.dmNotification]). */
+    val direct: Boolean = false,
 )
 
 /** A file of a [PendingSend]: what its greyed bubble shows. [path] is the local file, [thumbPath] its thumbnail, if any. */
@@ -85,6 +87,8 @@ class ChatController(
     private val scope: CoroutineScope,
     private val outbox: ChatOutbox? = null,
     private val media: ChatMediaCache? = null,
+    /** Whether the relay has friends ([AccountController.friendFeatures]): the list then holds this person's DMs and group DMs. */
+    private val friendFeatures: () -> Boolean = { false },
     /** Who "me" is: the account id when signed in, this device's id in device mode ([AccountController.selfId]). */
     private val selfId: () -> String?,
 ) {
@@ -186,7 +190,7 @@ class ChatController(
             if (gen == generation) presenceTracker.seed(spaces) // the full list: catches up on presence missed while offline
             spaces.flatMap { space ->
                 try { a.chats(space.id) } catch (e: RelayException) { if (e.kind == RelayErrorKind.NOT_FOUND) emptyList() else throw e }
-            }
+            } + directChats(a)
         } catch (e: RelayException) {
             return
         }
@@ -208,6 +212,8 @@ class ChatController(
             if (gen != generation) return
             val cached = store.read(s.id)
             val have = cached.rev
+            // A DM is named by its members: one not synced yet (a new one is at rev 0) is synced for them, quietly.
+            if (have >= s.rev && isDirect(s) && cached.members.isEmpty()) { syncChat(s.id, Long.MAX_VALUE); continue }
             if (have >= s.rev) { if (s.member) reportSeen(s.id); continue }
             // With a cache (or a watermark, as a join leaves even when its sync failed), everything above it is news.
             // Without one it is history, except what the triggering event announced.
@@ -219,6 +225,12 @@ class ChatController(
             }
             syncChat(s.id, floor)
         }
+    }
+
+    /** This person's DMs and group DMs on a relay with friends; none below it (a relay without the route answers none too). */
+    private suspend fun directChats(a: RelayApi): List<ChatSummary> {
+        if (!friendFeatures()) return emptyList()
+        return try { a.dms() } catch (e: RelayException) { if (e.kind == RelayErrorKind.RELAY_OUTDATED) emptyList() else throw e }
     }
 
     suspend fun refreshInvites() {
@@ -348,7 +360,8 @@ class ChatController(
         if (openChat.value == chatId) return
         val summary = _chats.value.firstOrNull { it.id == chatId }
         if (!(summary?.member ?: isMember(cached))) return // a space admin overseeing a chat is not told of its messages
-        val name = summary?.name ?: cached.name
+        val direct = summary?.kind == app.mjolnir.protocol.ChatKind.DM
+        val name = summary?.let { chatDisplayName(it, cached.members, selfId()) } ?: cached.name
         val readRev = summary?.readRev ?: cached.readRev
         val muted = summary?.muted == true
         val mine = selfId()
@@ -359,7 +372,7 @@ class ChatController(
             if (muted && !mentionedMe) continue // a muted chat speaks only when mentioned
             if ((m.createdRev ?: m.rev) <= readRev && !mentionedMe) continue // read elsewhere (an edit does not make it unread); a mention still gets through
             if (gen != generation) return
-            _newMessages.emit(IncomingMessage(chatId, name, m.author.deviceId, m.author.name, text, mentionedMe))
+            _newMessages.emit(IncomingMessage(chatId, name, m.author.deviceId, m.author.name, text, mentionedMe, direct))
         }
     }
 
@@ -457,6 +470,8 @@ class ChatController(
                 RelayEvent.ChatInvitesChanged -> refreshInvites()
                 RelayEvent.Connected -> { resumeSends(); refresh(); refreshInvites() }
                 is RelayEvent.SpaceChanged, is RelayEvent.SpaceDeleted -> { refresh(); refreshInvites() }
+                // A friendship or block changed: a DM may show or hide (a blocked person's DM leaves the list).
+                RelayEvent.FriendsChanged -> if (friendFeatures()) refresh()
                 else -> Unit
             }
         }
@@ -473,6 +488,24 @@ class ChatController(
     // ---- Actions ----
 
     suspend fun createChat(spaceId: String, name: String): ChatSummary = requireApi().createChat(spaceId, name).also(::upsert)
+
+    /** *Message* on a friend: the DM with [personId] (the one there is, or a new one), listed and synced for its members. */
+    suspend fun openDm(personId: String): ChatSummary = requireApi().openDm(personId).also { listDirect(it) }
+
+    /** A group DM of this person and their friends [personIds] (2–9 of them); [name] null or blank leaves it unnamed. */
+    suspend fun createGroupDm(personIds: List<String>, name: String?): ChatSummary =
+        requireApi().createGroupDm(personIds, name?.trim()?.takeIf { it.isNotEmpty() }).also { listDirect(it) }
+
+    /** A member adds their friend [personId] to group DM [chatId]. */
+    suspend fun addGroupDmMember(chatId: String, personId: String): ChatSummary =
+        requireApi().addGroupDmMember(chatId, personId).also { upsert(it); sync(chatId) }
+
+    /** Lists a DM just opened or made: its history (an existing DM's) is not news. */
+    private suspend fun listDirect(chat: ChatSummary) {
+        upsert(chat)
+        store.update(chat.id) { it.copy(announcedRev = maxOf(it.announcedRev, chat.rev)) }
+        syncChat(chat.id, Long.MAX_VALUE)
+    }
 
     /** Creates an open channel everyone in [spaceId] is in. */
     suspend fun createChannel(spaceId: String, name: String): ChatSummary = requireApi().createChannel(spaceId, name).also(::upsert)

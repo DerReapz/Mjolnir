@@ -237,6 +237,7 @@ object Messages {
             e.kind == RelayErrorKind.UNAUTHORIZED -> failureReason(e.kind, "")
             e.message == "invalid_files" -> "a file expired on the relay"
             e.message == "not_member" -> "you're no longer in this chat"
+            e.message == NOT_FRIENDS_CODE -> ONLY_FRIENDS.replaceFirstChar(Char::lowercaseChar)
             e.kind == RelayErrorKind.NOT_FOUND -> "that chat is no longer there"
             e.needsRelayUpdate -> return RELAY_OUTDATED
             else -> "the relay had a problem"
@@ -261,13 +262,33 @@ object Messages {
             if (event.byAdmin) "${nameOf(event.deviceId)} · $REMOVED_BY_ADMIN" else "${nameOf(event.deviceId)} was removed"
         is ChatEvent.OwnerChanged -> "${nameOf(event.deviceId)} is now the owner"
         is ChatEvent.Renamed -> "Renamed to ${event.name}"
-        // A call line as the callee reads it (the caller's own wording comes with the call screens, stage 2).
-        is ChatEvent.Call -> when (event.outcome) {
-            CallOutcome.ENDED -> "Call ended · ${callDuration(event.durationMs ?: 0)}"
-            CallOutcome.NO_ANSWER -> "No answer"
-            CallOutcome.MISSED, CallOutcome.DECLINED -> "Missed call"
-        }
+        // Without the viewer, a call line reads as the callee sees it; [systemLine] of the message reads it per side.
+        is ChatEvent.Call -> callLine(event, mine = false)
     }
+
+    /**
+     * [message]'s system line as [selfId] reads it: a call line per side ([callLine]: the caller, its author, reads
+     * "No answer" where the callee reads "Missed call"), every other entry as [systemLine] of its event. Empty for a
+     * message that is not a system entry.
+     */
+    fun systemLine(message: ChatMessage, selfId: String?, nameOf: (String) -> String): String {
+        val event = message.event ?: return ""
+        return if (event is ChatEvent.Call) callLine(event, mine = selfId != null && message.author.deviceId == selfId) else systemLine(event, nameOf)
+    }
+
+    /**
+     * A call line: "Call ended · {m:ss}" for a call that was answered; otherwise "No answer" to the caller ([mine]) and
+     * "Missed call" to the callee, whether nobody answered in time or the callee declined.
+     */
+    fun callLine(event: ChatEvent.Call, mine: Boolean): String = when (event.outcome) {
+        CallOutcome.ENDED -> callEnded(event.durationMs ?: 0)
+        CallOutcome.NO_ANSWER -> NO_ANSWER
+        CallOutcome.MISSED, CallOutcome.DECLINED -> if (mine) NO_ANSWER else MISSED_CALL
+    }
+
+    const val MISSED_CALL = "Missed call"
+    const val NO_ANSWER = "No answer"
+    fun callEnded(durationMs: Long) = "Call ended · ${callDuration(durationMs)}"
 
     /** A call's length as `m:ss` (minutes not padded, so an hour reads 60:00). */
     fun callDuration(ms: Long): String {
@@ -312,6 +333,7 @@ object Messages {
         e.message == "invalid_mention" -> "Only people in this chat can be mentioned."
         e.message == "deleted" -> "That message was deleted."
         e.message == "not_for_open_channels" -> NOT_FOR_OPEN_CHANNELS
+        e.message in FRIEND_CODES -> friendError(e)
         e.kind == RelayErrorKind.NOT_FOUND -> "That chat is no longer there."
         e.needsRelayUpdate -> RELAY_OUTDATED
         else -> "Something went wrong. Try again."
@@ -345,6 +367,88 @@ object Messages {
      */
     fun relayUpdateReason(e: RelayException): String? =
         if (e.needsRelayUpdate && e.kind !in SPECIFIC_FAILURE_KINDS) failureReason(RelayErrorKind.RELAY_OUTDATED, "") else null
+
+    // ---- Friends, DMs and calls (protocol 4) ----
+    const val FRIENDS = "Friends"
+    const val ALL = "All"
+    const val PENDING = "Pending"
+    const val ADD_FRIEND = "Add Friend"
+    const val ADD_A_FRIEND_BY_USERNAME = "Add a friend by username"
+    const val SEND_REQUEST = "Send request"
+    const val WANTS_TO_BE_FRIENDS = "Wants to be friends"
+    /** An incoming request as a line: "Ann wants to be friends". */
+    fun wantsToBeFriends(name: String) = "$name wants to be friends"
+    const val FRIEND_REQUEST_SENT = "Friend request sent"
+    /** Unknown username, a person who blocked you, yourself, or someone at their limit: one copy for all (blocks never show). */
+    const val NO_SUCH_USER = "No one with that username accepts friend requests"
+    const val ONLY_FRIENDS = "You can only message friends"
+    const val ALREADY_FRIENDS = "You're already friends."
+    const val GROUP_FULL = "A group DM holds at most 10 people."
+    const val TOO_FEW_PEOPLE = "Pick at least two friends for a group DM."
+    const val TOO_MANY_FRIENDS = "You can have at most 500 friends."
+    const val TOO_MANY_REQUESTS = "You have 100 friend requests waiting. Cancel some first."
+    const val TOO_MANY_FRIEND_REQUESTS = "Too many friend requests. Try again later."
+    const val YOU_BLOCKED_THEM = "You blocked them. Unblock them first."
+    const val CALL_OVER = "That call is over."
+    const val MESSAGE = "Message"
+    const val CALL = "Call"
+    const val START_CALL = "Start call"
+    const val ACCEPT = "Accept"
+    const val HANG_UP = "Hang up"
+    const val UNFRIEND = "Unfriend"
+    const val BLOCK = "Block"
+    const val UNBLOCK = "Unblock"
+    const val PRIVACY = "Privacy"
+    const val BLOCKED = "Blocked"
+    const val NOBODY_BLOCKED = "You haven't blocked anyone."
+    const val NO_FRIENDS_ONLINE = "No friends online right now."
+    const val NO_FRIENDS_YET = "No friends yet. Add one by username."
+    const val NO_PENDING_REQUESTS = "No pending friend requests."
+    const val DIRECT_MESSAGES = "Direct messages"
+    const val DIRECT_MESSAGE = "Direct message"
+    const val NEW_DM = "New DM"
+    const val NEW_GROUP_DM = "New group DM"
+    const val ADD_PEOPLE = "Add people"
+    const val GROUP_NAME_OPTIONAL = "Group name (optional)"
+    const val NO_FRIENDS_TO_MESSAGE = "Add friends first: DMs and group DMs are between friends."
+    fun unfriendConfirm(name: String) = "Unfriend $name?"
+    fun blockConfirm(name: String) = "Block $name? They won't be able to message, call or friend you."
+    /** The caller's state while the other person's devices ring. */
+    fun calling(name: String) = "Calling $name…"
+    /** The ringing card and its notification. */
+    fun isCalling(name: String) = "$name is calling"
+    const val CALL_IN_PROGRESS_JOIN = "Call in progress · Join"
+    /** A DM's notification: the chat is the person, so it is named once. */
+    fun dmNotification(name: String, text: String) = "$name: $text"
+
+    /** The relay's code of a refusal between non-friends (and of a send to or from someone blocked). */
+    const val NOT_FRIENDS_CODE = "not_friends"
+    internal val FRIEND_CODES = setOf(
+        "no_such_user", "already_friends", NOT_FRIENDS_CODE, "group_full", "too_few_people", "too_many_friends", "too_many_requests", "blocked", "no_call",
+    )
+
+    /** A refused friends, DM or call action as a sentence; the relay's code is the exception's message. */
+    fun friendError(e: RelayException): String = when {
+        e.kind == RelayErrorKind.APP_OUTDATED -> APP_OUTDATED
+        e.kind == RelayErrorKind.RELAY_OUTDATED -> RELAY_OUTDATED
+        e.kind == RelayErrorKind.NETWORK -> "Can't reach the relay. Check your connection."
+        e.message == "no_such_user" -> NO_SUCH_USER
+        e.message == "already_friends" -> ALREADY_FRIENDS
+        e.message == NOT_FRIENDS_CODE -> ONLY_FRIENDS
+        e.message == "group_full" -> GROUP_FULL
+        e.message == "too_few_people" -> TOO_FEW_PEOPLE
+        e.message == "too_many_friends" -> TOO_MANY_FRIENDS
+        e.message == "too_many_requests" -> TOO_MANY_REQUESTS
+        e.message == "blocked" -> YOU_BLOCKED_THEM
+        e.message == "no_call" -> CALL_OVER
+        e.message == "already_member" -> "Already in this group."
+        e.message == "invalid_name" -> "That name isn't allowed."
+        e.kind == RelayErrorKind.RATE_LIMITED -> TOO_MANY_FRIEND_REQUESTS
+        e.kind == RelayErrorKind.UNAUTHORIZED -> RESET
+        e.kind == RelayErrorKind.NOT_FOUND -> "That's no longer there."
+        e.needsRelayUpdate -> RELAY_OUTDATED
+        else -> "Something went wrong. Try again."
+    }
 
     // ---- Voice ([MUTE] and [UNMUTE] above serve voice too) ----
     const val VOICE = "Voice"

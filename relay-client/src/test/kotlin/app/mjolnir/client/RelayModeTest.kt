@@ -62,6 +62,6 @@ class RelayModeTest {
     }
 
     @Test fun relayClientProbesTheRealRelay() = clientTest {
-        assertEquals(RelayMode.SERVERS, anonymousApi.relayMode(RelayMode.DEVICE))
+        assertEquals(RelayMode.FRIENDS, anonymousApi.relayMode(RelayMode.DEVICE))
     }
 }
