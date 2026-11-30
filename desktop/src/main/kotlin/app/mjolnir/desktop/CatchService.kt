@@ -47,7 +47,8 @@ class CatchService(
     private suspend fun collect() {
         api.events().collect { event ->
             when (event) {
-                is RelayEvent.Connected -> { onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event); onFriendsEvent(event) }
+                // The calls first: the relay's replay of the calls going on follows the connect at once.
+                is RelayEvent.Connected -> { onCallEvent(event); onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event); onFriendsEvent(event) }
                 is RelayEvent.Disconnected -> onConnectionChange(false)
                 is RelayEvent.DeliveryArrived -> drain()
                 is RelayEvent.PairRequested -> onPairRequest(event)

@@ -34,6 +34,7 @@ import app.mjolnir.client.InboxDrainer
 import app.mjolnir.client.JsonFileStore
 import app.mjolnir.client.LocalUpload
 import app.mjolnir.client.Messages
+import app.mjolnir.client.chatDisplayName
 import app.mjolnir.client.Outbox
 import app.mjolnir.client.Nicknames
 import app.mjolnir.client.OutboxResult
@@ -395,6 +396,21 @@ class AppController(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             calls.rings.collect { notify(Messages.isCalling(nicknames.get(it.from.deviceId) ?: it.from.name)) }
         }
+        // A group DM's call someone else started: a tray notification ("{group}: Call in progress · Join"), no ringing.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            calls.groupCallsStarted.collect { notify(groupCallNotice(it.chatId)) }
+        }
+        // "Calling {name}…" goes when its voice session ends.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            voice.active.map { it?.roomId }.distinctUntilChanged().collect(calls::onVoiceRoom)
+        }
+    }
+
+    /** "{group}: Call in progress · Join", the group named as the Chats tab names it (just the line while it isn't known). */
+    private fun groupCallNotice(chatId: String): String {
+        val chat = chats.chats.value.firstOrNull { it.id == chatId } ?: return Messages.CALL_IN_PROGRESS_JOIN
+        val name = chatDisplayName(chat, chats.members(chatId).value, currentSelfId()) { p -> nicknames.get(p.deviceId) ?: p.name }
+        return Messages.groupCallNotification(name)
     }
 
     /** The relay's call events (ringing, answered, ended, group calls in progress). */

@@ -319,4 +319,10 @@ interface RelayApi {
      * (RelayException(UNAUTHORIZED)) or the relay wants an account first ([needsSignIn]).
      */
     fun events(): Flow<RelayEvent>
+
+    /**
+     * Like [events], but call events only (`/v1/ws?mode=ring`): the phone's background ring listener. The relay replays
+     * the calls going on when it connects; it never counts for presence or last seen and leaves stored notices alone.
+     */
+    fun callEvents(): Flow<RelayEvent>
 }

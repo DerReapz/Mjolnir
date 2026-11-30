@@ -96,4 +96,36 @@ class CallUiTest {
         collecting.cancel()
         scope.cancel()
     }
+
+    @Test fun groupCallNotifiesAndReconnectClearsCallState() = runTest {
+        val sam = Account("acct-1", "sam", "Sam")
+        val api = FakeRelayApi().apply { relayMode = RelayMode.FRIENDS; account = sam; me = Peer("acct-1", "Sam", DeviceKind.PC) }
+        File(dir, "config.json").writeText(
+            """{"relayUrl":"https://a.example","deviceId":"dev-9","token":"tok","deviceName":"PC","session":{"mode":"FRIENDS","account":{"id":"acct-1","username":"sam","displayName":"Sam"}}}""",
+        )
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val c = AppController(dir, scope, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = { s, f -> DesktopAudioFactory(s, f) }) { _, _ -> api }
+        val notes = mutableListOf<String>()
+        val collecting = scope.launch { c.notifications.collect { notes += it } }
+        advanceUntilIdle()
+        val group = api.chatState.addGroupDm(listOf(ann), "Climbing")
+        c.chats.refresh(); runCurrent()
+
+        // Ann starts a call in a group DM: a tray notification, no ringing card.
+        c.onCallEvent(RelayEvent.CallInProgress(group, "room-1", emptyList(), startedBy = "ann")); runCurrent()
+        assertEquals(listOf(Messages.groupCallNotification("Climbing")), notes)
+        assertTrue(c.calls.ringing.value.isEmpty())
+        // Someone joining is the same call: no second notification.
+        c.onCallEvent(RelayEvent.CallInProgress(group, "room-1", listOf(ann), startedBy = "ann")); runCurrent()
+        assertEquals(1, notes.size)
+
+        // The relay restarted: the reconnect (the event loop's Connected reaches the calls) replays nothing, so the
+        // "Call in progress · Join" goes.
+        c.start(); runCurrent()
+        api.events.emit(RelayEvent.Connected); runCurrent()
+        testScheduler.advanceTimeBy(5_000); runCurrent()
+        assertTrue(c.calls.groupCalls.value.isEmpty())
+        collecting.cancel()
+        scope.cancel()
+    }
 }

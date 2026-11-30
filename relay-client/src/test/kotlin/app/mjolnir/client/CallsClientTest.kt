@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 class CallsClientTest {
@@ -139,6 +140,99 @@ class CallsClientTest {
         c.onEvent(RelayEvent.CallEnded("g-1", CallEndReason.ENDED))
         assertNull(c.groupCalls.value["g-1"])
         scope.advanceUntilIdle()
+    }
+
+    @Test fun reconnectForgetsCallsTheRelayNoLongerHas() = runTest {
+        // A relay restart (or a CallEnded missed while offline): what the relay doesn't replay on connect goes.
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val api = FakeRelayApi()
+        val c = CallController({ api }, scope, joinRoom = {}, leaveRoom = {}, selfId = { "me" })
+        val announced = mutableListOf<String>()
+        val rang = mutableListOf<String>()
+        scope.launch { c.groupCallsStarted.collect { announced += it.chatId } }
+        scope.launch { c.rings.collect { rang += it.chatId } }
+        scope.runCurrent()
+        val ann = Peer("ann", "Ann", DeviceKind.PC)
+        c.onEvent(RelayEvent.Connected)
+        c.onEvent(RelayEvent.CallInProgress("g-1", "room-g1", emptyList(), startedBy = "ann"))
+        c.onEvent(RelayEvent.CallInProgress("g-2", "room-g2", listOf(ann), startedBy = "ann"))
+        c.onEvent(RelayEvent.CallRinging("dm-1", "room-d1", ann))
+        c.call(ChatSummary("dm-2", "", "", "Bo", "", 0, 0, true, null, kind = ChatKind.DM), "Bo")
+        scope.runCurrent()
+        assertEquals("dm-2", c.outgoing.value?.chatId)
+
+        // Reconnected: the relay replays g-1 and the ring only (g-2 ended while the socket was down).
+        c.onEvent(RelayEvent.Disconnected)
+        c.onEvent(RelayEvent.Connected)
+        c.onEvent(RelayEvent.CallInProgress("g-1", "room-g1", listOf(ann), startedBy = "ann"))
+        c.onEvent(RelayEvent.CallRinging("dm-1", "room-d1", ann))
+        scope.advanceTimeBy(5_000)
+        assertEquals(setOf("g-1"), c.groupCalls.value.keys)
+        assertEquals(listOf("dm-1"), c.ringing.value.map { it.chatId })
+        assertNull(c.outgoing.value) // nothing replays "Calling…"
+        // The replays are not new: no second notification or ring.
+        assertEquals(listOf("g-1", "g-2"), announced)
+        assertEquals(listOf("dm-1"), rang)
+
+        // A relay restart: nothing is replayed, so every call goes.
+        c.onEvent(RelayEvent.Disconnected)
+        c.onEvent(RelayEvent.Connected)
+        scope.advanceTimeBy(5_000)
+        assertTrue(c.groupCalls.value.isEmpty())
+        assertTrue(c.ringing.value.isEmpty())
+        scope.cancel()
+    }
+
+    @Test fun outgoingGoesWithItsVoiceSession() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val api = FakeRelayApi()
+        val c = CallController({ api }, scope, joinRoom = {}, leaveRoom = {}, selfId = { "me" })
+        val dm = ChatSummary("dm-2", "", "", "Bo", "", 0, 0, true, null, kind = ChatKind.DM)
+        c.call(dm, "Bo")
+        val room = c.outgoing.value!!.roomId
+        c.onVoiceRoom(room) // the voice session is in the call's room
+        assertEquals("dm-2", c.outgoing.value?.chatId)
+        c.onVoiceRoom(null) // it ended (the room went with the relay, or the connection failed)
+        assertNull(c.outgoing.value)
+        scope.cancel()
+    }
+
+    @Test fun groupCallStartIsAnnouncedToOthersOnce() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val c = CallController({ null }, scope, joinRoom = {}, leaveRoom = {}, selfId = { "me" })
+        val announced = mutableListOf<String>()
+        scope.launch { c.groupCallsStarted.collect { announced += it.chatId } }
+        scope.runCurrent()
+        val ann = Peer("ann", "Ann", DeviceKind.PC)
+        val me = Peer("me", "Me", DeviceKind.PC)
+        c.onEvent(RelayEvent.CallInProgress("g-1", "room-1", emptyList(), startedBy = "ann"))
+        c.onEvent(RelayEvent.CallInProgress("g-1", "room-1", listOf(ann), startedBy = "ann")) // someone joined: same call
+        c.onEvent(RelayEvent.CallInProgress("g-2", "room-2", emptyList(), startedBy = "me")) // started by this person
+        c.onEvent(RelayEvent.CallInProgress("g-3", "room-3", listOf(me), startedBy = "ann")) // already in it
+        scope.runCurrent()
+        assertEquals(listOf("g-1"), announced)
+        // A new call in the same chat later is announced again.
+        c.onEvent(RelayEvent.CallEnded("g-1", CallEndReason.ENDED))
+        c.onEvent(RelayEvent.CallInProgress("g-1", "room-4", emptyList(), startedBy = "ann"))
+        scope.runCurrent()
+        assertEquals(listOf("g-1", "g-1"), announced)
+        scope.cancel()
+    }
+
+    @Test fun callEventsHearTheRingWithoutComingOnline() = clientTest {
+        val (ann, bo, dm) = friendsWithDm()
+        val boPhone = bo.second
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            ann.api.startCall(dm.id)
+            val heard = Collections.synchronizedList(mutableListOf<RelayEvent>())
+            scope.launch { boPhone.api.callEvents().collect { heard += it } }
+            withTimeoutOrFail { heard.any { it is RelayEvent.CallRinging } }
+            assertTrue(deps.hub.hasCallListener(boPhone.id))
+            assertTrue(!deps.hub.isConnected(boPhone.id))
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test fun missedCallLineCopy() {

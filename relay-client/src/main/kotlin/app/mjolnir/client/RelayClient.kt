@@ -925,8 +925,12 @@ class RelayClient(
     override fun chatFileRequest(fileId: String): FileRequest =
         FileRequest("$base/v1/files/$fileId", mapOf(APP_VERSION_HEADER to appVersion, PROTOCOL_HEADER to PROTOCOL_VERSION.toString()) + token()?.let { mapOf(HttpHeaders.Authorization to "Bearer $it") }.orEmpty())
 
-    override fun events(): Flow<RelayEvent> = channelFlow {
-        val inner = launch { connectLoop().collect { send(it) } }
+    override fun events(): Flow<RelayEvent> = eventsAt("/v1/ws")
+
+    override fun callEvents(): Flow<RelayEvent> = eventsAt("/v1/ws?mode=ring")
+
+    private fun eventsAt(path: String): Flow<RelayEvent> = channelFlow {
+        val inner = launch { connectLoop(path).collect { send(it) } }
         val watcher = launch { closed.join(); inner.cancel() }
         inner.join()
         watcher.cancel()
@@ -936,8 +940,8 @@ class RelayClient(
     private fun wsUrl(path: String): String =
         (if (base.startsWith("https", ignoreCase = true)) "wss" else "ws") + "://" + base.substringAfter("://") + path
 
-    private fun connectLoop(): Flow<RelayEvent> = flow {
-        val wsUrl = wsUrl("/v1/ws")
+    private fun connectLoop(path: String): Flow<RelayEvent> = flow {
+        val wsUrl = wsUrl(path)
         var attempt = 0
         while (true) {
             var connected = false

@@ -38,6 +38,9 @@ data class GroupCall(val chatId: String, val roomId: String, val participants: L
  *
  * A ringing card goes on [RelayEvent.CallAnswered] (answered here or on another device), on [RelayEvent.CallEnded],
  * when declined here, or by itself [ringTimeoutMs] after it began (the relay's own end was missed while offline).
+ * Calls live in the relay's memory only, so on each [RelayEvent.Connected] the state is checked against the relay's
+ * replay: a ring or group call it doesn't replay within [replayGraceMs] goes, and "Calling…" goes at once (it also goes
+ * when its voice session ends, [onVoiceRoom]).
  * User actions throw the [RelayException] of a refused call ([app.mjolnir.client.Messages.friendError] has the copy).
  */
 class CallController(
@@ -47,6 +50,8 @@ class CallController(
     private val leaveRoom: () -> Unit,
     private val selfId: () -> String?,
     private val ringTimeoutMs: Long = Limits.CALL_RING_MS + RING_GRACE_MS,
+    /** How long after a (re)connect the relay's replay of the calls going on may take; what isn't replayed goes then. */
+    private val replayGraceMs: Long = REPLAY_GRACE_MS,
 ) {
     private val _ringing = MutableStateFlow<List<IncomingCall>>(emptyList())
     /** The calls ringing on this device, oldest first: each shows a ringing card with Accept and Decline. */
@@ -64,7 +69,23 @@ class CallController(
     /** The group calls going on, by chat id. */
     val groupCalls: StateFlow<Map<String, GroupCall>> = _groupCalls.asStateFlow()
 
+    private val _groupCallsStarted = MutableSharedFlow<GroupCall>(extraBufferCapacity = 8)
+    /**
+     * Each group call as this device first hears of it (not its updates or replays on reconnect), when someone else
+     * started it and this person isn't in it: what the apps turn into a "Call in progress · Join" notification.
+     */
+    val groupCallsStarted: SharedFlow<GroupCall> = _groupCallsStarted.asSharedFlow()
+
     private val expiries = HashMap<String, Job>()
+
+    /** Guards the call state below and the flows' read-modify-writes that depend on it. */
+    private val lock = Any()
+    /** Since the last [RelayEvent.Connected]: the chats whose calls the relay must replay to keep (null: none pending). */
+    private var unconfirmed: MutableSet<String>? = null
+    private var reconcile: Job? = null
+    /** The voice room this device is in now ([onVoiceRoom]); and whether the outgoing call's room was joined. */
+    private var voiceRoomId: String? = null
+    private var outgoingJoined = false
 
     private fun requireApi(): RelayApi = api() ?: throw RelayException(RelayErrorKind.NETWORK, "not connected")
 
@@ -79,8 +100,13 @@ class CallController(
     suspend fun call(chat: ChatSummary, name: String) {
         val dm = chat.kind == ChatKind.DM
         val roomId = requireApi().startCall(chat.id).roomId
+        // Set before the join, so the voice session's start and end ([onVoiceRoom]) are tied to it. Calling back a call
+        // that rings here answers it: nothing to wait for then.
+        if (dm && _ringing.value.none { it.chatId == chat.id }) synchronized(lock) {
+            _outgoing.value = OutgoingCall(chat.id, roomId, name)
+            outgoingJoined = voiceRoomId == roomId
+        }
         joinRoom(roomOf(roomId, name, dm))
-        if (dm) _outgoing.value = OutgoingCall(chat.id, roomId, name)
     }
 
     /** *Accept* on a ringing card: answers on the relay (other devices stop ringing) and joins the call's room. */
@@ -110,17 +136,53 @@ class CallController(
 
     fun onEvent(e: RelayEvent) {
         when (e) {
-            is RelayEvent.CallRinging -> ring(IncomingCall(e.chatId, e.roomId, e.from))
+            // A new connection: the relay replays the calls going on right after it opens. What it doesn't replay soon
+            // is gone (a relay restart, or an end missed while the socket was down); "Calling…" is never replayed.
+            is RelayEvent.Connected -> reconnected()
+            is RelayEvent.CallRinging -> { confirm(e.chatId); ring(IncomingCall(e.chatId, e.roomId, e.from)) }
             is RelayEvent.CallAnswered -> { stopRinging(e.chatId); clearOutgoing(e.chatId) }
             is RelayEvent.CallEnded -> {
                 stopRinging(e.chatId)
                 clearOutgoing(e.chatId)
                 if (e.reason != CallEndReason.ANSWERED_ELSEWHERE) _groupCalls.update { it - e.chatId }
             }
-            is RelayEvent.CallInProgress -> _groupCalls.update { it + (e.chatId to GroupCall(e.chatId, e.roomId, e.participants)) }
+            is RelayEvent.CallInProgress -> {
+                confirm(e.chatId)
+                val call = GroupCall(e.chatId, e.roomId, e.participants)
+                var fresh = false
+                _groupCalls.update { calls -> fresh = calls[e.chatId]?.roomId != e.roomId; calls + (e.chatId to call) }
+                val self = selfId()
+                if (fresh && (self == null || (e.startedBy != self && e.participants.none { it.deviceId == self }))) _groupCallsStarted.tryEmit(call)
+            }
             else -> {}
         }
     }
+
+    /**
+     * The voice room this device is in now (null: none), from the app's voice engine. When the outgoing call's room
+     * was joined and its session ends (hung up, the room went with the relay, the connection failed), "Calling…" goes.
+     */
+    fun onVoiceRoom(roomId: String?) = synchronized(lock) {
+        voiceRoomId = roomId
+        val out = _outgoing.value ?: return@synchronized
+        if (roomId == out.roomId) outgoingJoined = true
+        else if (outgoingJoined) { _outgoing.value = null; outgoingJoined = false }
+    }
+
+    private fun reconnected() = synchronized(lock) {
+        _outgoing.value = null
+        outgoingJoined = false
+        unconfirmed = (_ringing.value.map { it.chatId } + _groupCalls.value.keys).toMutableSet()
+        reconcile?.cancel()
+        reconcile = scope.launch {
+            delay(replayGraceMs)
+            val gone = synchronized(lock) { unconfirmed.also { unconfirmed = null } }.orEmpty()
+            gone.forEach(::stopRinging)
+            _groupCalls.update { it - gone }
+        }
+    }
+
+    private fun confirm(chatId: String) = synchronized(lock) { unconfirmed?.remove(chatId) }
 
     private fun ring(call: IncomingCall) {
         if (call.from.deviceId == selfId()) return
@@ -146,6 +208,7 @@ class CallController(
     /** Forgets every call (signed out, another relay). */
     fun clear() {
         synchronized(expiries) { expiries.values.forEach { it.cancel() }; expiries.clear() }
+        synchronized(lock) { reconcile?.cancel(); reconcile = null; unconfirmed = null; outgoingJoined = false }
         _ringing.value = emptyList()
         _outgoing.value = null
         _groupCalls.value = emptyMap()
@@ -154,5 +217,7 @@ class CallController(
     private companion object {
         /** How long past the relay's ring time a card waits for the relay's end before it goes by itself. */
         const val RING_GRACE_MS = 5_000L
+        /** The replay comes right after the socket opens, ahead of any other event; this is plenty. */
+        const val REPLAY_GRACE_MS = 3_000L
     }
 }

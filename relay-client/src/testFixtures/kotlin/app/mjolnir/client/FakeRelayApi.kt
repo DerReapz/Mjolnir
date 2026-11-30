@@ -664,6 +664,11 @@ class FakeRelayApi : RelayApi {
     override suspend fun ack(deliveryId: String) { check(); acked += deliveryId; inbox.removeAll { it.id == deliveryId } }
     override fun events(): Flow<RelayEvent> = events
 
+    /** The call-only events ([callEvents]); tests emit into it. */
+    val callEventsFlow = MutableSharedFlow<RelayEvent>(extraBufferCapacity = 64)
+
+    override fun callEvents(): Flow<RelayEvent> = callEventsFlow
+
     override suspend fun createUpload(relativePath: String, mimeType: String, sizeBytes: Long): UploadStatus {
         check()
         val id = "up-${++nextUpload}"

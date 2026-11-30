@@ -418,6 +418,8 @@ object Messages {
     /** The ringing card and its notification. */
     fun isCalling(name: String) = "$name is calling"
     const val CALL_IN_PROGRESS_JOIN = "Call in progress · Join"
+    /** A group DM's call started (a notification, no ringing): "{group}: Call in progress · Join". */
+    fun groupCallNotification(group: String) = "$group: $CALL_IN_PROGRESS_JOIN"
     /** A DM's notification: the chat is the person, so it is named once. */
     fun dmNotification(name: String, text: String) = "$name: $text"
 
