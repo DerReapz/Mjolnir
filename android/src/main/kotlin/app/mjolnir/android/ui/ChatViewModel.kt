@@ -161,7 +161,7 @@ data class ShareRequest(val files: List<Pair<File, String>>, val text: String?)
 
 /** The text a bubble shows: the message, or why it is gone. */
 fun bodyText(m: ChatMessage): String = when {
-    m.deleted -> if (m.deletedByAdmin) Messages.DELETED_BY_ADMIN else Messages.MESSAGE_DELETED
+    m.deleted -> Messages.deletedLabel(m)
     else -> m.text.orEmpty()
 }
 

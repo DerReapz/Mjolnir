@@ -326,6 +326,12 @@ class ServerPermissionsTest {
         val mods = newRole(a, sid, "Mods", Permission.DELETE_MESSAGES, Permission.MANAGE_CHANNELS)
         grant(a, sid, b, mods.id)
         assertEquals(HttpStatusCode.NoContent, jsonCall(b, "DELETE", "/v1/chats/${general.id}/messages/${msg.id}").status)
+        // Ruling R-SR4: a moderator's delete says so; the admin's keeps its own label.
+        suspend fun deleted(id: String) = jsonCall(c, "GET", "/v1/chats/${general.id}/sync").body<ChatSync>().messages.single { it.id == id }
+        assertTrue(deleted(msg.id).deletedByModerator); assertFalse(deleted(msg.id).deletedByAdmin)
+        val second = jsonCall(c, "POST", "/v1/chats/${general.id}/messages", """{"text":"again"}""").body<ChatMessage>()
+        assertEquals(HttpStatusCode.NoContent, jsonCall(a, "DELETE", "/v1/chats/${general.id}/messages/${second.id}").status)
+        assertTrue(deleted(second.id).deletedByAdmin); assertFalse(deleted(second.id).deletedByModerator)
         assertEquals(HttpStatusCode.OK, jsonCall(b, "PATCH", "/v1/chats/${general.id}", """{"name":"lobby"}""").status)
         val room = roomsAs(b, sid).single { it.name == "Lounge" }
         assertEquals(HttpStatusCode.OK, jsonCall(b, "PATCH", "/v1/voice-rooms/${room.id}", """{"name":"Hall"}""").status)

@@ -250,6 +250,7 @@ class ChatViewModelTest {
     @Test fun deletedRendersMessageDeleted() = runTest {
         assertEquals("Message deleted", bodyText(msg("1", sam, null, deleted = true)))
         assertEquals("Deleted by the space admin", bodyText(msg("1", sam, null, deleted = true, byAdmin = true)))
+        assertEquals("Deleted by a moderator", bodyText(msg("1", sam, null, deleted = true).copy(deletedByModerator = true)))
         assertEquals("hi", bodyText(msg("1", sam, "hi")))
         val chat = api.addChat("s1", "General", owner = me, members = listOf(me, sam))
         val m = api.incoming(chat, sam, "oops")

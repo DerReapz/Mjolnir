@@ -331,6 +331,8 @@ sealed interface ChatEvent {
     /** The chat rev at which this message first appeared; edits and deletes change [rev] but never this. Receipts compare against it (null: use [rev]). */
     val createdRev: Long? = null,
     val attachments: List<Attachment> = emptyList(),
+    /** Deleted by someone with Delete messages who is not the space admin ([deletedByAdmin] is the admin's own). */
+    val deletedByModerator: Boolean = false,
 )
 /** OPEN: every member of the space is a member of the chat, and it follows the space. PRIVATE: members are invited. */
 @Serializable(with = ChatKindSerializer::class) enum class ChatKind { PRIVATE, OPEN }

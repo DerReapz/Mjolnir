@@ -144,6 +144,14 @@ object Messages {
     const val EDITED = "(edited)"
     const val MESSAGE_DELETED = "Message deleted"
     const val DELETED_BY_ADMIN = "Deleted by the space admin"
+    const val DELETED_BY_MODERATOR = "Deleted by a moderator"
+
+    /** What a deleted message reads as: by its author, by the space admin, or by a moderator (Ruling R-SR4). */
+    fun deletedLabel(m: app.mjolnir.protocol.ChatMessage): String = when {
+        m.deletedByAdmin -> DELETED_BY_ADMIN
+        m.deletedByModerator -> DELETED_BY_MODERATOR
+        else -> MESSAGE_DELETED
+    }
     const val REMOVED_BY_ADMIN = "Removed by the space admin"
     const val ADMIN_VIEW = "admin view"
     const val COPY_LINK = "Copy link"

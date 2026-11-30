@@ -248,6 +248,8 @@ data class ChatMessageRow(
     val createdRev: Long = rev,
     /** Files attached to this message (empty once deleted); their blobs go with the message. */
     val attachments: List<Attachment> = emptyList(),
+    /** Deleted by someone with Delete messages who isn't the admin (the column holds 2; the admin's own delete 1). */
+    val deletedByModerator: Boolean = false,
 )
 
 /** Who to notify after a device left a space: chat id to the device ids that should hear about it. */
@@ -1857,11 +1859,12 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         val edited = getLong("edited_at").takeIf { !wasNull() }
         return ChatMessageRow(
             getString("id"), getString("chat_id"), getString("author_id"), getLong("rev"), getLong("sent_at"),
-            edited, deleted, getInt("deleted_by_admin") != 0, body.text,
+            edited, deleted, getInt("deleted_by_admin") == 1, body.text,
             getString("event_json")?.let { MjolnirJson.decodeFromString(ChatEvent.serializer(), it) },
             body.mentions,
             getLong("created_rev").takeIf { !wasNull() } ?: getLong("rev"),
             body.attachments,
+            deletedByModerator = getInt("deleted_by_admin") == 2,
         )
     }
 
@@ -2238,15 +2241,18 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         true
     }
 
-    /** Tombstones the message (row kept, body dropped) when [byDeviceId] wrote it, or [byAdmin]; false if missing or already deleted. */
+    /**
+     * Tombstones the message (row kept, body dropped) when [byDeviceId] wrote it, or [byAdmin] (the admin, or with
+     * [asModerator] someone with Delete messages); false if missing or already deleted.
+     */
     @Synchronized
-    fun deleteMessage(chatId: String, id: String, byDeviceId: String, byAdmin: Boolean): Boolean = transaction {
+    fun deleteMessage(chatId: String, id: String, byDeviceId: String, byAdmin: Boolean, asModerator: Boolean = false): Boolean = transaction {
         val m = chatMessage(chatId, id) ?: return@transaction false
         if (m.deleted || (m.authorId != byDeviceId && !byAdmin)) return@transaction false
         val rev = nextRev(m.chatId)
         update(
             "UPDATE chat_messages SET rev=?, deleted=1, deleted_by_admin=?, body_json=? WHERE id=?",
-            rev, if (byAdmin && m.authorId != byDeviceId) 1 else 0, bodyJson(null), id,
+            rev, if (byAdmin && m.authorId != byDeviceId) (if (asModerator) 2 else 1) else 0, bodyJson(null), id,
         )
         freeFiles("chat_message_id=?", id)
         true

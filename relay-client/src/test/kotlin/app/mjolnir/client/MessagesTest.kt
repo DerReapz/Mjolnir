@@ -33,6 +33,11 @@ class MessagesTest {
         assertEquals("You're invited to General", Messages.invitedTo("General"))
         assertEquals("Message General", Messages.messageChat("General"))
         assertEquals("Deleted by the space admin", Messages.DELETED_BY_ADMIN)
+        assertEquals("Deleted by a moderator", Messages.DELETED_BY_MODERATOR)
+        val m = app.mjolnir.protocol.ChatMessage("m", "c", app.mjolnir.protocol.Peer("p", "P", app.mjolnir.protocol.DeviceKind.PC), 1, 1, deleted = true)
+        assertEquals("Message deleted", Messages.deletedLabel(m))
+        assertEquals("Deleted by the space admin", Messages.deletedLabel(m.copy(deletedByAdmin = true)))
+        assertEquals("Deleted by a moderator", Messages.deletedLabel(m.copy(deletedByModerator = true)))
     }
 
     @Test fun mentionNotificationCopy() {

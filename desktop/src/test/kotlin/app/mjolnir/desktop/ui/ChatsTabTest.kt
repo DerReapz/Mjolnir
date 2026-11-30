@@ -145,6 +145,12 @@ class ChatsTabTest {
         onNodeWithContentDescription("Message menu").assertDoesNotExist()
     }
 
+    @Test fun moderatorDeleteSaysModerator() = runComposeUiTest {
+        show(ui(messages = listOf(msg("m1", fred, null, deleted = true).copy(deletedByModerator = true))))
+        onNodeWithText("Deleted by a moderator").assertExists()
+        onNodeWithText("Deleted by the space admin").assertDoesNotExist()
+    }
+
     @Test fun systemLinesAreCentredCopy() = runComposeUiTest {
         show(ui(messages = listOf(
             msg("e1", fred, null, 1, event = ChatEvent.MemberJoined("fred")),

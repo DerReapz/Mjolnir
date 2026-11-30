@@ -61,6 +61,7 @@ private fun chatPeer(store: Store, id: String): Peer = store.person(id)?.toPeer(
 
 private fun ChatMessageRow.toWire(store: Store) = ChatMessage(
     id, chatId, chatPeer(store, authorId), rev, sentAtMs, editedAtMs, deleted, deletedByAdmin, if (deleted) null else text, event, mentions, createdRev, attachments,
+    deletedByModerator = deletedByModerator,
 )
 
 /** [chat] as person [me] lists it. */
@@ -431,7 +432,8 @@ fun Route.chatRoutes(deps: RelayDeps) {
                 // Someone else's message: the admin, or anyone with Delete messages.
                 val moderator = a.isAdmin || Permission.DELETE_MESSAGES in deps.access.permissions(a.chat.spaceId, a.me)
                 if (msg.authorId != a.me && !moderator) return@delete call.error(HttpStatusCode.Forbidden, "not_author")
-                if (!store.deleteMessage(a.chat.id, msg.id, a.me, byAdmin = moderator)) return@delete call.error(HttpStatusCode.Conflict, "deleted")
+                // Ruling R-SR4: labelled as the admin's only when it is the admin.
+                if (!store.deleteMessage(a.chat.id, msg.id, a.me, byAdmin = moderator, asModerator = !a.isAdmin)) return@delete call.error(HttpStatusCode.Conflict, "deleted")
                 freeChatBlobs(deps)
                 fanOut(a.chat, a.me)
                 call.respond(HttpStatusCode.NoContent)

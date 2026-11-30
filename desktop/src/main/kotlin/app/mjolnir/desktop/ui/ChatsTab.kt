@@ -723,7 +723,7 @@ private fun Bubble(m: ChatMessage, mine: Boolean, ui: ChatsUi, actions: ChatsAct
     Box(modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
         if (m.deleted) {
             Text(
-                if (m.deletedByAdmin) Messages.DELETED_BY_ADMIN else Messages.MESSAGE_DELETED,
+                Messages.deletedLabel(m),
                 style = body(14, color = Forge.muted).copy(fontStyle = FontStyle.Italic),
             )
         } else {
