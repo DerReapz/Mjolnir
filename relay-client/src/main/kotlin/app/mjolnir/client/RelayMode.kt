@@ -12,17 +12,27 @@ import app.mjolnir.protocol.MjolnirJson
 
 /**
  * DEVICE: a relay from before accounts; the app works as it always has (registration, pairing, no account screens).
- * ACCOUNTS: a relay with username + PIN accounts (protocol 2 or later); the app needs a signed-in account.
+ * ACCOUNTS: a relay with username + PIN accounts (protocol 2); the app needs a signed-in account.
+ * SERVERS: an accounts relay with servers (protocol 3 or later): categories, roles, locks, invite links and Away.
+ * [serverFeatures] is whether the apps show those; device mode and a protocol 2 relay hide them.
  */
-@Serializable enum class RelayMode { DEVICE, ACCOUNTS }
+@Serializable enum class RelayMode(val serverFeatures: Boolean) {
+    DEVICE(false), ACCOUNTS(false), SERVERS(true);
+
+    /** Any mode with accounts (ACCOUNTS or SERVERS). */
+    val hasAccounts: Boolean get() = this != DEVICE
+}
 
 /** The first `/version` protocol with accounts; every later one has them too. */
 const val MIN_ACCOUNTS_PROTOCOL = 2
 
+/** The first `/version` protocol with servers (categories, roles, invite links, Away): [RelayMode.SERVERS]. */
+const val MIN_SERVERS_PROTOCOL = 3
+
 /**
  * Asks the relay at [baseUrl] which mode it is in, from `GET /version`. Only a relay's own answer decides: a JSON
  * object with its `version` and a `protocol` of [MIN_ACCOUNTS_PROTOCOL] or more is ACCOUNTS; one with no `protocol`
- * (a relay from before accounts) or a lower one is DEVICE. Anything else keeps [last]: no connection, any non-2xx
+ * (a relay from before accounts) or a lower one is DEVICE; [MIN_SERVERS_PROTOCOL] or more is SERVERS. Anything else keeps [last]: no connection, any non-2xx
  * status (a proxy's 404 or 407 while the relay restarts, a 5xx), or a 2xx that isn't the relay's version (a captive
  * portal's page, an unparsable `protocol`).
  */
@@ -45,5 +55,9 @@ suspend fun probeRelayMode(http: HttpClient, baseUrl: String, last: RelayMode = 
     if (version == null || version["version"] !is JsonPrimitive) return last
     val protocol = version["protocol"] ?: return RelayMode.DEVICE
     val n = (protocol as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return last
-    return if (n >= MIN_ACCOUNTS_PROTOCOL) RelayMode.ACCOUNTS else RelayMode.DEVICE
+    return when {
+        n >= MIN_SERVERS_PROTOCOL -> RelayMode.SERVERS
+        n >= MIN_ACCOUNTS_PROTOCOL -> RelayMode.ACCOUNTS
+        else -> RelayMode.DEVICE
+    }
 }

@@ -10,6 +10,7 @@ import io.ktor.http.headersOf
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
 class RelayModeTest {
@@ -31,7 +32,9 @@ class RelayModeTest {
         val relay = http { respond("""{"version":"1.0.200","protocol":2}""", headers = json) }
         assertEquals(RelayMode.ACCOUNTS, probeRelayMode(relay, "https://relay.example"))
         val newer = http { respond("""{"version":"1.0.300","protocol":3}""", headers = json) }
-        assertEquals(RelayMode.ACCOUNTS, probeRelayMode(newer, "https://relay.example"), "a later protocol still has accounts")
+        val servers = probeRelayMode(newer, "https://relay.example")
+        assertEquals(RelayMode.SERVERS, servers, "protocol 3 adds servers")
+        assertTrue(servers.hasAccounts, "a later protocol still has accounts")
     }
 
     @Test fun unreachableKeepsLastMode() = runTest {
@@ -59,6 +62,6 @@ class RelayModeTest {
     }
 
     @Test fun relayClientProbesTheRealRelay() = clientTest {
-        assertEquals(RelayMode.ACCOUNTS, anonymousApi.relayMode(RelayMode.DEVICE))
+        assertEquals(RelayMode.SERVERS, anonymousApi.relayMode(RelayMode.DEVICE))
     }
 }

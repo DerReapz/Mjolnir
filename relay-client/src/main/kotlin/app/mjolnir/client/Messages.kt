@@ -372,6 +372,136 @@ object Messages {
     }
 
 
+    // ---- Servers (protocol 3): invites, categories, roles, members, presence ----
+    const val INVITE_EXPIRED = "This invite has expired"
+    /** The invite page's title (the relay serves it; here for the apps' preview of a link). */
+    fun joinServerTitle(server: String) = "Join $server in Mjolnir"
+    /** The title of the dialog that makes an invite link. */
+    fun invitePeople(server: String) = "Invite people to $server"
+    const val EXPIRE_AFTER = "Expire after"
+    const val MAX_USES = "Max uses"
+    const val REVOKE = "Revoke"
+    const val CREATE_LINK = "Create link"
+    const val JOIN_A_SERVER = "Join a server"
+    const val INVITE_LINK_OR_CODE = "Invite link or code"
+    /** Typed text that names no invite (not 8 letters and digits, nor a link to `/i/{code}`). */
+    const val NOT_AN_INVITE = "That's not an invite link or code."
+    fun joinedServer(server: String) = "Joined $server"
+    const val NO_INVITES = "No active invite links"
+    /** An invite's uses: "3/10", or "3" when unlimited. */
+    fun inviteUses(uses: Int, max: Int?) = if (max == null) "$uses" else "$uses/$max"
+    /** An expiry choice: 30 min, 1 h, 6 h, 1 day, 7 days, Never (null). */
+    fun expiryLabel(minutes: Int?): String = when {
+        minutes == null -> "Never"
+        minutes < 60 -> "$minutes min"
+        minutes < 1440 -> "${minutes / 60} h"
+        minutes == 1440 -> "1 day"
+        else -> "${minutes / 1440} days"
+    }
+    /** A max-uses choice: the number, or Unlimited (null). */
+    fun maxUsesLabel(n: Int?): String = n?.toString() ?: "Unlimited"
+    /** An invite's time left: "45m left", "5h left", "6d left", or "Never expires". */
+    fun inviteTimeLeft(nowMs: Long, expiresAtMs: Long?): String {
+        if (expiresAtMs == null) return "Never expires"
+        val left = (expiresAtMs - nowMs).coerceAtLeast(0)
+        val minutes = (left + 59_999) / 60_000
+        return when {
+            minutes < 60 -> "${minutes}m left"
+            minutes < 48 * 60 -> "${minutes / 60}h left"
+            else -> "${minutes / 1440}d left"
+        }
+    }
+    /** Who made an invite, in the Invites list. */
+    fun inviteBy(name: String) = "by $name"
+
+    const val SERVER_SETTINGS = "Server settings"
+    const val CATEGORIES = "Categories"
+    const val ROLES = "Roles"
+    const val INVITES = "Invites"
+    const val MEMBERS = "Members"
+    const val NEW_CATEGORY = "New category"
+    const val CATEGORY_NAME = "Category name"
+    const val RENAME = "Rename"
+    const val MOVE_UP = "Move up"
+    const val MOVE_DOWN = "Move down"
+    const val MOVE_TO = "Move to"
+    const val LOCK = "Lock…"
+    const val UNLOCK = "Unlock"
+    /** The lock dialog's title: who may see the item. */
+    const val WHO_CAN_SEE = "Who can see this"
+    const val NEW_ROLE = "New role"
+    const val ROLE_NAME = "Role name"
+    const val COLOUR = "Colour"
+    const val SHOW_SEPARATELY = "Show separately in the member list"
+    const val PERMISSIONS = "Permissions"
+    const val KICK = "Kick"
+    fun permissionLabel(p: app.mjolnir.protocol.Permission): String = when (p) {
+        app.mjolnir.protocol.Permission.MANAGE_CHANNELS -> "Manage channels"
+        app.mjolnir.protocol.Permission.MANAGE_ROLES -> "Manage roles"
+        app.mjolnir.protocol.Permission.CREATE_INVITES -> "Create invites"
+        app.mjolnir.protocol.Permission.KICK_MEMBERS -> "Kick members"
+        app.mjolnir.protocol.Permission.DELETE_MESSAGES -> "Delete others' messages"
+    }
+    fun deleteCategoryConfirm(name: String) = "Delete the category $name?"
+    fun deleteRoleConfirm(name: String) = "Delete the role $name? Everyone loses it."
+    fun kickConfirm(name: String, server: String) = "Kick $name from $server?"
+
+    /** The note of a locked item: who may see it. */
+    fun lockedTo(names: String) = "Only $names can see this channel."
+    /** The member list's title. */
+    fun membersOnline(n: Int) = "Members · $n online"
+    /** A member list heading: `ADMIN — 1`, `ONLINE — 3`. */
+    fun memberGroup(name: String, n: Int) = "${name.uppercase(Locale.ROOT)} — $n"
+    const val ONLINE_GROUP = "Online"
+    const val OFFLINE_GROUP = "Offline"
+    /** An away member's line: "Away · active 12m ago" (hours past an hour, days past a day); "Away" while the time is unknown. */
+    fun away(nowMs: Long, activeAtMs: Long?): String {
+        if (activeAtMs == null) return "Away"
+        val ago = (nowMs - activeAtMs).coerceAtLeast(0)
+        val minutes = ago / 60_000
+        return when {
+            minutes < 1 -> "Away · active just now"
+            minutes < 60 -> "Away · active ${minutes}m ago"
+            minutes < 24 * 60 -> "Away · active ${minutes / 60}h ago"
+            else -> "Away · active ${minutes / 1440}d ago"
+        }
+    }
+
+    const val CATEGORY_NOT_EMPTY = "Move or delete this category's channels and voice rooms first."
+    const val TOO_MANY_ROLES = "A server can have at most 25 roles."
+    const val TOO_MANY_INVITES = "A server can have at most 50 active invite links. Revoke one first."
+    const val MISSING_PERMISSION = "You don't have permission to do that."
+    const val HIERARCHY = "You can only manage roles and people below your highest role."
+
+    /**
+     * A refused server action (categories, roles, invites, joining, kicking) as a sentence; the relay's code is the
+     * exception's message.
+     */
+    fun serverError(e: RelayException): String = when {
+        e.kind == RelayErrorKind.APP_OUTDATED -> APP_OUTDATED
+        e.kind == RelayErrorKind.RELAY_OUTDATED -> RELAY_OUTDATED
+        e.kind == RelayErrorKind.NETWORK -> "Can't reach the relay. Check your connection."
+        e.message == INVITE_EXPIRED_CODE -> INVITE_EXPIRED
+        e.message == NOT_AN_INVITE_CODE -> NOT_AN_INVITE
+        e.message == "category_not_empty" -> CATEGORY_NOT_EMPTY
+        e.message == "too_many_roles" -> TOO_MANY_ROLES
+        e.message == "too_many_invites" -> TOO_MANY_INVITES
+        e.message == "missing_permission" -> MISSING_PERMISSION
+        e.message == "hierarchy" -> HIERARCHY
+        e.message == "built_in" -> "Built-in roles can't be changed that way."
+        e.message == "invalid_name" -> "That name isn't allowed."
+        e.message == "invalid_color" -> "Pick one of the colours."
+        e.message == "invalid_role" || e.message == "invalid_category" || e.message == "not_in_space" -> "That's no longer in this server."
+        e.message == "bad_order" -> "The list changed. Try again."
+        e.message == "no_access" -> "They can't see this channel."
+        e.message == "guest" -> "Guests can't join servers."
+        e.kind == RelayErrorKind.RATE_LIMITED -> "Too many attempts. Try again later."
+        e.kind == RelayErrorKind.UNAUTHORIZED -> RESET
+        spaceErrorCopy(e) != null -> spaceErrorCopy(e)!!
+        e.kind == RelayErrorKind.NOT_FOUND -> "That's no longer there."
+        else -> "Something went wrong. Try again."
+    }
+
     // ---- Voice clarity ([VOICE] above heads the settings card) ----
     const val NOISE_REMOVAL = "Noise removal"
     const val ECHO_REDUCTION = "Echo reduction"

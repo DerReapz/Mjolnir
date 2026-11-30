@@ -99,6 +99,9 @@ class VoiceController(
     /** Each space's voice rooms by space id, in the relay's order. */
     val rooms: StateFlow<Map<String, List<VoiceRoom>>> = _rooms.asStateFlow()
 
+    /** [spaceId]'s rooms by category id, each in order ([app.mjolnir.client.roomsByCategory]): what a server lists under each category. */
+    fun roomsByCategory(spaceId: String): Map<String?, List<VoiceRoom>> = app.mjolnir.client.roomsByCategory(_rooms.value[spaceId].orEmpty())
+
     private val _supported = MutableStateFlow(false)
     /**
      * True once a room list came back from the relay; false before that (it may be an old relay) and on a relay without

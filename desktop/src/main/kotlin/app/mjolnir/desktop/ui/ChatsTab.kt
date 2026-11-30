@@ -97,6 +97,11 @@ import app.mjolnir.client.messageReceipts
 import app.mjolnir.client.Presence
 import app.mjolnir.client.canInvite
 import app.mjolnir.client.chatSections
+import app.mjolnir.client.canManageRoom
+import app.mjolnir.client.categoryTree
+import app.mjolnir.client.lockedNote
+import app.mjolnir.client.Permissions
+import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.ChatKind
 import kotlinx.coroutines.delay
 import app.mjolnir.client.messageSegments
@@ -170,6 +175,12 @@ class ChatsUi(
     val presence: Map<String, Presence> = emptyMap(),
     /** Voice rooms: the list per space and the room this device is in. */
     val voice: VoiceUi = VoiceUi(),
+    /** A relay with servers: each server lists its categories (collapsible) with their channels and voice rooms. */
+    val servers: Boolean = false,
+    /** This device's spaces (their categories, roles and the viewer's permissions). */
+    val spaces: List<Space> = emptyList(),
+    /** The categories collapsed on this PC, by id. */
+    val collapsedCategories: Set<String> = emptySet(),
 ) {
     val selected: ChatSummary? get() = chats.firstOrNull { it.id == selectedId }
 
@@ -210,6 +221,8 @@ class ChatsActions(
     val onDismissSend: (String) -> Unit = {},
     /** The conversation's own overlays (message Info, the image viewer) opened or closed. */
     val onOverlayChange: (Boolean) -> Unit = {},
+    /** A category heading was clicked: collapse or expand it. */
+    val onToggleCategory: (String) -> Unit = {},
 )
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -242,6 +255,7 @@ internal fun ForgeBadge(text: String, muted: Boolean = false) = Text(
 private val MUTED_FILL = Color(0xFF6E7681)
 private val ONLINE_DOT = Color(0xFF3FB950)
 private val OFFLINE_DOT = Color(0xFF6E7681)
+private val AWAY_DOT = Color(0xFFEAB308)
 
 /** A channel shows as `# name`; a private chat by its name. */
 internal fun chatTitle(chat: ChatSummary) = if (chat.kind == ChatKind.OPEN) "# ${chat.name}" else chat.name
@@ -259,10 +273,15 @@ internal fun rememberMinuteClock(clock: () -> Long): Long {
 internal fun PresenceStatus(presence: Presence?, nowMs: Long, modifier: Modifier = Modifier) {
     val shown = presenceDisplay(presence, nowMs) ?: return
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(8.dp).background(if (shown.online) ONLINE_DOT else OFFLINE_DOT, CircleShape))
+        PresenceDot(shown)
         Text(shown.text, style = body(12, color = Forge.muted), maxLines = 1)
     }
 }
+
+/** The 8 dp dot: green online, yellow away, grey offline. */
+@Composable
+internal fun PresenceDot(shown: app.mjolnir.client.PresenceDisplay) =
+    Box(Modifier.size(8.dp).background(when { shown.away -> AWAY_DOT; shown.online -> ONLINE_DOT; else -> OFFLINE_DOT }, CircleShape))
 
 /** A compact button at the mockup's 32 px (34 px for [tall]), primary (accent) or outlined; disabled ones keep their place but do nothing. */
 @Composable
@@ -331,6 +350,11 @@ private fun ChatList(ui: ChatsUi, actions: ChatsActions, now: () -> Long, onNewR
                 item(key = "space-$spaceId") {
                     Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp)) { ForgeSectionLabel(spaceNames.getValue(spaceId)) }
                 }
+                val server = ui.spaces.firstOrNull { it.id == spaceId }?.takeIf { ui.servers && it.categories.isNotEmpty() }
+                if (server != null) {
+                    serverItems(server, chats, ui, actions, now, onNewRoom = { onNewRoom(spaceId) }, onManageRoom = onManageRoom)
+                    continue
+                }
                 val sections = chatSections(chats)
                 for ((label, rows) in listOf(Messages.CHANNELS to sections.channels, Messages.PRIVATE_CHATS to sections.privateChats)) {
                     if (rows.isEmpty()) continue
@@ -343,7 +367,7 @@ private fun ChatList(ui: ChatsUi, actions: ChatsActions, now: () -> Long, onNewR
                 }
                 if (ui.voice.supported) item(key = "voice-$spaceId") {
                     Column { VoiceRoomsSection(spaceId, ui.voice, ui.nicknameOf, actions.voice, onNewRoom = { onNewRoom(spaceId) },
-                        canManage = { it.creatorId == ui.selfId || it.spaceId in ui.adminSpaceIds }, onManage = onManageRoom) }
+                        canManage = { r -> r.creatorId == ui.selfId || r.spaceId in ui.adminSpaceIds || ui.spaces.firstOrNull { it.id == r.spaceId }?.let { canManageRoom(r, ui.selfId, it) } == true }, onManage = onManageRoom) }
                 }
             }
         }
@@ -353,8 +377,43 @@ private fun ChatList(ui: ChatsUi, actions: ChatsActions, now: () -> Long, onNewR
     }
 }
 
+/**
+ * A server's part of the list: each category (▾ expanded, › collapsed, remembered per PC) with its channels and voice
+ * rooms; a 🔒 on each locked category, channel and room.
+ */
+private fun androidx.compose.foundation.lazy.LazyListScope.serverItems(
+    server: Space, chats: List<ChatSummary>, ui: ChatsUi, actions: ChatsActions, now: () -> Long,
+    onNewRoom: () -> Unit, onManageRoom: (VoiceRoom) -> Unit,
+) {
+    val rooms = if (ui.voice.supported) ui.voice.rooms[server.id].orEmpty() else emptyList()
+    for (group in categoryTree(server, chats, rooms)) {
+        val category = group.category
+        val collapsed = category != null && category.id in ui.collapsedCategories
+        if (category != null) item(key = "category-${category.id}") {
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { actions.onToggleCategory(category.id) }
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text((if (collapsed) "› " else "▾ ") + category.name.uppercase(), style = body(12, ForgeFonts.inter600, Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                category.access?.let { LockIcon(lockedNote(server, it)) }
+            }
+        }
+        if (collapsed) continue
+        items(group.chats, key = { it.id }) { chat ->
+            val lock = (chat.access ?: category?.access)?.let { lockedNote(server, it) }
+            ChatListItem(chat, selected = chat.id == ui.selectedId, unread = ui.unread[chat.id] ?: 0, mention = chat.id in ui.unreadMentions, ui, now, onClick = { actions.onSelect(chat.id) }, lockNote = lock)
+        }
+        items(group.rooms, key = { "room-${it.id}" }) { room ->
+            val lock = (room.access ?: category?.access)?.let { lockedNote(server, it) }
+            VoiceRoomRow(room, ui.voice, ui.nicknameOf, actions.voice, canManageRoom(room, ui.selfId, server), onManageRoom, lockNote = lock)
+        }
+    }
+    if (ui.voice.supported) item(key = "new-room-${server.id}") { NewVoiceRoomButton(onNewRoom) }
+}
+
 @Composable
-private fun ChatListItem(chat: ChatSummary, selected: Boolean, unread: Int, mention: Boolean, ui: ChatsUi, now: () -> Long, onClick: () -> Unit) {
+private fun ChatListItem(chat: ChatSummary, selected: Boolean, unread: Int, mention: Boolean, ui: ChatsUi, now: () -> Long, onClick: () -> Unit, lockNote: String? = null) {
     val last = chat.lastMessage
     val preview = when {
         last == null -> "No messages yet"
@@ -370,6 +429,7 @@ private fun ChatListItem(chat: ChatSummary, selected: Boolean, unread: Int, ment
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(chatTitle(chat), Modifier.weight(1f, fill = false), style = body(14, ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (lockNote != null) LockIcon(lockNote)
                 if (chat.muted) Text(Messages.MUTED, style = body(11, color = Forge.muted), maxLines = 1)
                 if (!chat.member) {
                     Text(
@@ -447,6 +507,8 @@ private fun Conversation(ui: ChatsUi, actions: ChatsActions) {
         return
     }
     val isAdmin = chat.spaceId in ui.adminSpaceIds
+    // Deleting others' messages: the admin, or Delete others' messages on a relay with servers.
+    val moderator = isAdmin || ui.spaces.firstOrNull { it.id == chat.spaceId }?.let { Permissions.can(it, Permission.DELETE_MESSAGES, ui.selfId) } == true
     var editing by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
     var info by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
     var viewing by remember(chat.id) { mutableStateOf<Pair<ChatMessage, Attachment>?>(null) }
@@ -495,7 +557,7 @@ private fun Conversation(ui: ChatsUi, actions: ChatsActions) {
                     val event = m.event
                     if (event != null) SystemLine(Messages.systemLine(event, nameOf))
                     else MessageRow(
-                        m, mine = m.author.deviceId == ui.selfId, byAdmin = isAdmin, ui, actions, onEdit = { editing = it }, onInfo = { info = it },
+                        m, mine = m.author.deviceId == ui.selfId, byAdmin = moderator, ui, actions, onEdit = { editing = it }, onInfo = { info = it },
                         receiptLine = if (m.id == latestOwn?.id) receiptLineOf(m, ui) else "",
                         onOpen = { a -> viewing = m to a },
                     )
@@ -810,6 +872,8 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
     val members by remember(id) { id?.let(c.chats::members) ?: MutableStateFlow(emptyList()) }.collectAsState()
     val presence by c.chats.presence.collectAsState()
     val voiceRooms by c.voice.rooms.collectAsState()
+    val serverFeatures by c.serverFeatures.collectAsState()
+    val config by c.config.collectAsState()
     val voiceSupported by c.voice.supported.collectAsState()
     val voiceActive by c.voice.active.collectAsState()
     val voiceNotice by c.voiceNotice.collectAsState()
@@ -859,6 +923,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
         onDropFiles = { files -> if (id != null) c.sendChatFiles(id, files) },
         onDismissSend = c.chats::dismissSend,
         onOverlayChange = { conversationOverlay = it },
+        onToggleCategory = c::toggleCategory,
         voice = VoiceActions(
             onJoin = c::joinVoice, onLeave = c.voice::leave, onMute = c.voice::setMuted, onTalking = c.voice::setTalking,
             onOpenMic = c.voice::setOpenMic, onCreateRoom = c::createVoiceRoom, onRename = { r, n -> c.renameVoiceRoom(r.id, n) }, onDelete = { c.deleteVoiceRoom(it.id) }, onDismissNotice = c::dismissVoiceNotice, onVoiceSettings = onVoiceSettings,
@@ -872,6 +937,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
                 pending = pending, media = c.chatMediaSource, animate = showing, info = info, video = JavaFxVideo,
                 overlayOpen = dialog != null, presence = presence,
                 voice = VoiceUi(voiceSupported, spaces, voiceRooms, voiceActive, voiceNotice),
+                servers = serverFeatures, spaces = spaces, collapsedCategories = config.collapsedCategories,
             ),
             actions,
         )
@@ -903,6 +969,7 @@ fun ChatsTab(c: AppController, parent: java.awt.Component? = null, onVoiceSettin
                             onDeny = { i -> run { denyInvite(i.id) } },
                         ),
                         presence = presence,
+                        space = spaces.firstOrNull { it.id == selected.spaceId },
                     ),
                     onClose = close,
                 )

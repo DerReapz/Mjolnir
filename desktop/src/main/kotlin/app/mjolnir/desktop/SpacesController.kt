@@ -1,6 +1,11 @@
 package app.mjolnir.desktop
 
+import app.mjolnir.client.AccessUpdate
 import app.mjolnir.client.ClaimOutcome
+import app.mjolnir.client.Messages
+import app.mjolnir.protocol.CreateRoleRequest
+import app.mjolnir.protocol.Invite
+import app.mjolnir.protocol.UpdateRoleRequest
 import app.mjolnir.client.RelayApi
 import app.mjolnir.client.RelayErrorKind
 import app.mjolnir.client.RelayException
@@ -25,7 +30,7 @@ data class InviteUi(val spaceId: String, val code: String, val expiresAtMs: Long
 /** The join flow as the dialog shows it. */
 sealed interface JoinUi {
     data object Idle : JoinUi
-    /** The code was claimed; the admin has to accept. */
+    /** The code was claimed; the admin has to accept (the old join codes, on a relay without servers). */
     data class Waiting(val adminName: String) : JoinUi
     data class Joined(val spaceName: String) : JoinUi
     data class Failed(val message: String) : JoinUi
@@ -48,6 +53,8 @@ class SpacesController(
     private val onUnauthorized: () -> Unit = {},
     /** Runs with every space this device is in each time the list is (re)loaded. */
     private val onSpacesLoaded: (List<Space>) -> Unit = {},
+    /** A relay with servers (protocol 3): joining takes an invite link or code; else the old join-code flow. */
+    private val serverFeatures: () -> Boolean = { false },
 ) {
     private val _spaces = MutableStateFlow<List<Space>>(emptyList())
     val spaces: StateFlow<List<Space>> = _spaces.asStateFlow()
@@ -63,6 +70,14 @@ class SpacesController(
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
     private var joinJob: Job? = null
+
+    private val _serverInvites = MutableStateFlow<Map<String, List<Invite>>>(emptyMap())
+    /** The active invite links of each server whose Invites tab was opened, by space id. */
+    val serverInvites: StateFlow<Map<String, List<Invite>>> = _serverInvites.asStateFlow()
+
+    private val _createdLink = MutableStateFlow<String?>(null)
+    /** The invite link just made (to copy), until another is made or it is dismissed. */
+    val createdLink: StateFlow<String?> = _createdLink.asStateFlow()
 
     /** Spaces this device deleted itself: their [onSpaceDeleted] event needs no "was deleted" notice. */
     private val deletedHere = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
@@ -88,10 +103,14 @@ class SpacesController(
         quietly { fetch() }
     }
 
-    /** Claims [code] as a space invite and waits for the admin; an active attempt is not restarted. */
+    /**
+     * On a relay with servers, joins by invite link or code at once; else claims [code] as a space invite and waits for
+     * the admin. An active attempt is not restarted.
+     */
     fun join(code: String): Job? {
         if (joinJob?.isActive == true) return null
         _join.value = JoinUi.Idle
+        if (serverFeatures()) return scope.launch { joinServer(code) }.also { joinJob = it }
         return scope.launch {
             val api = api()
             if (api == null) { _join.value = JoinUi.Failed(NO_CONNECTION); return@launch }
@@ -114,6 +133,90 @@ class SpacesController(
                 }
             }
         }.also { joinJob = it }
+    }
+
+    private suspend fun joinServer(input: String) {
+        val api = api()
+        if (api == null) { _join.value = JoinUi.Failed(NO_CONNECTION); return }
+        try {
+            val space = api.joinServerInvite(input.trim())
+            quietly { fetch() }; onPeersAffected()
+            _join.value = JoinUi.Joined(space.name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RelayException) {
+            _join.value = JoinUi.Failed(Messages.serverError(e))
+            if (e.kind == RelayErrorKind.UNAUTHORIZED) onUnauthorized()
+        }
+    }
+
+    // ---- Servers: invites, categories, placement, roles (each refreshes the list; a refusal becomes the notice) ----
+
+    fun loadInvites(spaceId: String): Job = scope.launch { serverAction { fetchInvites(it, spaceId) } }
+
+    private suspend fun fetchInvites(api: RelayApi, spaceId: String) {
+        val list = api.invites(spaceId)
+        _serverInvites.value = _serverInvites.value + (spaceId to list)
+    }
+
+    fun createInvite(spaceId: String, expiresInMinutes: Int?, maxUses: Int?): Job = scope.launch {
+        serverAction { api ->
+            val invite = api.createInvite(spaceId, expiresInMinutes, maxUses)
+            _createdLink.value = api.inviteLink(invite.code) ?: invite.code
+            fetchInvites(api, spaceId)
+        }
+    }
+
+    fun dismissCreatedLink() { _createdLink.value = null }
+
+    fun revokeInvite(spaceId: String, code: String): Job = scope.launch { serverAction { it.revokeInvite(code); fetchInvites(it, spaceId) } }
+
+    fun createCategory(spaceId: String, name: String): Job = serverChange { it.createCategory(spaceId, name) }
+    fun renameCategory(spaceId: String, categoryId: String, name: String): Job = serverChange { it.updateCategory(spaceId, categoryId, name = name) }
+    /** Moves a category [delta] places (-1 up, +1 down) among the space's. */
+    fun moveCategory(space: Space, categoryId: String, delta: Int): Job = serverChange { api ->
+        val ordered = space.categories.sortedBy { it.position }
+        val at = ordered.indexOfFirst { it.id == categoryId }
+        val to = at + delta
+        if (at >= 0 && to in ordered.indices) api.updateCategory(space.id, categoryId, position = ordered[to].position)
+    }
+    fun lockCategory(spaceId: String, categoryId: String, access: AccessUpdate): Job = serverChange { it.updateCategory(spaceId, categoryId, access = access) }
+    fun deleteCategory(spaceId: String, categoryId: String): Job = serverChange { it.deleteCategory(spaceId, categoryId) }
+    fun placeChat(chatId: String, categoryId: String? = null, position: Int? = null, access: AccessUpdate = AccessUpdate.Keep): Job =
+        serverChange { it.placeChat(chatId, categoryId, position, access) }
+    fun placeRoom(roomId: String, categoryId: String? = null, position: Int? = null, access: AccessUpdate = AccessUpdate.Keep): Job =
+        serverChange { it.placeRoom(roomId, categoryId, position, access) }
+    fun createRole(spaceId: String, req: CreateRoleRequest): Job = serverChange { it.createRole(spaceId, req) }
+    fun updateRole(spaceId: String, roleId: String, req: UpdateRoleRequest): Job = serverChange { it.updateRole(spaceId, roleId, req) }
+    fun deleteRole(spaceId: String, roleId: String): Job = serverChange { it.deleteRole(spaceId, roleId) }
+    /** Moves one of the space's own roles [delta] places (-1 up, +1 down); the Admin role and @everyone keep theirs. */
+    fun moveRole(space: Space, roleId: String, delta: Int): Job = serverChange { api ->
+        val own = space.roles.filter { it.builtIn == null }.sortedBy { it.position }.map { it.id }.toMutableList()
+        val at = own.indexOf(roleId)
+        val to = at + delta
+        if (at >= 0 && to in own.indices) {
+            own.add(to, own.removeAt(at))
+            api.orderRoles(space.id, own)
+        }
+    }
+    fun setMemberRoles(spaceId: String, personId: String, roleIds: List<String>): Job = serverChange { it.setMemberRoles(spaceId, personId, roleIds) }
+
+    private fun serverChange(action: suspend (RelayApi) -> Unit): Job = scope.launch {
+        if (serverAction(action)) quietly { fetch() }
+    }
+
+    /** Runs a server action the user started; a refusal becomes the [notice] in the server copy ([Messages.serverError]). */
+    private suspend fun serverAction(block: suspend (RelayApi) -> Unit): Boolean {
+        try {
+            block(requireApi())
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RelayException) {
+            _notice.value = Messages.serverError(e)
+            if (e.kind == RelayErrorKind.UNAUTHORIZED) onUnauthorized()
+            return false
+        }
     }
 
     fun dismissJoin() { if (joinJob?.isActive != true) _join.value = JoinUi.Idle }
@@ -139,6 +242,7 @@ class SpacesController(
     /** Forgets everything (the registration was reset or the relay changed). */
     fun clear() {
         _spaces.value = emptyList(); _invite.value = null; _join.value = JoinUi.Idle; _notice.value = null
+        _serverInvites.value = emptyMap(); _createdLink.value = null
     }
 
     fun dismissNotice() { _notice.value = null }

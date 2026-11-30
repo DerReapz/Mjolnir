@@ -111,34 +111,52 @@ internal fun VoiceRoomsSection(
     canManage: (VoiceRoom) -> Boolean = { false }, onManage: (VoiceRoom) -> Unit = {},
 ) {
     Text(Messages.VOICE, style = voiceBody(12, ForgeFonts.inter600, Forge.muted), modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 2.dp))
-    for (room in ui.rooms[spaceId].orEmpty()) {
-        val names = room.participants.joinToString(", ") { nicknameOf(it) }
-        val inRoom = ui.active?.roomId == room.id
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(
-                Modifier.weight(1f).heightIn(min = 36.dp)
-                    .background(if (inRoom) Forge.surface else androidx.compose.ui.graphics.Color.Transparent, Forge.rowShape)
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Button
-                        contentDescription = if (names.isEmpty()) room.name else "${room.name} — $names"
-                    }
-                    .clickable { actions.onJoin(room) }.padding(horizontal = 14.dp, vertical = 6.dp),
-            ) {
-                Text("🔊 ${room.name}", style = voiceBody(14, if (inRoom) ForgeFonts.inter600 else ForgeFonts.inter400, if (inRoom) Forge.accent else Forge.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (names.isNotEmpty()) Text(names, style = voiceBody(12, color = Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (canManage(room)) Text(
-                "⋯", style = voiceBody(16, color = Forge.muted),
-                modifier = Modifier.clickable(role = Role.Button) { onManage(room) }.padding(horizontal = 10.dp, vertical = 6.dp)
-                    .semantics { contentDescription = "Room options: ${room.name}" },
-            )
-        }
-    }
-    Text(
-        Messages.NEW_VOICE_ROOM, style = voiceBody(13, ForgeFonts.inter600, Forge.accent),
-        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onNewRoom).padding(horizontal = 14.dp, vertical = 8.dp),
-    )
+    for (room in ui.rooms[spaceId].orEmpty()) VoiceRoomRow(room, ui, nicknameOf, actions, canManage(room), onManage)
+    NewVoiceRoomButton(onNewRoom)
 }
+
+@Composable
+internal fun NewVoiceRoomButton(onNewRoom: () -> Unit) = Text(
+    Messages.NEW_VOICE_ROOM, style = voiceBody(13, ForgeFonts.inter600, Forge.accent),
+    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onNewRoom).padding(horizontal = 14.dp, vertical = 8.dp),
+)
+
+/** One voice room: its name (🔒 with [lockNote] when locked), who is in it, and its options for those who manage it. */
+@Composable
+internal fun VoiceRoomRow(
+    room: VoiceRoom, ui: VoiceUi, nicknameOf: (Peer) -> String, actions: VoiceActions,
+    canManage: Boolean, onManage: (VoiceRoom) -> Unit, lockNote: String? = null,
+) {
+    val names = room.participants.joinToString(", ") { nicknameOf(it) }
+    val inRoom = ui.active?.roomId == room.id
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f).heightIn(min = 36.dp)
+                .background(if (inRoom) Forge.surface else androidx.compose.ui.graphics.Color.Transparent, Forge.rowShape)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = if (names.isEmpty()) room.name else "${room.name} — $names"
+                }
+                .clickable { actions.onJoin(room) }.padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            Text("🔊 ${room.name}", style = voiceBody(14, if (inRoom) ForgeFonts.inter600 else ForgeFonts.inter400, if (inRoom) Forge.accent else Forge.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (names.isNotEmpty()) Text(names, style = voiceBody(12, color = Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (lockNote != null) LockIcon(lockNote)
+        if (canManage) Text(
+            "⋯", style = voiceBody(16, color = Forge.muted),
+            modifier = Modifier.clickable(role = Role.Button) { onManage(room) }.padding(horizontal = 10.dp, vertical = 6.dp)
+                .semantics { contentDescription = "Room options: ${room.name}" },
+        )
+    }
+}
+
+/** The 🔒 of a locked category, channel or voice room; [note] (`Only D&D can see this channel.`) is what it says. */
+@Composable
+internal fun LockIcon(note: String) = Text(
+    "🔒", style = voiceBody(12, color = Forge.muted),
+    modifier = Modifier.padding(horizontal = 4.dp).semantics { contentDescription = note },
+)
 
 /** The room this device is in: who is there (a ring around who speaks, 🔇 by who is muted), mute, leave, and how to talk. */
 @Composable

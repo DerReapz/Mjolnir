@@ -54,6 +54,24 @@ import app.mjolnir.protocol.CreateVoiceRoomRequest
 import app.mjolnir.protocol.VoiceRoom
 import app.mjolnir.protocol.VoiceMute
 import app.mjolnir.protocol.VoiceRoster
+import app.mjolnir.protocol.Access
+import app.mjolnir.protocol.Category
+import app.mjolnir.protocol.CreateCategoryRequest
+import app.mjolnir.protocol.CreateInviteRequest
+import app.mjolnir.protocol.CreateRoleRequest
+import app.mjolnir.protocol.IdleRequest
+import app.mjolnir.protocol.Invite
+import app.mjolnir.protocol.InviteCode
+import app.mjolnir.protocol.JoinInviteRequest
+import app.mjolnir.protocol.MemberRolesRequest
+import app.mjolnir.protocol.Role
+import app.mjolnir.protocol.RoleOrderRequest
+import app.mjolnir.protocol.UpdateRoleRequest
+import io.ktor.http.encodeURLPathPart
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import app.mjolnir.client.voice.VoiceLink
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
@@ -673,11 +691,85 @@ class RelayClient(
 
     override suspend fun endRoom(id: String) { call { http.delete("$base/v1/rooms/$id") { auth() } } }
 
-    // The relay answers with an invite link now (7 days, unlimited uses by default); until the apps show invite links it
-    // is read into the old code shape, an invite that never expires reading as the far future.
-    override suspend fun createInvite(spaceId: String): PairingCodeResponse =
-        callBody<app.mjolnir.protocol.Invite> { http.post("$base/v1/spaces/$spaceId/invites") { auth() } }
-            .let { PairingCodeResponse(it.code, it.expiresAtMs ?: Long.MAX_VALUE) }
+    override suspend fun createInvite(spaceId: String, expiresInMinutes: Int?, maxUses: Int?): Invite = callBody {
+        http.post("$base/v1/spaces/$spaceId/invites") { auth(); jsonBody(CreateInviteRequest(expiresInMinutes, maxUses)) }
+    }
+
+    override suspend fun invites(spaceId: String): List<Invite> = callBody { http.get("$base/v1/spaces/$spaceId/invites") { auth() } }
+
+    override suspend fun revokeInvite(code: String) { call { http.delete("$base/v1/invites/${code.encodeURLPathPart()}") { auth() } } }
+
+    override suspend fun joinServerInvite(codeOrLink: String): Space {
+        // Anything that isn't a code or a link to one can't name an invite; the relay would answer not_found.
+        val code = InviteCode.extract(codeOrLink) ?: throw RelayException(RelayErrorKind.INVALID, NOT_AN_INVITE_CODE)
+        return try {
+            callBody { http.post("$base/v1/invites/join") { auth(); jsonBody(JoinInviteRequest(code)) } }
+        } catch (e: RelayException) {
+            // An unknown code reads like an expired one, as on the invite page.
+            if (e.kind == RelayErrorKind.NOT_FOUND) throw RelayException(e.kind, INVITE_EXPIRED_CODE, e) else throw e
+        }
+    }
+
+    override suspend fun setIdle(idle: Boolean) { call { http.post("$base/v1/presence/idle") { auth(); jsonBody(IdleRequest(idle)) } } }
+
+    override fun inviteLink(code: String): String = base + InviteCode.path(code)
+
+    override suspend fun createCategory(spaceId: String, name: String): Category = callBody {
+        http.post("$base/v1/spaces/$spaceId/categories") { auth(); jsonBody(CreateCategoryRequest(name)) }
+    }
+
+    override suspend fun updateCategory(spaceId: String, categoryId: String, name: String?, position: Int?, access: AccessUpdate): Category = callBody {
+        http.patch("$base/v1/spaces/$spaceId/categories/$categoryId") { auth(); patchBody(name?.let { "name" to JsonPrimitive(it) }, position, null, access) }
+    }
+
+    override suspend fun deleteCategory(spaceId: String, categoryId: String) {
+        call { http.delete("$base/v1/spaces/$spaceId/categories/$categoryId") { auth() } }
+    }
+
+    override suspend fun placeChat(chatId: String, categoryId: String?, position: Int?, access: AccessUpdate): ChatSummary = callBody {
+        http.patch("$base/v1/chats/$chatId/placement") { auth(); patchBody(null, position, categoryId, access) }
+    }
+
+    override suspend fun placeRoom(roomId: String, categoryId: String?, position: Int?, access: AccessUpdate): VoiceRoom = callBody {
+        http.patch("$base/v1/voice-rooms/$roomId/placement") { auth(); patchBody(null, position, categoryId, access) }
+    }
+
+    /**
+     * A PATCH body with only the fields given: a missing `access` keeps the lock, an explicit `"access": null` unlocks
+     * (which the protocol's request classes never send, so this body is built by hand).
+     */
+    private fun HttpRequestBuilder.patchBody(name: Pair<String, JsonPrimitive>?, position: Int?, categoryId: String?, access: AccessUpdate) {
+        val body = buildJsonObject {
+            name?.let { put(it.first, it.second) }
+            categoryId?.let { put("categoryId", it) }
+            position?.let { put("position", it) }
+            when (access) {
+                AccessUpdate.Keep -> {}
+                AccessUpdate.Unlock -> put("access", JsonNull)
+                is AccessUpdate.Lock -> put("access", MjolnirJson.encodeToJsonElement(Access.serializer(), access.access))
+            }
+        }
+        contentType(ContentType.Application.Json)
+        setBody(body.toString())
+    }
+
+    override suspend fun createRole(spaceId: String, req: CreateRoleRequest): Role = callBody {
+        http.post("$base/v1/spaces/$spaceId/roles") { auth(); jsonBody(req) }
+    }
+
+    override suspend fun updateRole(spaceId: String, roleId: String, req: UpdateRoleRequest): Role = callBody {
+        http.patch("$base/v1/spaces/$spaceId/roles/$roleId") { auth(); jsonBody(req) }
+    }
+
+    override suspend fun deleteRole(spaceId: String, roleId: String) { call { http.delete("$base/v1/spaces/$spaceId/roles/$roleId") { auth() } } }
+
+    override suspend fun orderRoles(spaceId: String, roleIds: List<String>): List<Role> = callBody {
+        http.put("$base/v1/spaces/$spaceId/roles/order") { auth(); jsonBody(RoleOrderRequest(roleIds)) }
+    }
+
+    override suspend fun setMemberRoles(spaceId: String, personId: String, roleIds: List<String>): Space = callBody {
+        http.put("$base/v1/spaces/$spaceId/members/$personId/roles") { auth(); jsonBody(MemberRolesRequest(roleIds)) }
+    }
 
     override suspend fun removeMember(spaceId: String, deviceId: String) {
         call { http.delete("$base/v1/spaces/$spaceId/members/$deviceId") { auth() } }

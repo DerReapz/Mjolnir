@@ -1,0 +1,239 @@
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package app.mjolnir.desktop.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.runComposeUiTest
+import app.mjolnir.client.FakeRelayApi
+import app.mjolnir.client.Messages
+import app.mjolnir.client.Presence
+import app.mjolnir.client.RelayMode
+import app.mjolnir.client.ServerSettingsTab
+import app.mjolnir.desktop.AppController
+import app.mjolnir.desktop.JoinUi
+import app.mjolnir.desktop.SpacesController
+import app.mjolnir.desktop.offlineUpdater
+import app.mjolnir.desktop.voice.DesktopAudioFactory
+import app.mjolnir.protocol.Access
+import app.mjolnir.protocol.Account
+import app.mjolnir.protocol.Category
+import app.mjolnir.protocol.ChatKind
+import app.mjolnir.protocol.ChatSummary
+import app.mjolnir.protocol.DeviceKind
+import app.mjolnir.protocol.Peer
+import app.mjolnir.protocol.Permission
+import app.mjolnir.protocol.Role
+import app.mjolnir.protocol.Space
+import app.mjolnir.protocol.VoiceRoom
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.io.TempDir
+
+class ServerSettingsTest {
+    @TempDir lateinit var dir: File
+
+    private val now = 1_700_000_000_000L
+    private val ann = Peer("ann", "Ann", DeviceKind.PC, online = true)
+    private val dee = Peer("dee", "Dee", DeviceKind.PHONE, online = true, away = true, activeAtMs = now - 12 * 60_000)
+    private val zed = Peer("zed", "Zed", DeviceKind.PC, online = true)
+    private val off = Peer("off", "Off", DeviceKind.PHONE, online = false, lastSeenMs = now - 2 * 3_600_000)
+    private val adminRole = Role("r-admin", "Admin", "amber", 0, true, Permission.entries.toSet(), "admin")
+    private val dnd = Role("r-dnd", "D&D", "purple", 1, true, emptySet())
+    private val everyone = Role("r-all", "@everyone", "blue", 2, false, setOf(Permission.CREATE_INVITES), "everyone")
+    private val general = Category("g", "General", 1)
+    private val tabletop = Category("t", "Tabletop", 0, Access(roleIds = listOf("r-dnd")))
+
+    private fun server(perms: Set<Permission> = Permission.entries.toSet()) = Space(
+        "s1", "Friends", "ann", listOf(ann, dee, zed, off),
+        categories = listOf(general, tabletop), roles = listOf(adminRole, dnd, everyone), myPermissions = perms,
+        memberRoles = mapOf("ann" to listOf("r-admin"), "dee" to listOf("r-dnd")),
+    )
+
+    private fun chat(id: String, name: String, cat: String, pos: Int = 0, access: Access? = null) =
+        ChatSummary(id, "s1", "Friends", name, "ann", 1, 1, true, null, kind = ChatKind.OPEN, categoryId = cat, position = pos, access = access)
+
+    private val chats = listOf(chat("c1", "general", "g"), chat("c2", "campaign", "t"), chat("c3", "staff", "g", 1, Access(personIds = listOf("ann"))))
+    private val rooms = mapOf("s1" to listOf(VoiceRoom("v1", "s1", "Lounge", "ann", categoryId = "g"), VoiceRoom("v2", "s1", "Table", "ann", categoryId = "t")))
+
+    private fun ui(collapsed: Set<String> = emptySet(), space: Space = server()) = ChatsUi(
+        chats, emptyList(), emptyMap(), "ann", setOf("s1"), null, emptyList(), emptyList(), { it.name }, notice = null,
+        voice = VoiceUi(true, listOf(space), rooms), servers = true, spaces = listOf(space), collapsedCategories = collapsed,
+    )
+
+    @Test fun categoriesListedInOrderAndCollapse() = runComposeUiTest {
+        var collapsed by mutableStateOf(emptySet<String>())
+        val toggled = mutableListOf<String>()
+        setContent {
+            MjolnirTheme {
+                ChatsTabContent(ui(collapsed), ChatsActions(onToggleCategory = { toggled += it; collapsed = if (it in collapsed) collapsed - it else collapsed + it }), now = { now })
+            }
+        }
+        val top = onNodeWithText("▾ TABLETOP").fetchSemanticsNode().boundsInRoot.top
+        val next = onNodeWithText("▾ GENERAL").fetchSemanticsNode().boundsInRoot.top
+        assertTrue(top < next, "categories in their order")
+        assertTrue(onNodeWithText("# general").fetchSemanticsNode().boundsInRoot.top < onNodeWithText("# staff").fetchSemanticsNode().boundsInRoot.top)
+        onNodeWithText("🔊 Table").assertExists()
+        onNodeWithText("▾ TABLETOP").performClick()
+        assertEquals(listOf("t"), toggled)
+        onNodeWithText("› TABLETOP").assertExists()
+        onNodeWithText("# campaign").assertDoesNotExist()
+        onNodeWithText("🔊 Table").assertDoesNotExist()
+        onNodeWithText("# general").assertExists()
+    }
+
+    @Test fun collapsedCategoriesAreRememberedOnThisPc() = runTest {
+        File(dir, "config.json").writeText("""{"relayUrl":"https://a.example","deviceName":"PC"}""")
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val c = AppController(dir, scope, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = { s, f -> DesktopAudioFactory(s, f) }) { _, _ -> FakeRelayApi() }
+        c.toggleCategory("t")
+        assertEquals(setOf("t"), c.config.value.collapsedCategories)
+        assertTrue(File(dir, "config.json").readText().contains("collapsedCategories"))
+        c.toggleCategory("t")
+        assertEquals(emptySet(), c.config.value.collapsedCategories)
+        scope.cancel()
+    }
+
+    @Test fun lockedItemsShowLock() = runComposeUiTest {
+        setContent { MjolnirTheme { ChatsTabContent(ui(), ChatsActions(), now = { now }) } }
+        // The category heading, and each item in it (they follow its lock): #campaign and Table.
+        onAllNodesWithContentDescription("Only D&D can see this channel.").assertCountEquals(3)
+        // #staff has its own lock; #general and Lounge none.
+        onAllNodesWithContentDescription("Only Ann can see this channel.").assertCountEquals(1)
+    }
+
+    @Test fun settingsTabsOnlyWithPermission() = runComposeUiTest {
+        var space by mutableStateOf(server())
+        var self by mutableStateOf("ann")
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(
+                    ServerSettingsUi(space, self, chats, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }), ServerSettingsActions(), onClose = {},
+                )
+            }
+        }
+        for (tab in listOf("Categories", "Roles", "Invites", "Members")) onNodeWithText(tab).assertExists()
+        // Dee holds only what @everyone gives: Create invites.
+        space = server(setOf(Permission.CREATE_INVITES)); self = "dee"
+        onNodeWithText("Invites").assertExists()
+        onNodeWithText("Categories").assertDoesNotExist()
+        onNodeWithText("Roles").assertDoesNotExist()
+        onNodeWithText("Members").assertDoesNotExist()
+        onNodeWithText(Messages.CREATE_LINK).assertExists()
+    }
+
+    @Test fun serverSettingsButtonOnlyWithATab() = runComposeUiTest {
+        var space by mutableStateOf(server(setOf(Permission.CREATE_INVITES)))
+        val opened = mutableListOf<SpaceDialog>()
+        setContent { MjolnirTheme { SpacesSection(listOf(space), "dee", { it.name }, null, null, { opened += it }, SpacesActions(), clock = { now }, serverFeatures = true) } }
+        onNodeWithText("Server settings…").performClick()
+        assertEquals(SpaceDialog.Settings(space), opened.single())
+        onNodeWithText("Invite…").performClick()
+        assertEquals(SpaceDialog.Settings(space, ServerSettingsTab.INVITES), opened.last())
+        space = server(emptySet()).copy(roles = listOf(adminRole, dnd, everyone.copy(permissions = emptySet())))
+        onNodeWithText("Server settings…").assertDoesNotExist()
+        onNodeWithText("Invite…").assertDoesNotExist()
+    }
+
+    @Test fun joinByLink() = runTest {
+        val api = FakeRelayApi().apply { offerInvite("ABCD2345", Space("s9", "Friends", "ann", listOf(ann))) }
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val c = SpacesController({ api }, scope, { now }, serverFeatures = { true })
+        c.join("https://relay.example/i/ABCD2345"); advanceUntilIdle()
+        assertEquals(JoinUi.Joined("Friends"), c.join.value)
+        assertEquals(listOf("ABCD2345"), api.joinedCodes)
+        assertEquals(listOf("s9"), c.spaces.value.map { it.id })
+        c.dismissJoin()
+        c.join("XXXX2345"); advanceUntilIdle()
+        assertEquals(JoinUi.Failed(Messages.INVITE_EXPIRED), c.join.value)
+        c.join("hello"); advanceUntilIdle()
+        assertEquals(JoinUi.Failed(Messages.NOT_AN_INVITE), c.join.value)
+        assertTrue(api.claimExpects.isEmpty(), "no old join codes on a servers relay")
+        scope.cancel()
+    }
+
+    @Test fun joinServerDialogTakesALinkOrCode() = runComposeUiTest {
+        val joined = mutableListOf<String>()
+        var join by mutableStateOf<JoinUi>(JoinUi.Idle)
+        setContent { MjolnirTheme { SpaceDialogHost(SpaceDialog.JoinServer, join, SpacesActions(onJoin = { joined += it }), onClose = {}) } }
+        onNodeWithText(Messages.JOIN_A_SERVER).assertExists()
+        onNode(hasSetTextAction()).performTextInput("https://relay.example/i/ABCD2345")
+        onNodeWithText("Join").performClick()
+        assertEquals(listOf("https://relay.example/i/ABCD2345"), joined)
+        join = JoinUi.Failed(Messages.INVITE_EXPIRED)
+        onNodeWithText("This invite has expired").assertExists()
+        join = JoinUi.Joined("Friends")
+        onNodeWithText("Joined Friends").assertExists()
+    }
+
+    @Test fun memberGrouping() = runComposeUiTest {
+        setContent {
+            MjolnirTheme {
+                SpacesSection(
+                    listOf(server()), "ann", { it.name }, null, null, {}, SpacesActions(), clock = { now },
+                    presence = mapOf("zed" to Presence(true, null, voiceRoomId = "v1")), accounts = true, serverFeatures = true,
+                    roomName = { if (it == "v1") "Lounge" else null },
+                )
+            }
+        }
+        for (heading in listOf("ADMIN — 1", "D&D — 1", "ONLINE — 1", "OFFLINE — 1")) onNodeWithText(heading).assertExists()
+        assertTrue(onNodeWithText("ADMIN — 1").fetchSemanticsNode().boundsInRoot.top < onNodeWithText("D&D — 1").fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(onNodeWithText("ONLINE — 1").fetchSemanticsNode().boundsInRoot.top < onNodeWithText("OFFLINE — 1").fetchSemanticsNode().boundsInRoot.top)
+        onNodeWithText("Away · active 12m ago").assertExists()
+        onNodeWithText("In voice: Lounge").assertExists()
+        onNodeWithText("Last seen 2h ago").assertExists()
+        onNodeWithText(Messages.membersOnline(3)).assertExists()
+    }
+
+    @Test fun idleReportedAfterTenMinutes() = runTest {
+        val sam = Account("acct-1", "sam", "Sam")
+        val api = FakeRelayApi().apply { relayMode = RelayMode.SERVERS; account = sam; me = Peer("acct-1", "Sam", DeviceKind.PC) }
+        File(dir, "config.json").writeText(
+            """{"relayUrl":"https://a.example","deviceId":"dev-9","token":"tok","deviceName":"PC","session":{"mode":"SERVERS","account":{"id":"acct-1","username":"sam","displayName":"Sam"}}}""",
+        )
+        var idleMs: Long? = 9 * 60_000L + 59_000
+        var clock = now
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val c = AppController(
+            dir, scope, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = { s, f -> DesktopAudioFactory(s, f) },
+            systemIdleMillis = { idleMs }, clock = { clock },
+        ) { _, _ -> api }
+        assertTrue(c.serverFeatures.value)
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(emptyList(), api.idleReports, "9:59 without input is not idle yet")
+        idleMs = 10 * 60_000L
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf(true), api.idleReports)
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf(true), api.idleReports, "told once")
+        idleMs = 1_000
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf(true, false), api.idleReports)
+
+        // Without the OS idle time, the last input in the app window counts.
+        idleMs = null
+        c.noteInput()
+        clock += 10 * 60_000L
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf(true, false, true), api.idleReports)
+        c.noteInput()
+        c.checkIdle(); advanceUntilIdle()
+        assertEquals(listOf(true, false, true, false), api.idleReports)
+        scope.cancel()
+    }
+}

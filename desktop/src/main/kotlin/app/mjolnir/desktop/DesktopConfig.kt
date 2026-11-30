@@ -27,6 +27,8 @@ data class DesktopConfig(
     val echoLeaks: Map<String, Float> = emptyMap(),
     /** The relay's mode, the signed-in account and a revoked token kept for the next sign-in ([app.mjolnir.client.AccountController]). */
     val session: SavedSession = SavedSession(),
+    /** The server categories collapsed in the Chats tab's list, by category id (remembered on this PC only). */
+    val collapsedCategories: Set<String> = emptySet(),
 )
 
 /** The save folder: the configured one, else `%USERPROFILE%\Downloads\Mjolnir`; created on demand. */

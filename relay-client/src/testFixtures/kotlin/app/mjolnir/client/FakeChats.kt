@@ -36,6 +36,9 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
         val kind: ChatKind = ChatKind.PRIVATE,
         /** Devices that muted the chat. */
         val mutedBy: MutableSet<String> = mutableSetOf(),
+        var categoryId: String? = null,
+        var position: Int = 0,
+        var access: app.mjolnir.protocol.Access? = null,
     )
 
     class Invite(val id: String, val chatId: String, val inviteeId: String, val inviterId: String, var state: InviteState)
@@ -97,8 +100,25 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
     private fun summary(chat: Chat) = ChatSummary(
         chat.id, chat.spaceId, api.spaceList.firstOrNull { it.id == chat.spaceId }?.name.orEmpty(), chat.name, chat.ownerId, chat.rev,
         chat.readRevs[meId] ?: 0, isMember(chat, meId), chat.messages.filter { !it.deleted }.maxByOrNull { it.createdRev ?: it.rev },
-        chat.kind, meId in chat.mutedBy,
+        chat.kind, meId in chat.mutedBy, chat.categoryId, chat.access, chat.position,
     )
+
+    /** Moves or locks [chatId] (needs Manage channels, as the relay); [access] maps its current lock to the new one. */
+    fun place(chatId: String, categoryId: String?, position: Int?, access: (app.mjolnir.protocol.Access?) -> app.mjolnir.protocol.Access?): ChatSummary {
+        val chat = chats[chatId] ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
+        val space = api.spaceList.firstOrNull { it.id == chat.spaceId } ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
+        if (!Permissions.can(space, app.mjolnir.protocol.Permission.MANAGE_CHANNELS, meId)) throw err(RelayErrorKind.NOT_PAIRED, "missing_permission")
+        categoryId?.let { chat.categoryId = it }
+        position?.let { chat.position = it }
+        chat.access = access(chat.access)
+        return summary(chat)
+    }
+
+    /** Test setup: puts [chatId] in category [categoryId] at [position], locked to [access]. */
+    fun setPlacement(chatId: String, categoryId: String?, position: Int = 0, access: app.mjolnir.protocol.Access? = null) {
+        val chat = chats.getValue(chatId)
+        chat.categoryId = categoryId; chat.position = position; chat.access = access
+    }
 
     private fun openRefusal() = err(RelayErrorKind.ALREADY_SENT, "not_for_open_channels")
 

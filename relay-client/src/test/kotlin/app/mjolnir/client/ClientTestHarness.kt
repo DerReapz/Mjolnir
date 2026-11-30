@@ -6,9 +6,6 @@ import app.mjolnir.protocol.PROTOCOL_HEADER
 import app.mjolnir.protocol.PROTOCOL_VERSION
 import app.mjolnir.protocol.SessionResponse
 import app.mjolnir.protocol.SignInRequest
-import app.mjolnir.protocol.JoinInviteRequest
-import app.mjolnir.protocol.MjolnirJson
-import io.ktor.http.HttpHeaders
 import io.ktor.client.call.body
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -91,18 +88,9 @@ class ClientTestScope(private val builder: ApplicationTestBuilder, val deps: Rel
     }
 }
 
-/**
- * [admin] makes an invite link to [spaceId] and [joiner] joins with it (joining by invite link has no client call yet:
- * it is posted here directly).
- */
+/** [admin] makes an invite link to [spaceId] and [joiner] joins with it. */
 suspend fun ClientTestScope.joinSpace(admin: TestDevice, spaceId: String, joiner: TestDevice) {
-    val r = http().post("http://localhost/v1/invites/join") {
-        header(PROTOCOL_HEADER, PROTOCOL_VERSION.toString())
-        header(HttpHeaders.Authorization, "Bearer ${joiner.token}")
-        contentType(ContentType.Application.Json)
-        setBody(MjolnirJson.encodeToString(JoinInviteRequest.serializer(), JoinInviteRequest(admin.api.createInvite(spaceId).code)))
-    }
-    check(r.status == HttpStatusCode.OK) { "join failed: ${r.status} ${r.bodyAsText()}" }
+    joiner.api.joinServerInvite(admin.api.inviteLink(admin.api.createInvite(spaceId).code))
 }
 
 /** A PC and a phone of one person, so they may send to each other (device pairing went with accounts): (pc, phone). */

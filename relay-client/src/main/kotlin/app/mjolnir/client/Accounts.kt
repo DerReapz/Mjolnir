@@ -141,6 +141,9 @@ class AccountController(
     /** Bumped by every sign-in, sign-out and revoke: a [refresh] that started before one doesn't overwrite it. */
     @Volatile private var generation = 0
 
+    /** The relay's accounts mode (ACCOUNTS or SERVERS) as last answered: what every account state saves. */
+    @Volatile private var accountsMode: RelayMode = tokenStore.session().mode.takeIf { it.hasAccounts } ?: RelayMode.ACCOUNTS
+
     private val _state = MutableStateFlow(savedState())
     /**
      * Starts from the [SavedSession]: the account last signed in to, Welcome for an accounts relay without one, else
@@ -163,6 +166,15 @@ class AccountController(
      * this device's id in device mode, null when signed out. Compare every member, author, owner and admin id with it.
      */
     val selfId: StateFlow<String?> = _selfId.asStateFlow()
+
+    private val _serverFeatures = MutableStateFlow(featuresOf(_state.value))
+    /**
+     * Whether the apps show servers (categories, roles, locks, invite links, Away): a relay of protocol 3 or later
+     * ([RelayMode.SERVERS]) and not device mode. Starts from the saved mode, like [state].
+     */
+    val serverFeatures: StateFlow<Boolean> = _serverFeatures.asStateFlow()
+
+    private fun featuresOf(s: AccountState) = s != AccountState.DeviceMode && accountsMode.serverFeatures
 
     private val _notices = MutableStateFlow<List<String>>(emptyList())
     /** One-time notices to show (e.g. [Messages.linkRemoved]); [dismissNotice] removes one. */
@@ -191,12 +203,13 @@ class AccountController(
         }
         _state.value = s
         _selfId.value = selfOf(s)
+        _serverFeatures.value = featuresOf(s)
         val saved = tokenStore.session()
         val next = when (s) {
             AccountState.DeviceMode -> saved.copy(mode = RelayMode.DEVICE, account = null)
-            is AccountState.SignedOut -> saved.copy(mode = RelayMode.ACCOUNTS, account = null)
-            is AccountState.MustChangePin -> saved.copy(mode = RelayMode.ACCOUNTS, account = s.account)
-            is AccountState.SignedIn -> saved.copy(mode = RelayMode.ACCOUNTS, account = s.account)
+            is AccountState.SignedOut -> saved.copy(mode = accountsMode, account = null)
+            is AccountState.MustChangePin -> saved.copy(mode = accountsMode, account = s.account)
+            is AccountState.SignedIn -> saved.copy(mode = accountsMode, account = s.account)
         }
         if (next != saved) tokenStore.saveSession(next)
     }
@@ -228,6 +241,10 @@ class AccountController(
     suspend fun applyMode(mode: RelayMode) {
         val a = api() ?: return
         val gen = generation
+        if (mode.hasAccounts) synchronized(lock) {
+            accountsMode = mode
+            _serverFeatures.value = featuresOf(_state.value)
+        }
         if (mode == RelayMode.DEVICE) {
             if (deviceId == null) deviceId = tokenStore.deviceId() ?: quietly { a.me().deviceId }
             setIfStill(gen, AccountState.DeviceMode)

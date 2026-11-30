@@ -27,6 +27,8 @@ dependencies {
     implementation(compose.material3)
     implementation(libs.kotlinx.coroutines.swing)
     implementation("io.nayuki:qrcodegen:1.8.0")
+    // Windows' GetLastInputInfo, for Away after 10 minutes without input (see Idle.kt).
+    implementation("net.java.dev.jna:jna:5.9.0")
     for (module in listOf("base", "graphics", "media", "swing")) {
         implementation("org.openjfx:javafx-$module:$javafxVersion:$javafxPlatform")
     }

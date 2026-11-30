@@ -28,6 +28,15 @@ import app.mjolnir.desktop.JoinUi
 import app.mjolnir.client.Messages
 import app.mjolnir.client.Presence
 import app.mjolnir.client.canTakeOver
+import app.mjolnir.client.Permissions
+import app.mjolnir.client.ServerSettingsTab
+import app.mjolnir.client.memberColor
+import app.mjolnir.client.memberGroups
+import app.mjolnir.client.memberLine
+import app.mjolnir.client.presenceDisplay
+import app.mjolnir.client.presenceOf
+import app.mjolnir.client.serverSettingsTabs
+import app.mjolnir.protocol.Permission
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Limits
 import app.mjolnir.protocol.PairingCode
@@ -58,6 +67,10 @@ class SpacesActions(
 sealed interface SpaceDialog {
     data object New : SpaceDialog
     data object Join : SpaceDialog
+    /** *Join a server*: an invite link or code (a relay with servers). */
+    data object JoinServer : SpaceDialog
+    /** *Server settings* of [space], opened on [tab] when given. */
+    data class Settings(val space: Space, val tab: ServerSettingsTab? = null) : SpaceDialog
     data class Rename(val space: Space) : SpaceDialog
     data class NewChat(val space: Space) : SpaceDialog
     /** The admin's *Reset PIN…* for [member]: the confirmation, with the temporary PIN to give them. */
@@ -88,6 +101,10 @@ fun SpacesSection(
     clock: () -> Long = System::currentTimeMillis,
     presence: Map<String, Presence> = emptyMap(),
     accounts: Boolean = false,
+    /** A relay with servers: *Join a server*, *Server settings…*, invite links, and the member list grouped by role with Away. */
+    serverFeatures: Boolean = false,
+    /** The name of a voice room by id, for `In voice: {room}`. */
+    roomName: (String) -> String? = { null },
 ) {
     val now = rememberMinuteClock(clock)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -95,7 +112,8 @@ fun SpacesSection(
             ForgeSectionLabel("Spaces")
             Spacer(Modifier.weight(1f))
             ForgeSecondaryButton("New space…", onClick = { onDialog(SpaceDialog.New) })
-            ForgeSecondaryButton("Join a space", onClick = { onDialog(SpaceDialog.Join) })
+            if (serverFeatures) ForgeSecondaryButton(Messages.JOIN_A_SERVER, onClick = { onDialog(SpaceDialog.JoinServer) })
+            else ForgeSecondaryButton("Join a space", onClick = { onDialog(SpaceDialog.Join) })
         }
         notice?.let {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -104,7 +122,8 @@ fun SpacesSection(
             }
         }
         for (space in spaces) {
-            SpaceCard(space, isAdmin = space.adminId == selfId, selfId, nicknameOf, invite?.takeIf { it.spaceId == space.id }, onDialog, actions, clock, presence, now, accounts)
+            if (serverFeatures) ServerCard(space, selfId, nicknameOf, onDialog, actions, presence, now, accounts, roomName)
+            else SpaceCard(space, isAdmin = space.adminId == selfId, selfId, nicknameOf, invite?.takeIf { it.spaceId == space.id }, onDialog, actions, clock, presence, now, accounts)
         }
     }
 }
@@ -161,6 +180,75 @@ private fun SpaceCard(
     }
 }
 
+/**
+ * A server's card (a relay with servers): *Server settings…* when the viewer has any of its tabs, *Invite…* with Create
+ * invites, the admin's *Rename* and *Delete*, a member's *Leave*; then the member list grouped by role ([memberGroups]),
+ * each name in its highest role's colour with `In voice`, `Away · active …` or `Last seen …`, and *Kick* where allowed.
+ */
+@Composable
+private fun ServerCard(
+    space: Space, selfId: String?, nicknameOf: (Peer) -> String, onDialog: (SpaceDialog) -> Unit, actions: SpacesActions,
+    presence: Map<String, Presence>, now: Long, accounts: Boolean, roomName: (String) -> String?,
+) {
+    fun confirm(title: String, label: String, action: () -> Unit) = onDialog(SpaceDialog.Confirm(title, label, action))
+    val isAdmin = space.adminId == selfId
+    Column(Modifier.fillMaxWidth().forgeCard(selected = false).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(space.name, Modifier.weight(1f), style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ForgeSecondaryButton(Messages.NEW_CHAT_PC, onClick = { onDialog(SpaceDialog.NewChat(space)) })
+            if (serverSettingsTabs(space, selfId).isNotEmpty()) ForgeSecondaryButton("${Messages.SERVER_SETTINGS}…", onClick = { onDialog(SpaceDialog.Settings(space)) })
+            if (Permissions.can(space, Permission.CREATE_INVITES, selfId)) {
+                ForgeSecondaryButton("Invite…", onClick = { onDialog(SpaceDialog.Settings(space, ServerSettingsTab.INVITES)) })
+            }
+            if (isAdmin) {
+                ForgeSecondaryButton("Rename space", onClick = { onDialog(SpaceDialog.Rename(space)) })
+                ForgeSecondaryButton("Delete space", onClick = { confirm("Delete ${space.name}?", "Delete space") { actions.onDelete(space) } })
+            } else {
+                if (canTakeOver(space)) {
+                    ForgeSecondaryButton("Take over as admin", onClick = { confirm("Take over ${space.name}?", "Take over as admin") { actions.onTakeOver(space) } })
+                }
+                ForgeSecondaryButton("Leave space", onClick = { confirm("Leave ${space.name}?", "Leave space") { actions.onLeave(space) } })
+            }
+        }
+        if (accounts) for (n in space.notices.filter { it.kind == "pin_reset" }) {
+            Text(Messages.pinResetNotice(n.adminName, n.personName), style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.accent))
+        }
+        val online = space.members.count { presenceOf(it, presence).online }
+        Text(Messages.membersOnline(online), style = TextStyle(fontFamily = ForgeFonts.inter500, fontSize = 13.sp, color = Forge.muted))
+        for (group in memberGroups(space, presence, nicknameOf)) {
+            Text(group.title, Modifier.padding(top = 6.dp), style = TextStyle(fontFamily = ForgeFonts.inter600, fontSize = 12.sp, color = Forge.muted))
+            for (member in group.members) {
+                val self = member.deviceId == selfId
+                val name = nicknameOf(member)
+                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            memberLabel(member, nicknameOf, accounts), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(fontFamily = ForgeFonts.inter500, fontSize = 14.sp, color = roleColor(memberColor(space, member.deviceId))),
+                        )
+                        val p = presenceOf(member, presence)
+                        memberLine(p, now, roomName = roomName)?.let { line ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                presenceDisplay(p, now)?.let { PresenceDot(it) }
+                                Text(line, style = MaterialTheme.typography.bodySmall.copy(color = Forge.muted), maxLines = 1)
+                            }
+                        }
+                    }
+                    if (isAdmin && !self && accounts) {
+                        ForgeTextButton(Messages.RESET_PIN, onClick = { onDialog(SpaceDialog.ResetPin(space, member, name)) })
+                    }
+                    if (isAdmin && !self) {
+                        ForgeTextButton("Make admin", onClick = { confirm("Make $name admin of ${space.name}?", "Make admin") { actions.onMakeAdmin(space, member) } })
+                    }
+                    if (Permissions.canKick(space, selfId, member.deviceId)) {
+                        ForgeTextButton(Messages.KICK, muted = true, onClick = { confirm(Messages.kickConfirm(name, space.name), Messages.KICK) { actions.onRemove(space, member) } })
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** A member as listed: "Display name (username)" for a person on an accounts relay, else the (nick)name as before. */
 internal fun memberLabel(member: Peer, nicknameOf: (Peer) -> String, accounts: Boolean): String {
     val name = nicknameOf(member)
@@ -193,11 +281,19 @@ private fun InvitePanel(invite: InviteUi, onNewCode: () -> Unit, onClose: () -> 
     }
 }
 
-/** The dialog for [dialog], drawn over its parent. [join] is the live state of the join flow. */
+/**
+ * The dialog for [dialog], drawn over its parent. [join] is the live state of the join flow. [settings] draws *Server
+ * settings* (its data lives with the caller).
+ */
 @Composable
-fun SpaceDialogHost(dialog: SpaceDialog?, join: JoinUi, actions: SpacesActions, onClose: () -> Unit) {
+fun SpaceDialogHost(
+    dialog: SpaceDialog?, join: JoinUi, actions: SpacesActions, onClose: () -> Unit,
+    settings: @Composable (SpaceDialog.Settings, () -> Unit) -> Unit = { _, _ -> },
+) {
     when (dialog) {
         null -> {}
+        SpaceDialog.JoinServer -> JoinServerDialog(join, actions, onClose)
+        is SpaceDialog.Settings -> settings(dialog, onClose)
         is SpaceDialog.NewChat -> NameDialog("New chat in ${dialog.space.name}", "", "Create", onClose, placeholder = "Holiday planning") { actions.onCreateChat(dialog.space, it); onClose() }
         SpaceDialog.New -> NameDialog("New space", "", "Create", onClose) { actions.onCreate(it); onClose() }
         is SpaceDialog.Rename -> NameDialog("Rename space", dialog.space.name, "Save", onClose) { actions.onRename(dialog.space, it); onClose() }
@@ -241,6 +337,28 @@ private fun NameDialog(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
             ForgeSecondaryButton("Cancel", onClick = onCancel)
             ForgePrimaryButton(confirmLabel, enabled = valid, onClick = { onConfirm(text.trim()) })
+        }
+    }
+}
+
+/** *Join a server*: paste an invite link or code; it joins at once (no approval), and the outcome replaces the form. */
+@Composable
+private fun JoinServerDialog(join: JoinUi, actions: SpacesActions, onClose: () -> Unit) {
+    var input by remember { mutableStateOf("") }
+    val close = { actions.onDismissJoin(); onClose() }
+    ForgeModal(onDismiss = close) {
+        Text(Messages.JOIN_A_SERVER, style = MaterialTheme.typography.titleMedium)
+        if (join is JoinUi.Joined) {
+            Text(Messages.joinedServer(join.spaceName), style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { ForgePrimaryButton("Close", onClick = close) }
+            return@ForgeModal
+        }
+        Text(Messages.INVITE_LINK_OR_CODE, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.muted))
+        ForgeInput(input, { input = it }, placeholder = "https://…/i/ABCD2345", onEnter = { if (input.isNotBlank()) actions.onJoin(input) })
+        (join as? JoinUi.Failed)?.let { Text(it.message, style = TextStyle(fontSize = 13.sp, color = Forge.error)) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+            ForgeSecondaryButton("Cancel", onClick = close)
+            ForgePrimaryButton("Join", enabled = input.isNotBlank(), onClick = { actions.onJoin(input) })
         }
     }
 }

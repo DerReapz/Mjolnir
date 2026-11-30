@@ -103,6 +103,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import app.mjolnir.client.claimAndAwait
+import app.mjolnir.client.IdleReporter
 import app.mjolnir.client.spaceErrorCopy
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -152,6 +153,10 @@ class AppController(
     /** Builds the voice audio devices from the live voice settings; tests inject fakes. The callback hears a chosen device that is gone. */
     private val newVoiceAudio: (settings: () -> VoiceClaritySettings, onFallback: (String) -> Unit) -> VoiceAudioFactory =
         { settings, onFallback -> DesktopAudioFactory(settings, onFallback) },
+    /** The OS's time since the last input ([WindowsIdle]); null where it can't be read (the app window's last input counts then). */
+    private val systemIdleMillis: () -> Long? = { WindowsIdle.idleMillis() },
+    /** The wall clock, for the app window's last input. */
+    private val clock: () -> Long = System::currentTimeMillis,
     /** Builds the relay client; null (the app) builds a [RelayClient] whose auth refusals go to [account]. Tests inject fakes. */
     private val apiFactory: ((url: String, token: () -> String?) -> RelayApi)? = null,
 ) {
@@ -216,6 +221,30 @@ class AppController(
      */
     val account = AccountController(::api, tokenStore, scope, nicknames, onOtherAccount = { dropQueues() })
 
+    /**
+     * Whether the relay has servers (protocol 3): categories, roles, locks, invite links and Away. Device mode and a
+     * protocol 2 relay hide them, and the old join-code flow stays.
+     */
+    val serverFeatures: StateFlow<Boolean> get() = account.serverFeatures
+
+    /** Tells the relay when this PC goes idle or is in use again (and again after each reconnect while idle). */
+    private val idle = IdleReporter(::api, scope, enabled = { account.serverFeatures.value })
+
+    @Volatile private var lastInputMs = clock()
+
+    /** Input in the app window: what idle is measured from where the OS idle time can't be read. */
+    fun noteInput() { lastInputMs = clock() }
+
+    private val idleWatcher = IdleWatcher({ systemIdleMillis() ?: (clock() - lastInputMs) }, idle::setIdle)
+
+    /** Reads the idle time and tells the relay of a change (the app calls it every [IDLE_CHECK_MS]). */
+    fun checkIdle() = idleWatcher.check()
+
+    /** Collapses or expands server category [categoryId] in the Chats tab; remembered on this PC. */
+    fun toggleCategory(categoryId: String) {
+        updateConfig { c -> c.copy(collapsedCategories = if (categoryId in c.collapsedCategories) c.collapsedCategories - categoryId else c.collapsedCategories + categoryId) }
+    }
+
     /** Who "me" is in chats, voice, spaces and presence: the person when signed in, this PC in device mode, null signed out. */
     fun currentSelfId(): String? =
         if (account.state.value == AccountState.DeviceMode) _config.value.deviceId else account.selfId.value
@@ -243,7 +272,7 @@ class AppController(
 
     /** Spaces this device is in: the list, invite code, join flow and admin actions. */
     val spaces = SpacesController(
-        api = ::api, scope = scope,
+        api = ::api, scope = scope, serverFeatures = { account.serverFeatures.value },
         onSpacesLoaded = { all -> chats.seedPresence(all); refreshVoiceRooms(all) }, // always the full list: the seed replaces the whole map
         onPeersAffected = { scope.launch { refreshAfterSpaceChange() } },
         onUnauthorized = { scope.launch { recoverUnauthorized(store.read().token) } },
@@ -610,6 +639,7 @@ class AppController(
 
     fun start() {
         scope.launch { restartService() }
+        scope.launch { while (true) { checkIdle(); delay(IDLE_CHECK_MS) } }
         scope.launch {
             updater.cleanOld() // installers left by an earlier run (the update it installed, or one never installed)
             updater.start()
@@ -711,7 +741,7 @@ class AppController(
                     onSpaceDeleted = { onSpaceDeleted(it.space) },
                     onGuestRoomEvent = ::onGuestRoomEvent,
                     onUpdateAvailable = updater::onUpdateAvailable,
-                    onAccountEvent = account::onEvent,
+                    onAccountEvent = { account.onEvent(it); idle.onEvent(it) },
                 ).run()
                 if (!canRun(account.state.value)) continue // the relay asked to sign in: Welcome, then start again
                 delay(RETRY_DELAY_MS) // the events flow ended (client closed): start over

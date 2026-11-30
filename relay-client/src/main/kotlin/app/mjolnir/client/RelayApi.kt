@@ -30,6 +30,13 @@ import app.mjolnir.protocol.FileRef
 import app.mjolnir.protocol.UploadStatus
 import app.mjolnir.protocol.VoiceRoom
 import app.mjolnir.protocol.VoiceRoster
+import app.mjolnir.protocol.Category
+import app.mjolnir.protocol.CreateRoleRequest
+import app.mjolnir.protocol.Invite
+import app.mjolnir.protocol.InviteCode
+import app.mjolnir.protocol.Role
+import app.mjolnir.protocol.UpdateRoleRequest
+import app.mjolnir.protocol.Access
 import app.mjolnir.client.voice.VoiceLink
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -68,6 +75,13 @@ val RelayException.needsSignIn: Boolean
 
 /** True when this error should show [Messages.RELAY_OUTDATED] in place of a generic error. */
 val RelayException.needsRelayUpdate: Boolean get() = kind == RelayErrorKind.RELAY_OUTDATED || fromOlderRelay
+
+/** How a category, chat or voice room's lock changes: left as it is, removed, or set to [Lock.access]. */
+sealed interface AccessUpdate {
+    data object Keep : AccessUpdate
+    data object Unlock : AccessUpdate
+    data class Lock(val access: Access) : AccessUpdate
+}
 
 /** How to fetch a file straight from the relay (e.g. for a streaming player): its [url] and the [headers] to send. */
 data class FileRequest(val url: String, val headers: Map<String, String>)
@@ -119,7 +133,11 @@ interface RelayApi {
     suspend fun spaces(): List<Space>
     suspend fun renameSpace(id: String, name: String): Space
     suspend fun deleteSpace(id: String)
-    suspend fun createInvite(spaceId: String): PairingCodeResponse
+    /**
+     * An invite link to [spaceId] (needs Create invites): [expiresInMinutes] one of [InviteCode.EXPIRY_MINUTES] (null:
+     * never), [maxUses] one of [InviteCode.MAX_USES] (null: unlimited). 409 `too_many_invites` past 50 active links.
+     */
+    suspend fun createInvite(spaceId: String, expiresInMinutes: Int? = InviteCode.DEFAULT_EXPIRY_MINUTES, maxUses: Int? = null): Invite
     /** Admin removes [deviceId]; a member removing themselves is leaving. */
     suspend fun removeMember(spaceId: String, deviceId: String)
     suspend fun transferAdmin(spaceId: String, deviceId: String): Space
@@ -130,6 +148,44 @@ interface RelayApi {
      * [RelayClient] names its signed-in account instead.
      */
     suspend fun leaveSpace(spaceId: String, selfId: String? = null) = removeMember(spaceId, selfId ?: me().deviceId)
+
+    // ---- Servers (a relay of protocol 3 or later: [RelayMode.SERVERS]). Errors carry the relay's code as the message
+    // (missing_permission, hierarchy, category_not_empty, too_many_roles, invite_expired, ...; see [Messages.serverError]).
+
+    /** A new category at the end of [spaceId]'s (needs Manage channels). */
+    suspend fun createCategory(spaceId: String, name: String): Category
+    /** Renames, moves ([position], 0 first) or locks a category; only what is given changes. */
+    suspend fun updateCategory(
+        spaceId: String, categoryId: String, name: String? = null, position: Int? = null, access: AccessUpdate = AccessUpdate.Keep,
+    ): Category
+    /** Only an empty category can go (409 `category_not_empty`). */
+    suspend fun deleteCategory(spaceId: String, categoryId: String)
+    /** Moves chat [chatId] to another category or place, or locks it; only what is given changes. */
+    suspend fun placeChat(chatId: String, categoryId: String? = null, position: Int? = null, access: AccessUpdate = AccessUpdate.Keep): ChatSummary
+    /** As [placeChat], for voice room [roomId]. */
+    suspend fun placeRoom(roomId: String, categoryId: String? = null, position: Int? = null, access: AccessUpdate = AccessUpdate.Keep): VoiceRoom
+    /** A new role just above @everyone (needs Manage roles; 409 `too_many_roles` past 25). */
+    suspend fun createRole(spaceId: String, req: CreateRoleRequest): Role
+    /** Only the fields set in [req] change. */
+    suspend fun updateRole(spaceId: String, roleId: String, req: UpdateRoleRequest): Role
+    suspend fun deleteRole(spaceId: String, roleId: String)
+    /** The space's own roles, top first (Admin and @everyone keep their places); answers every role in its new order. */
+    suspend fun orderRoles(spaceId: String, roleIds: List<String>): List<Role>
+    /** Replaces the roles [personId] holds; answers the space as it now is. */
+    suspend fun setMemberRoles(spaceId: String, personId: String, roleIds: List<String>): Space
+    /** The active invite links of [spaceId] this person may see: all of them with Manage channels, else their own. */
+    suspend fun invites(spaceId: String): List<Invite>
+    /** Revokes invite [code]: its maker, or anyone with Manage channels. */
+    suspend fun revokeInvite(code: String)
+    /**
+     * Joins the server of an invite link or bare code (410 `invite_expired` when expired, used up or revoked); a member
+     * gets the space without using the invite. Named apart from the chat invites' [joinInvite].
+     */
+    suspend fun joinServerInvite(codeOrLink: String): Space
+    /** Tells the relay this device is idle (no input for 10 minutes, or a phone in the background) or in use again. */
+    suspend fun setIdle(idle: Boolean)
+    /** The shareable link of invite [code] on this relay (`https://{relay}/i/{code}`), or null when there is no relay address. */
+    fun inviteLink(code: String): String? = null
 
     // ---- Chats. Errors carry the relay's code as the exception message (not_owner, too_long, 429 as RATE_LIMITED, ...). ----
 

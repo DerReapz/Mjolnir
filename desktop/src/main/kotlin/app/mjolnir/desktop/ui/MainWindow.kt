@@ -178,6 +178,13 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
             awtWindow.addWindowStateListener(listener)
             onDispose { awtWindow.removeWindowStateListener(listener) }
         }
+        DisposableEffect(awtWindow) { // input in the app's windows: what idle counts from where the OS idle time can't be read
+            val listener = java.awt.event.AWTEventListener { c.noteInput() }
+            val mask = java.awt.AWTEvent.KEY_EVENT_MASK or java.awt.AWTEvent.MOUSE_EVENT_MASK or
+                java.awt.AWTEvent.MOUSE_MOTION_EVENT_MASK or java.awt.AWTEvent.MOUSE_WHEEL_EVENT_MASK
+            java.awt.Toolkit.getDefaultToolkit().addAWTEventListener(listener, mask)
+            onDispose { java.awt.Toolkit.getDefaultToolkit().removeAWTEventListener(listener) }
+        }
         DisposableEffect(awtWindow) { // a key held while the window loses focus never sends its release
             val listener = object : java.awt.event.WindowAdapter() {
                 override fun windowLostFocus(e: java.awt.event.WindowEvent?) { if (c.voice.active.value?.talking == true) c.voice.setTalking(false) }

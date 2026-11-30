@@ -71,6 +71,8 @@ class ChatSettings(
     val actions: ChatSettingsActions,
     /** Who is online, by device id, for the member list. */
     val presence: Map<String, Presence> = emptyMap(),
+    /** The chat's space: on a relay with servers, Manage channels also renames and deletes open channels. */
+    val space: app.mjolnir.protocol.Space? = null,
 )
 
 private sealed interface Mode {
@@ -93,7 +95,7 @@ fun ChatSettingsDialog(s: ChatSettings, onClose: () -> Unit) {
     val chat = s.chat
     var mode by remember { mutableStateOf<Mode>(Mode.Main) }
     val owner = chat.ownerId == s.selfId
-    val canDelete = canManage(chat, s.selfId, s.isSpaceAdmin)
+    val canDelete = canManage(chat, s.selfId, s.isSpaceAdmin) || canManage(chat, s.selfId, s.space)
     val soleOwner = owner && s.members.isNotEmpty() && s.members.all { it.deviceId == s.selfId }
     val canLeave = canLeave(chat) && !soleOwner
     ForgeModal(onDismiss = onClose, maxWidth = 460.dp) {

@@ -83,6 +83,11 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
     val accountState by c.account.state.collectAsState()
     val selfId by c.selfId.collectAsState()
     val myDevices by c.myDevices.collectAsState()
+    val serverFeatures by c.serverFeatures.collectAsState()
+    val voiceRooms by c.voice.rooms.collectAsState()
+    val allChats by c.chats.chats.collectAsState()
+    val serverInvites by c.spaces.serverInvites.collectAsState()
+    val createdLink by c.spaces.createdLink.collectAsState()
     val accountMode = accountState !is AccountState.DeviceMode
     var accountNotice by remember { mutableStateOf<String?>(null) }
     var pairing by remember { mutableStateOf(openPairing && !accountMode) }
@@ -120,9 +125,12 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
                 SpacesSection(
                     spaces, selfId = selfId, nicknameOf = { nicknames.nicknameOr(it.deviceId, it.name) },
                     invite = invite, notice = notice ?: accountNotice, onDialog = {
-                        if (it == SpaceDialog.Join) c.spaces.dismissJoin()
+                        if (it == SpaceDialog.Join || it == SpaceDialog.JoinServer) c.spaces.dismissJoin()
+                        if (it is SpaceDialog.Settings) c.spaces.dismissCreatedLink()
                         spaceDialog = it
                     }, actions = actions, presence = presence, accounts = accountMode,
+                    serverFeatures = serverFeatures,
+                    roomName = { id -> voiceRooms.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == id }?.name } },
                 )
             },
         )
@@ -133,7 +141,22 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
                 onCancel = { renaming = null },
             )
         }
-        SpaceDialogHost(spaceDialog, join, actions, onClose = { spaceDialog = null })
+        SpaceDialogHost(spaceDialog, join, actions, onClose = { spaceDialog = null }) { dialog, close ->
+            // The live space (the dialog's copy goes stale after each change).
+            val space = spaces.firstOrNull { it.id == dialog.space.id }
+            if (space == null) close() else {
+                val nicknameOf = { p: Peer -> nicknames.nicknameOr(p.deviceId, p.name) }
+                val now = rememberMinuteClock(System::currentTimeMillis)
+                ServerSettingsDialog(
+                    ServerSettingsUi(
+                        space, selfId, allChats.filter { it.spaceId == space.id }, voiceRooms[space.id].orEmpty(),
+                        serverInvites[space.id].orEmpty(), createdLink, now, nicknameOf,
+                    ),
+                    serverSettingsActions(c, space),
+                    initialTab = dialog.tab, onClose = close,
+                )
+            }
+        }
     }
 }
 
@@ -318,4 +341,30 @@ private fun PairPanel(c: AppController, onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** Server settings' actions wired to the [AppController]'s spaces controller. */
+private fun serverSettingsActions(c: AppController, space: app.mjolnir.protocol.Space): ServerSettingsActions {
+    val s = c.spaces
+    return ServerSettingsActions(
+        onCreateCategory = { s.createCategory(space.id, it) },
+        onRenameCategory = { cat, name -> s.renameCategory(space.id, cat.id, name) },
+        onMoveCategory = { cat, delta -> s.moveCategory(space, cat.id, delta) },
+        onLockCategory = { cat, access -> s.lockCategory(space.id, cat.id, access) },
+        onDeleteCategory = { s.deleteCategory(space.id, it.id) },
+        onMoveChat = { chat, cat -> s.placeChat(chat.id, categoryId = cat) },
+        onLockChat = { chat, access -> s.placeChat(chat.id, access = access) },
+        onMoveRoom = { room, cat -> s.placeRoom(room.id, categoryId = cat) },
+        onLockRoom = { room, access -> s.placeRoom(room.id, access = access) },
+        onCreateRole = { s.createRole(space.id, it) },
+        onUpdateRole = { role, req -> s.updateRole(space.id, role.id, req) },
+        onDeleteRole = { s.deleteRole(space.id, it.id) },
+        onMoveRole = { role, delta -> s.moveRole(space, role.id, delta) },
+        onSetMemberRoles = { member, roles -> s.setMemberRoles(space.id, member.deviceId, roles) },
+        onKick = { s.remove(space.id, it.deviceId) },
+        onLoadInvites = { s.loadInvites(space.id) },
+        onCreateInvite = { expiry, uses -> s.createInvite(space.id, expiry, uses) },
+        onRevokeInvite = { s.revokeInvite(space.id, it.code) },
+        onCopy = ::copyToClipboard,
+    )
 }

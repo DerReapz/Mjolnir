@@ -33,6 +33,14 @@ import app.mjolnir.protocol.FileRef
 import app.mjolnir.protocol.UploadStatus
 import app.mjolnir.protocol.VoiceRoom
 import app.mjolnir.protocol.VoiceRoster
+import app.mjolnir.protocol.Access
+import app.mjolnir.protocol.Category
+import app.mjolnir.protocol.CreateRoleRequest
+import app.mjolnir.protocol.Invite
+import app.mjolnir.protocol.InviteCode
+import app.mjolnir.protocol.Permission
+import app.mjolnir.protocol.Role
+import app.mjolnir.protocol.UpdateRoleRequest
 import app.mjolnir.client.voice.VoiceLink
 import app.mjolnir.protocol.safeFileName
 import app.mjolnir.protocol.safeRelativePath
@@ -238,12 +246,177 @@ class FakeRelayApi : RelayApi {
 
     override suspend fun deleteSpace(id: String) { check(); adminSpace(id); spaceList.removeAll { it.id == id }; chatState.onSpaceDeleted(id) }
 
-    override suspend fun createInvite(spaceId: String): PairingCodeResponse { check(); adminSpace(spaceId); return pairingCodeResult }
+    // ---- Servers ----
+
+    /** Active invite links, newest last. Each gets [pairingCodeResult]'s code while no active one has it, else `INV00002`, ... */
+    val invitesList = mutableListOf<Invite>()
+    val revokedInvites = mutableListOf<String>()
+    /** What [joinServerInvite] joins, by invite code (test setup: [offerInvite]). */
+    val joinable = mutableMapOf<String, Space>()
+    /** The codes [joinServerInvite] was given (extracted from links), in order. */
+    val joinedCodes = mutableListOf<String>()
+    /** Every [setIdle], in order. */
+    val idleReports: MutableList<Boolean> = java.util.Collections.synchronizedList(mutableListOf())
+    /** The relay's clock for invites. */
+    var invitesNowMs = 0L
+    private var nextInvite = 0
+    private var nextCategory = 0
+    private var nextRole = 0
+
+    /** Test setup: invite [code] joins [space] (adding [me] to it). */
+    fun offerInvite(code: String, space: Space) { joinable[code] = space }
+
+    private fun permitted(space: Space, p: Permission) {
+        if (!Permissions.can(space, p, me.deviceId)) throw err(RelayErrorKind.NOT_PAIRED, "missing_permission")
+    }
+
+    override suspend fun createInvite(spaceId: String, expiresInMinutes: Int?, maxUses: Int?): Invite {
+        check()
+        val space = memberSpace(spaceId)
+        permitted(space, Permission.CREATE_INVITES)
+        if (invitesList.count { it.spaceId == spaceId } >= Limits.MAX_ACTIVE_INVITES_PER_SPACE) throw err(RelayErrorKind.ALREADY_SENT, "too_many_invites")
+        nextInvite++
+        val code = if (invitesList.none { it.code == pairingCodeResult.code }) pairingCodeResult.code else "INV%05d".format(nextInvite)
+        return Invite(code, spaceId, me, 0, maxUses, expiresInMinutes?.let { invitesNowMs + it * 60_000L }, invitesNowMs).also { invitesList += it }
+    }
+
+    override suspend fun invites(spaceId: String): List<Invite> {
+        check()
+        val space = memberSpace(spaceId)
+        val all = invitesList.filter { it.spaceId == spaceId }
+        return if (Permissions.can(space, Permission.MANAGE_CHANNELS, me.deviceId)) all.reversed() else all.filter { it.createdBy.deviceId == me.deviceId }.reversed()
+    }
+
+    override suspend fun revokeInvite(code: String) {
+        check()
+        val invite = invitesList.find { it.code == code } ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
+        if (!Permissions.canRevoke(memberSpace(invite.spaceId), me.deviceId, invite)) throw err(RelayErrorKind.NOT_PAIRED, "missing_permission")
+        invitesList.remove(invite); revokedInvites += code
+    }
+
+    override suspend fun joinServerInvite(codeOrLink: String): Space {
+        check()
+        val code = InviteCode.extract(codeOrLink) ?: throw err(RelayErrorKind.INVALID, NOT_AN_INVITE_CODE)
+        joinedCodes += code
+        val offered = joinable[code] ?: throw err(RelayErrorKind.INVALID, INVITE_EXPIRED_CODE)
+        val existing = spaceList.find { it.id == offered.id }
+        if (existing == null) spaceList += offered.copy(members = offered.members.filter { it.deviceId != me.deviceId } + me)
+        else if (existing.members.none { it.deviceId == me.deviceId }) updateSpace(offered.id) { it.copy(members = it.members + me) }
+        return spaceList.first { it.id == offered.id }
+    }
+
+    override suspend fun setIdle(idle: Boolean) { check(); idleReports += idle }
+
+    override fun inviteLink(code: String): String = "$fileRequestBase/i/$code"
+
+    override suspend fun createCategory(spaceId: String, name: String): Category {
+        check(); val space = memberSpace(spaceId); permitted(space, Permission.MANAGE_CHANNELS)
+        val c = Category("cat-${++nextCategory}", validName(name), space.categories.size)
+        updateSpace(spaceId) { it.copy(categories = it.categories + c) }
+        return c
+    }
+
+    private fun category(spaceId: String, categoryId: String): Category =
+        memberSpace(spaceId).categories.find { it.id == categoryId } ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
+
+    private fun Access?.after(change: AccessUpdate): Access? = when (change) {
+        AccessUpdate.Keep -> this
+        AccessUpdate.Unlock -> null
+        is AccessUpdate.Lock -> change.access
+    }
+
+    override suspend fun updateCategory(spaceId: String, categoryId: String, name: String?, position: Int?, access: AccessUpdate): Category {
+        check(); permitted(memberSpace(spaceId), Permission.MANAGE_CHANNELS)
+        val c = category(spaceId, categoryId)
+        val renamed = c.copy(name = name?.let(::validName) ?: c.name, access = c.access.after(access))
+        updateSpace(spaceId) { s ->
+            val others = s.categories.filter { it.id != categoryId }.sortedBy { it.position }.toMutableList()
+            others.add((position ?: c.position).coerceIn(0, others.size), renamed)
+            s.copy(categories = others.mapIndexed { i, cat -> cat.copy(position = i) })
+        }
+        return category(spaceId, categoryId)
+    }
+
+    override suspend fun deleteCategory(spaceId: String, categoryId: String) {
+        check(); permitted(memberSpace(spaceId), Permission.MANAGE_CHANNELS)
+        category(spaceId, categoryId)
+        val used = chatState.list(spaceId).any { it.categoryId == categoryId } || voiceRoomsBySpace[spaceId].orEmpty().any { it.categoryId == categoryId }
+        if (used) throw err(RelayErrorKind.ALREADY_SENT, "category_not_empty")
+        updateSpace(spaceId) { s -> s.copy(categories = s.categories.filter { it.id != categoryId }.sortedBy { it.position }.mapIndexed { i, c -> c.copy(position = i) }) }
+    }
+
+    /** `(id, categoryId, position, access)` of every [placeChat] and [placeRoom], in order. */
+    val placements = mutableListOf<Placement>()
+    data class Placement(val id: String, val categoryId: String?, val position: Int?, val access: AccessUpdate)
+
+    override suspend fun placeChat(chatId: String, categoryId: String?, position: Int?, access: AccessUpdate): ChatSummary {
+        check(); placements += Placement(chatId, categoryId, position, access)
+        return chatState.place(chatId, categoryId, position) { it.after(access) }
+    }
+
+    override suspend fun placeRoom(roomId: String, categoryId: String?, position: Int?, access: AccessUpdate): VoiceRoom {
+        check(); placements += Placement(roomId, categoryId, position, access)
+        val room = voiceRoom(roomId)
+        permitted(memberSpace(room.spaceId), Permission.MANAGE_CHANNELS)
+        val moved = room.copy(categoryId = categoryId ?: room.categoryId, position = position ?: room.position, access = room.access.after(access))
+        val list = voiceRoomsBySpace.getValue(room.spaceId)
+        list[list.indexOfFirst { it.id == roomId }] = moved
+        return moved
+    }
+
+    private fun renumber(roles: List<Role>): List<Role> = roles.mapIndexed { i, r -> r.copy(position = i) }
+
+    override suspend fun createRole(spaceId: String, req: CreateRoleRequest): Role {
+        check(); val space = memberSpace(spaceId); permitted(space, Permission.MANAGE_ROLES)
+        if (space.roles.size >= Limits.MAX_ROLES_PER_SPACE) throw err(RelayErrorKind.ALREADY_SENT, "too_many_roles")
+        val role = Role("role-${++nextRole}", req.name.trim(), req.color, 0, req.showSeparately, req.permissions)
+        val sorted = space.roles.sortedBy { it.position }
+        val at = sorted.indexOfFirst { it.builtIn == BUILT_IN_EVERYONE }.takeIf { it >= 0 } ?: sorted.size
+        val next = renumber(sorted.toMutableList().also { it.add(at, role) })
+        updateSpace(spaceId) { it.copy(roles = next) }
+        return next.first { it.id == role.id }
+    }
+
+    override suspend fun updateRole(spaceId: String, roleId: String, req: UpdateRoleRequest): Role {
+        check(); val space = memberSpace(spaceId); permitted(space, Permission.MANAGE_ROLES)
+        val role = space.roles.find { it.id == roleId } ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
+        val changed = role.copy(
+            name = req.name ?: role.name, color = req.color ?: role.color,
+            permissions = req.permissions ?: role.permissions, showSeparately = req.showSeparately ?: role.showSeparately,
+        )
+        updateSpace(spaceId) { s -> s.copy(roles = s.roles.map { if (it.id == roleId) changed else it }) }
+        return changed
+    }
+
+    override suspend fun deleteRole(spaceId: String, roleId: String) {
+        check(); val space = memberSpace(spaceId); permitted(space, Permission.MANAGE_ROLES)
+        updateSpace(spaceId) { s ->
+            s.copy(roles = renumber(s.roles.filter { it.id != roleId }.sortedBy { it.position }), memberRoles = s.memberRoles.mapValues { (_, ids) -> ids - roleId })
+        }
+    }
+
+    override suspend fun orderRoles(spaceId: String, roleIds: List<String>): List<Role> {
+        check(); val space = memberSpace(spaceId); permitted(space, Permission.MANAGE_ROLES)
+        val sorted = space.roles.sortedBy { it.position }
+        val own = roleIds.mapNotNull { id -> sorted.find { it.id == id && it.builtIn == null } }
+        val next = renumber(sorted.filter { it.builtIn == BUILT_IN_ADMIN } + own + sorted.filter { it.builtIn == null && it !in own } + sorted.filter { it.builtIn == BUILT_IN_EVERYONE })
+        updateSpace(spaceId) { it.copy(roles = next) }
+        return next
+    }
+
+    /** `(spaceId, personId, roleIds)` of every [setMemberRoles]. */
+    val memberRoleChanges = mutableListOf<Triple<String, String, List<String>>>()
+
+    override suspend fun setMemberRoles(spaceId: String, personId: String, roleIds: List<String>): Space {
+        check(); val space = memberSpace(spaceId); permitted(space, Permission.MANAGE_ROLES)
+        memberRoleChanges += Triple(spaceId, personId, roleIds)
+        return updateSpace(spaceId) { it.copy(memberRoles = it.memberRoles + (personId to roleIds)) }
+    }
 
     override suspend fun removeMember(spaceId: String, deviceId: String) {
         check()
         val space = memberSpace(spaceId)
-        if (deviceId != me.deviceId && space.adminId != me.deviceId) throw err(RelayErrorKind.NOT_PAIRED, "not_admin")
+        if (deviceId != me.deviceId && space.adminId != me.deviceId && !Permissions.canKick(space, me.deviceId, deviceId)) throw err(RelayErrorKind.NOT_PAIRED, "not_admin")
         if (space.members.none { it.deviceId == deviceId }) throw err(RelayErrorKind.NOT_FOUND, "not_found")
         if (deviceId == space.adminId) throw err(RelayErrorKind.ALREADY_SENT, "admin_must_transfer")
         updateSpace(spaceId) { it.copy(members = it.members.filter { m -> m.deviceId != deviceId }) }
@@ -337,7 +510,7 @@ class FakeRelayApi : RelayApi {
         voiceRoomsBySpace.values.flatten().find { it.id == id }?.also { memberSpace(it.spaceId) } ?: throw err(RelayErrorKind.NOT_FOUND, "not_found")
 
     private fun manageableVoiceRoom(id: String): VoiceRoom = voiceRoom(id).also { r ->
-        if (r.creatorId != me.deviceId && memberSpace(r.spaceId).adminId != me.deviceId) throw err(RelayErrorKind.NOT_PAIRED, "not_owner")
+        if (!canManageRoom(r, me.deviceId, memberSpace(r.spaceId))) throw err(RelayErrorKind.NOT_PAIRED, "not_owner")
     }
 
     override suspend fun voiceRooms(spaceId: String): List<VoiceRoom> {

@@ -58,7 +58,7 @@ class RelayClientSpacesTest {
         val inv = admin.api.createInvite(space.id)
         val after = System.currentTimeMillis()
         assertEquals(8, inv.code.length)
-        assertTrue(inv.expiresAtEpochMs in (before + 10_080 * 60_000L)..(after + 10_080 * 60_000L), "7 days by default")
+        assertTrue(inv.expiresAtMs!! in (before + 10_080 * 60_000L)..(after + 10_080 * 60_000L), "7 days by default")
     }
 
     @Test fun removeMemberLeaveAndAdminRules() = clientTest {
