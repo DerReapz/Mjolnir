@@ -59,6 +59,22 @@ Chats are private conversations inside a space. Only the chat's members and the 
 - **Retention:** messages are kept on the relay until the chat is deleted. Chat files are not removed by the 1-hour cleanup of unsent files or the 7-day cleanup of deliveries; an uploaded file that is never posted is still removed after 1 hour. Chat files are freed right away when their message, chat or space is deleted.
 - **Relay update:** out-of-range media length, width or height is dropped (a video without a valid length shows no badge); the message still posts. Chats need the new relay. Rebuild with `./gradlew :server:buildFatJar` and replace the jar on your relay host (or `fly deploy`), then update the apps. Defaults: 60 messages a minute (`chatMessagesPerMinute`), 7-day invite expiry.
 
+## Friends, DMs and calls
+
+On a relay with friends (protocol 4, signed in to an account), you can talk to people one to one or in small groups, outside any server.
+
+- **Add a friend:** on the PC, the sidebar *Friends* tab; on the phone, *Chats* → *Friends*. *Add Friend* takes their username → *Send request*; the line below says `Friend request sent`. If there is no such person, or they can't accept requests, you see `No one with that username accepts friend requests`. If they had already asked you, you become friends at once.
+- **Requests:** *Pending* (its badge counts requests waiting on you) lists `{name} wants to be friends` with *Accept* and *Decline*, and your own requests with *Cancel*. *Online* lists the friends online now, *All* every friend.
+- **Unfriend and Block:** a friend's ⋯ menu has *Unfriend* and *Block*; both ask first. Unfriending ends the friendship on both sides. Blocking also stops their requests, messages and calls reaching you; they aren't told. Unblock someone in *Settings → Privacy → Blocked*.
+- **DMs:** *Message* on a friend opens your DM with them (the same one every time). The *Direct messages* section at the top of the chat list holds your DMs and group DMs; its *+* starts a *New DM* (pick one friend) or a *New group DM* (pick 2 to 9 friends, with an optional name). A DM is named after the other person and a group DM after its members until someone names it. DMs carry everything a chat does: text, photos, files, videos and @mentions. You can only send in a DM while you are friends (`You can only message friends`); you can still read it afterwards.
+- **Group DMs:** 3 to 10 people. Any member can rename it, *Add people* (their own friends) or *Leave chat*; when the last person leaves, it is gone. Server admins and server roles have nothing to do with DMs and group DMs.
+- **Your old private chats:** after the relay update, each private chat you were in shows under *Direct messages* as a group DM named "{its name} (from {server name})", with its members, messages and files.
+- **Calls:** *Call* on a friend or in a DM's header rings every device of the other person for 30 seconds; you see `Calling {name}…` with *Hang up*. The other person gets `{name} is calling` with *Accept* and *Decline*: on the PC in a small window on top, on the phone as a full-screen call screen that also shows on the lock screen. Answering on one device stops the others ringing. The call itself is a voice room for the two of you, so the voice panel, *Mute* and *Leave* work as usual (on the phone the voice notification keeps it going with the screen off).
+- **Call lines:** a DM records each call: `Missed call` for the person called and `No answer` for the caller when nobody answered (or it was declined), and `Call ended · m:ss` once an answered call ends.
+- **Group calls:** in a group DM, *Start call* opens a call any member can join with *Call in progress · Join*; it doesn't ring.
+- **Full-screen calls on Android 14 and later:** Android may not let the app show calls full screen. The call then rings as a heads-up notification with the same *Accept* and *Decline*. To get the full-screen call screen back, allow *Full-screen notifications* for Mjolnir in the phone's settings.
+- **Phone in the background:** a call reaches a phone whose app is closed through the push notification (README → *Enable phone notifications*). Without Firebase the phone only rings while Mjolnir is open.
+
 ## Voice rooms
 
 Voice rooms are live group calls inside a space, for talking while you work or play. They sit beside the channels on the *Chats* tab.

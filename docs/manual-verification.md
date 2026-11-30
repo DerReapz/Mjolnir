@@ -73,6 +73,17 @@ Needs the protocol 3 relay. A is the admin of "Friends"; B and C are signed in t
 - **Away appears after 10 min idle:** with only B's PC running, leave it without input for 10 minutes: A's member list shows B with a yellow dot and `Away · active 10m ago`. Move B's mouse: B is `Online` again. Put B's phone app in the background while B uses the PC: B stays `Online`. B in a voice room is never away.
 - **Older relay:** against a protocol 2 relay, the apps show *Join a space* with the admin's 5-minute code, no categories and no *Server settings…*.
 
+## Friends, DMs and calls
+Needs the protocol 4 relay, a PC (A), a phone (B) signed in to B's account, and a PC (C) signed in to the same account as B. Firebase set up for the phone call checks with the app closed.
+- **Friend request accepted:** on A, *Friends* → *Add Friend*, B's username → *Send request*: `Friend request sent`. On B, *Chats* → *Friends* shows a badge on *Pending*; *Pending* lists `{A} wants to be friends`; *Accept*. A appears under *All* on B and B under *All* on A.
+- **Friend request declined:** repeat with a fresh account D: *Decline* on D removes the request on both sides; D isn't listed as a friend. A username that doesn't exist gives `No one with that username accepts friend requests`.
+- **Block:** on B, A's ⋯ → *Block* → confirm. A leaves B's friends and shows in B's *Settings → Privacy → Blocked*. A sending B a new request gets `No one with that username accepts friend requests` (the same as an unknown name); A's sends in the old DM fail with `You can only message friends`; A's *Call* never rings B. *Unblock* on B takes A off the list (they are not friends again until a new request).
+- **DM with a file:** with A and B friends again, *Message* on B opens the DM `A`, listed under *Direct messages*. Send text and a photo or file from each side; both show inline, *Download* works, and B's notification with the app closed reads `{A}: …`.
+- **Call answered:** A taps *Call* in the DM: A sees `Calling {B}…`; the phone (screen locked) wakes to `{A} is calling` over the lock screen, and C shows its ringing window. *Accept* on the phone: C stops ringing at once, the two hear each other, and the phone's voice notification keeps the call going with the screen off. After *Leave*, both see `Call ended · m:ss` in the DM.
+- **Call missed:** A calls, nobody answers for 30 seconds: the ringing stops everywhere, B's DM shows `Missed call` and A's shows `No answer`. *Decline* on the phone's notification gives the same lines at once.
+- **Call answered on the other device:** A calls; *Accept* on C (the PC). The phone's full-screen call screen and notification go away at once and the phone doesn't join.
+- **Old private chats show as group DMs:** on a relay updated from protocol 3, a private chat B was in shows under *Direct messages* as "{its name} (from {server name})" with its members, history and files, and is gone from the server's chat list. Its members can rename it, *Add people* and *Leave chat*; nobody can delete it.
+
 ## Chats (text)
 Needs two PCs (A, B) and a phone (C) in one space, with A as the space admin (so A can be the non-member admin in the moderation check). The relay must be the updated one.
 - **Typing on the phone:** tap the message box in a chat. The chat name and messages stay where they are, the keyboard slides over the bottom of the messages, and the message box sits right on top of the keyboard with no gap. Closing the keyboard shows the newest messages again.
