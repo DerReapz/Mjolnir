@@ -362,14 +362,14 @@ class AccountsTest {
         val c = AccountController(accountsFake(), MemoryTokenStore(), this)
         c.onEvent(RelayEvent.LinkRemoved("Ann"))
         c.onEvent(RelayEvent.LinkRemoved("Ann"))
-        val text = "Your link with Ann was removed. Share a space to send to each other."
+        val text = "Your link with Ann was removed. Share a server to send to each other."
         assertEquals(listOf(text), c.notices.value)
         c.dismissNotice(text)
         assertEquals(emptyList(), c.notices.value)
         c.onEvent(RelayEvent.LinkRemoved("Ann"))
         assertEquals(emptyList(), c.notices.value, "already shown")
         c.onEvent(RelayEvent.LinkRemoved("Bo"))
-        assertEquals(listOf("Your link with Bo was removed. Share a space to send to each other."), c.notices.value)
+        assertEquals(listOf("Your link with Bo was removed. Share a server to send to each other."), c.notices.value)
     }
 
     @Test fun movedCloseReasonCopy() {
@@ -387,7 +387,7 @@ class AccountsTest {
         assertEquals(Messages.APP_OUTDATED, Messages.accountError("update_required"))
         assertEquals("The PINs don't match", Messages.PIN_MISMATCH)
         assertEquals("Reset Sam's PIN? They'll be signed out everywhere and told you did it.", Messages.resetPinConfirm("Sam"))
-        assertEquals("Your relay now supports accounts. Create one or sign in to keep your spaces and chats.", Messages.ACCOUNTS_AVAILABLE)
+        assertEquals("Your relay now supports accounts. Create one or sign in to keep your servers and chats.", Messages.ACCOUNTS_AVAILABLE)
         assertEquals("Sign in with your account on another device to add it here.", Messages.MY_DEVICES_HINT)
         assertEquals("Up to date (1.0.7)", Messages.upToDate("1.0.7"))
         assertEquals("Couldn't check for updates", Messages.CHECK_FAILED)

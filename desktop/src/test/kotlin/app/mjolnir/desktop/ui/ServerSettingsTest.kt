@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
@@ -78,7 +79,7 @@ class ServerSettingsTest {
 
     private fun ui(collapsed: Set<String> = emptySet(), space: Space = server(), self: String = "ann") = ChatsUi(
         chats, emptyList(), emptyMap(), self, if (self == space.adminId) setOf("s1") else emptySet(), null, emptyList(), emptyList(), { it.name }, notice = null,
-        voice = VoiceUi(true, listOf(space), rooms), servers = true, spaces = listOf(space), collapsedCategories = collapsed,
+        voice = VoiceUi(true, listOf(space), rooms), servers = true, spaces = listOf(space), collapsedCategories = collapsed, server = "s1",
     )
 
     @Test fun categoriesListedInOrderAndCollapse() = runComposeUiTest {
@@ -93,12 +94,12 @@ class ServerSettingsTest {
         val next = onNodeWithText("▾ GENERAL").fetchSemanticsNode().boundsInRoot.top
         assertTrue(top < next, "categories in their order")
         assertTrue(onNodeWithText("# general").fetchSemanticsNode().boundsInRoot.top < onNodeWithText("# staff").fetchSemanticsNode().boundsInRoot.top)
-        onNodeWithText("🔊 Table").assertExists()
+        onNodeWithText("Table").assertExists()
         onNodeWithText("▾ TABLETOP").performClick()
         assertEquals(listOf("t"), toggled)
         onNodeWithText("› TABLETOP").assertExists()
         onNodeWithText("# campaign").assertDoesNotExist()
-        onNodeWithText("🔊 Table").assertDoesNotExist()
+        onNodeWithText("Table").assertDoesNotExist()
         onNodeWithText("# general").assertExists()
     }
 
@@ -234,16 +235,24 @@ class ServerSettingsTest {
     }
 
     @Test fun serverSettingsButtonOnlyWithATab() = runComposeUiTest {
+        // The server's ▾ menu: Server settings with a tab of it; Invite people (and the header's invite icon) with Create invites.
         var space by mutableStateOf(server(setOf(Permission.CREATE_INVITES)))
         val opened = mutableListOf<SpaceDialog>()
-        setContent { MjolnirTheme { SpacesSection(listOf(space), "dee", { it.name }, null, null, { opened += it }, SpacesActions(), clock = { now }, serverFeatures = true) } }
-        onNodeWithText("Server settings…").performClick()
+        setContent { MjolnirTheme { ChatsTabContent(ui(space = space, self = "dee"), ChatsActions(onSpaceDialog = { opened += it }), now = { now }) } }
+        onNodeWithContentDescription(Messages.SERVER_MENU).performClick()
+        onNodeWithText(Messages.SERVER_SETTINGS).performClick()
         assertEquals(SpaceDialog.Settings(space), opened.single())
-        onNodeWithText("Invite…").performClick()
+        onNodeWithContentDescription(Messages.SERVER_MENU).performClick()
+        onNodeWithText(Messages.INVITE_PEOPLE).performClick()
+        assertEquals(SpaceDialog.Settings(space, ServerSettingsTab.INVITES), opened.last())
+        onNodeWithContentDescription(Messages.INVITE_PEOPLE).performClick()
         assertEquals(SpaceDialog.Settings(space, ServerSettingsTab.INVITES), opened.last())
         space = server(emptySet()).copy(roles = listOf(adminRole, dnd, everyone.copy(permissions = emptySet())))
-        onNodeWithText("Server settings…").assertDoesNotExist()
-        onNodeWithText("Invite…").assertDoesNotExist()
+        onNodeWithContentDescription(Messages.SERVER_MENU).performClick()
+        onNodeWithText(Messages.SERVER_SETTINGS).assertDoesNotExist()
+        onNodeWithText(Messages.INVITE_PEOPLE).assertDoesNotExist()
+        onNodeWithContentDescription(Messages.INVITE_PEOPLE).assertDoesNotExist()
+        onNodeWithText(Messages.LEAVE_SERVER).assertExists()
     }
 
     @Test fun joinByLink() = runTest {
@@ -280,10 +289,14 @@ class ServerSettingsTest {
     @Test fun memberGrouping() = runComposeUiTest {
         setContent {
             MjolnirTheme {
-                SpacesSection(
-                    listOf(server()), "ann", { it.name }, null, null, {}, SpacesActions(), clock = { now },
-                    presence = mapOf("zed" to Presence(true, null, voiceRoomId = "v1")), accounts = true, serverFeatures = true,
-                    roomName = { if (it == "v1") "Lounge" else null },
+                val base = ui()
+                ChatsTabContent(
+                    ChatsUi(
+                        base.chats, base.invites, base.unread, base.selfId, base.adminSpaceIds, base.selectedId, base.messages, base.members, base.nicknameOf, null,
+                        presence = mapOf("zed" to Presence(true, null, voiceRoomId = "v1")), voice = base.voice, servers = true, spaces = base.spaces,
+                        server = "s1", accounts = true,
+                    ),
+                    ChatsActions(), now = { now },
                 )
             }
         }
@@ -293,7 +306,6 @@ class ServerSettingsTest {
         onNodeWithText("Away · active 12m ago").assertExists()
         onNodeWithText("In voice: Lounge").assertExists()
         onNodeWithText("Last seen 2h ago").assertExists()
-        onNodeWithText(Messages.membersOnline(3)).assertExists()
     }
 
     @Test fun idleReportedAfterTenMinutes() = runTest {

@@ -110,16 +110,16 @@ object Messages {
     /** Under the My devices list. */
     const val MY_DEVICES_HINT = "Sign in with your account on another device to add it here."
     /** The banner of an app in device mode whose relay now reports accounts. */
-    const val ACCOUNTS_AVAILABLE = "Your relay now supports accounts. Create one or sign in to keep your spaces and chats."
+    const val ACCOUNTS_AVAILABLE = "Your relay now supports accounts. Create one or sign in to keep your servers and chats."
 
     /** Change PIN after an admin's reset ([app.mjolnir.protocol.Account.pinResetBy]). */
     fun pinResetBy(admin: String) = "Your PIN was reset by $admin. Choose a new PIN to continue."
-    /** The confirmation of a space admin's Reset PIN… for member [name]. */
+    /** The confirmation of a server admin's Reset PIN… for member [name]. */
     fun resetPinConfirm(name: String) = "Reset $name's PIN? They'll be signed out everywhere and told you did it."
     /** A space's pin_reset notice ([app.mjolnir.protocol.SpaceNotice]). */
     fun pinResetNotice(admin: String, person: String) = "$admin reset $person's PIN"
     /** [app.mjolnir.protocol.RelayEvent.LinkRemoved]: a link from before accounts went. */
-    fun linkRemoved(name: String) = "Your link with $name was removed. Share a space to send to each other."
+    fun linkRemoved(name: String) = "Your link with $name was removed. Share a server to send to each other."
 
     // ---- Chats ----
     const val APPROVE = "Approve"
@@ -141,10 +141,10 @@ object Messages {
     const val UNMUTE = "Unmute"
     const val MUTED = "Muted"
     const val ONLINE = "Online"
-    const val NOT_FOR_OPEN_CHANNELS = "Open channels can't be joined or left — everyone in the space is in them."
+    const val NOT_FOR_OPEN_CHANNELS = "Open channels can't be joined or left — everyone in the server is in them."
     const val EDITED = "(edited)"
     const val MESSAGE_DELETED = "Message deleted"
-    const val DELETED_BY_ADMIN = "Deleted by the space admin"
+    const val DELETED_BY_ADMIN = "Deleted by the server admin"
     const val DELETED_BY_MODERATOR = "Deleted by a moderator"
 
     /** What a deleted message reads as: by its author, by the space admin, or by a moderator (Ruling R-SR4). */
@@ -153,7 +153,7 @@ object Messages {
         m.deletedByModerator -> DELETED_BY_MODERATOR
         else -> MESSAGE_DELETED
     }
-    const val REMOVED_BY_ADMIN = "Removed by the space admin"
+    const val REMOVED_BY_ADMIN = "Removed by the server admin"
     const val ADMIN_VIEW = "admin view"
     const val COPY_LINK = "Copy link"
     const val SHARE = "Share…"
@@ -659,6 +659,77 @@ object Messages {
     /** Said when a call couldn't move to the chosen device [name] (null: the Windows default, or more than one device) and stays on its previous devices. */
     fun deviceSwitchFailed(name: String?) =
         if (name == null) "Couldn't switch devices — still using your previous ones." else "Couldn't switch to $name — still using your previous one."
+
+    // ---- The layout (stage 3): the rail, the server view, Home, the user panel ----
+    /** The rail's Home button. */
+    const val HOME_RAIL = "Home: friends and messages"
+    /** The rail's "+". */
+    const val ADD_OR_JOIN_A_SERVER = "Add or join a server"
+    /** The rail's paper plane: today's Send, Received, Devices and Guest room. */
+    const val SEND_TO_MY_DEVICES = "Send to my devices"
+    /** A server on the rail, with its unread count when it has one. */
+    fun railServer(name: String, unread: Int) = if (unread > 0) "$name, $unread unread" else name
+    const val CREATE_A_SERVER = "Create a server"
+    const val SERVER_NAME = "Server name"
+    const val NEW_SERVER = "New server"
+    const val RENAME_SERVER = "Rename server"
+    const val DELETE_SERVER = "Delete server"
+    const val LEAVE_SERVER = "Leave server"
+    const val TAKE_OVER_AS_ADMIN = "Take over as admin"
+    const val MAKE_ADMIN = "Make admin"
+    const val REMOVE = "Remove"
+    const val INVITE_PEOPLE = "Invite people"
+    const val SERVER_MENU = "Server menu"
+    const val NEW_CHAT_IN_SERVER = "New chat"
+    fun deleteServerConfirm(server: String) = "Delete $server?"
+    fun leaveServerConfirm(server: String) = "Leave $server?"
+    fun takeOverConfirm(server: String) = "Take over $server?"
+    fun makeAdminConfirm(name: String, server: String) = "Make $name admin of $server?"
+    fun removeConfirm(name: String, server: String) = "Remove $name from $server?"
+    /** The "+" by a category heading. */
+    fun addChannelTo(category: String) = "Add a channel to $category"
+    /** A voice room's count beside its name, "3/8". */
+    fun voiceCount(n: Int, max: Int) = "$n/${if (max > 0) max else 8}"
+    /** "Lounge · Home Test": a voice room and its server. */
+    fun roomInServer(room: String, server: String) = "$room · $server"
+    const val VOICE_CONNECTED = "Voice connected"
+    const val LEAVE_VOICE_CALL = "Leave voice"
+    const val MUTE_MICROPHONE = "Mute microphone"
+    const val UNMUTE_MICROPHONE = "Unmute microphone"
+    const val DEAFEN = "Deafen"
+    const val UNDEAFEN = "Undeafen"
+    const val SETTINGS = "Settings"
+    const val CLOSE_SETTINGS = "Close settings"
+    const val HIDE_MEMBER_LIST = "Hide member list"
+    const val SHOW_MEMBER_LIST = "Show member list"
+    const val UNREAD = "Unread"
+    const val FIND_A_CONVERSATION = "Find a conversation"
+    /** The "+" by DIRECT MESSAGES: New DM or New group DM. */
+    const val NEW_MESSAGE = "New message"
+    const val ACTIVE_NOW = "Active now"
+    const val ACTIVE_NOW_HINT = "Friends in voice show here, so you can hop in."
+    const val ADD_FRIEND_PLACEHOLDER = "e.g. Sam"
+    const val NO_CONVERSATIONS_FOUND = "Nothing matches"
+    const val NO_SERVERS_YET = "You're not in a server yet. Create one or join one with an invite."
+    const val PRIVATE_CHAT = "Private chat"
+    const val ADMIN_VIEW_JOIN = "You see this chat as the server admin. Join to write in it."
+    const val NO_SERVER_FOR_CHAT = "Chats live in a server. Create or join a server first."
+    const val SERVER = "Server"
+    fun nMembers(n: Int) = "$n ${if (n == 1) "member" else "members"}"
+    fun acceptRequest(name: String) = "Accept $name's request"
+    fun declineRequest(name: String) = "Decline $name's request"
+    fun cancelRequest(name: String) = "Cancel the request to $name"
+    fun messagePerson(name: String) = "Message $name"
+    fun callPerson(name: String) = "Call $name"
+    fun memberMenu(name: String) = "Member options: $name"
+    /** The Send area's own heading. */
+    const val SEND_AREA = "Send to my devices"
+    /** Device mode or a relay below protocol 3: the old join-code flow. */
+    const val JOIN_WITH_A_CODE = "Join with a code"
+    const val CODE_FROM_THE_ADMIN = "Code from the admin"
+    fun waitingForAdmin(name: String) = "Waiting for $name to accept…"
+    /** A private chat's line in its settings. */
+    fun privateChatNote(server: String) = "$server · private chat · only members and the server admin can see it"
 }
 
 /**

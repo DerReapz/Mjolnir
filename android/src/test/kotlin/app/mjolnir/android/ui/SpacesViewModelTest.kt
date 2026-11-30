@@ -323,7 +323,7 @@ class SpacesViewModelTest {
     @Test fun createAtTheSpaceLimitSaysSo() = runTest {
         val vm = SpacesViewModel(limited("space_limit", "create"), nicknames, SavedStateHandle(), clock = { now })
         vm.create("Friends"); runCurrent()
-        assertEquals("You're in the most spaces allowed (50).", vm.state.value.notice)
+        assertEquals("You're in the most servers allowed (50).", vm.state.value.notice)
     }
 
     @Test fun acceptAtTheMemberLimitSaysTheSpaceIsFull() = runTest {
@@ -333,7 +333,7 @@ class SpacesViewModelTest {
         vm.invite(id); runCurrent()
         api.events.emit(RelayEvent.PairRequested("p1", Peer("zed", "Zed", DeviceKind.PHONE), SpaceRef(id, "Friends"))); runCurrent()
         vm.answerRequest(accept = true); runCurrent()
-        assertEquals("This space is full (50 devices).", vm.state.value.notice)
+        assertEquals("This server is full (50 devices).", vm.state.value.notice)
     }
 
     @Test fun acceptAtTheSpaceLimitSaysSo() = runTest {
@@ -343,7 +343,7 @@ class SpacesViewModelTest {
         vm.invite(id); runCurrent()
         api.events.emit(RelayEvent.PairRequested("p1", Peer("zed", "Zed", DeviceKind.PHONE), SpaceRef(id, "Friends"))); runCurrent()
         vm.answerRequest(accept = true); runCurrent()
-        assertEquals("You're in the most spaces allowed (50).", vm.state.value.notice)
+        assertEquals("You're in the most servers allowed (50).", vm.state.value.notice)
     }
 
     @Test fun aSpaceDeletedRemotelyIsAnnouncedOnTheNextRefresh() = runTest {

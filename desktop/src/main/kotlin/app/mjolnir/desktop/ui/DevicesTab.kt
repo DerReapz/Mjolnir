@@ -75,63 +75,30 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
     val peers by c.peers.collectAsState()
     val config by c.config.collectAsState()
     val nicknames by c.nicknames.changes.collectAsState()
-    val spaces by c.spaces.spaces.collectAsState()
-    val invite by c.spaces.invite.collectAsState()
-    val join by c.spaces.join.collectAsState()
-    val notice by c.spaces.notice.collectAsState()
-    val presence by c.chats.presence.collectAsState()
     val accountState by c.account.state.collectAsState()
-    val selfId by c.selfId.collectAsState()
     val myDevices by c.myDevices.collectAsState()
-    val serverFeatures by c.serverFeatures.collectAsState()
-    val voiceRooms by c.voice.rooms.collectAsState()
-    val allChats by c.chats.chats.collectAsState()
-    val serverInvites by c.spaces.serverInvites.collectAsState()
-    val createdLink by c.spaces.createdLink.collectAsState()
     val accountMode = accountState !is AccountState.DeviceMode
     var accountNotice by remember { mutableStateOf<String?>(null) }
     var pairing by remember { mutableStateOf(openPairing && !accountMode) }
     var renaming by remember { mutableStateOf<Peer?>(null) }
-    var spaceDialog by remember { mutableStateOf<SpaceDialog?>(null) }
     LaunchedEffect(Unit) {
         c.refreshPeers()
-        c.spaces.refresh()
         if (openPairing) onPairingOpened()
     }
     LaunchedEffect(accountMode) { if (accountMode) c.loadMyDevices() }
-    val actions = remember(c) {
-        SpacesActions(
-            onCreate = c.spaces::create, onJoin = { c.spaces.join(it) },
-            onInvite = { c.spaces.invite(it.id) }, onDismissInvite = c.spaces::dismissInvite,
-            onRemove = { space, member -> c.spaces.remove(space.id, member.deviceId) },
-            onLeave = { c.spaces.leave(it.id) }, onRename = { space, name -> c.spaces.rename(space.id, name) },
-            onDelete = { c.spaces.delete(it.id) }, onMakeAdmin = { space, member -> c.spaces.makeAdmin(space.id, member.deviceId) },
-            onTakeOver = { c.spaces.takeOver(it.id) },
-            onDismissNotice = { c.spaces.dismissNotice(); accountNotice = null }, onDismissJoin = c.spaces::dismissJoin,
-            onCreateChat = c::createChat,
-            onResetPin = { space, member, pin -> c.resetPin(space.id, member.deviceId, pin) { accountNotice = it } },
-        )
-    }
 
     Box(Modifier.fillMaxSize()) {
         DevicesTabContent(
-            // Space members are not paired: they are listed in their space's card, not here (Unpair would not apply).
+            // Server members are not paired: they are listed in their server's member pane, not here (Unpair would not apply).
             groups = groupDestinations(peers.filter { it.isPaired }, config.lastPhoneId) { nicknames.nicknameOr(it.deviceId, it.name) }, nicknames = nicknames,
             onRename = { renaming = it }, onUnpair = { c.startUnpair(it) }, onPair = { pairing = true },
             pairPanel = if (pairing && !accountMode) ({ PairPanel(c, onClose = { pairing = false }) }) else null,
             accountMode = accountMode,
-            myDevices = { MyDevicesList(myDevices, onSignOutDevice = { c.signOutDevice(it) { e -> accountNotice = e } }) },
-            spacesSection = {
-                SpacesSection(
-                    spaces, selfId = selfId, nicknameOf = { nicknames.nicknameOr(it.deviceId, it.name) },
-                    invite = invite, notice = notice ?: accountNotice, onDialog = {
-                        if (it == SpaceDialog.Join || it == SpaceDialog.JoinServer) c.spaces.dismissJoin()
-                        if (it is SpaceDialog.Settings) { c.spaces.dismissCreatedLink(); c.spaces.dismissNotice() } // an older notice isn't about the dialog
-                        spaceDialog = it
-                    }, actions = actions, presence = presence, accounts = accountMode,
-                    serverFeatures = serverFeatures,
-                    roomName = { id -> voiceRooms.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == id }?.name } },
-                )
+            myDevices = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    accountNotice?.let { Text(it, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.error)) }
+                    MyDevicesList(myDevices, onSignOutDevice = { c.signOutDevice(it) { e -> accountNotice = e } })
+                }
             },
         )
         renaming?.let { peer ->
@@ -140,22 +107,6 @@ fun DevicesTab(c: AppController, openPairing: Boolean = false, onPairingOpened: 
                 onSave = { text -> c.nicknames.set(peer.deviceId, text); renaming = null }, // empty clears it
                 onCancel = { renaming = null },
             )
-        }
-        SpaceDialogHost(spaceDialog, join, actions, onClose = { spaceDialog = null }) { dialog, close ->
-            // The live space (the dialog's copy goes stale after each change).
-            val space = spaces.firstOrNull { it.id == dialog.space.id }
-            if (space == null) close() else {
-                val nicknameOf = { p: Peer -> nicknames.nicknameOr(p.deviceId, p.name) }
-                val now = rememberMinuteClock(System::currentTimeMillis)
-                ServerSettingsDialog(
-                    ServerSettingsUi(
-                        space, selfId, allChats.filter { it.spaceId == space.id }, voiceRooms[space.id].orEmpty(),
-                        serverInvites[space.id].orEmpty(), createdLink, now, nicknameOf, notice = notice,
-                    ),
-                    serverSettingsActions(c, space),
-                    initialTab = dialog.tab, onClose = close,
-                )
-            }
         }
     }
 }
@@ -169,8 +120,6 @@ fun DevicesTabContent(
     onUnpair: (Peer) -> Unit,
     onPair: () -> Unit,
     pairPanel: (@Composable () -> Unit)? = null,
-    /** The *Spaces* section ([SpacesSection]), shown after the paired devices. */
-    spacesSection: (@Composable () -> Unit)? = null,
     /** Signed in to an accounts relay: no pairing; [myDevices] ([MyDevicesList]) is shown first instead. */
     accountMode: Boolean = false,
     myDevices: (@Composable () -> Unit)? = null,
@@ -205,7 +154,6 @@ fun DevicesTabContent(
                     }
                 }
             }
-            spacesSection?.let { section -> item(key = "spaces") { section() } }
         }
     }
 }
@@ -341,31 +289,4 @@ private fun PairPanel(c: AppController, onClose: () -> Unit) {
             }
         }
     }
-}
-
-/** Server settings' actions wired to the [AppController]'s spaces controller. */
-private fun serverSettingsActions(c: AppController, space: app.mjolnir.protocol.Space): ServerSettingsActions {
-    val s = c.spaces
-    return ServerSettingsActions(
-        onCreateCategory = { s.createCategory(space.id, it) },
-        onRenameCategory = { cat, name -> s.renameCategory(space.id, cat.id, name) },
-        onMoveCategory = { cat, delta -> s.moveCategory(space, cat.id, delta) },
-        onLockCategory = { cat, access -> s.lockCategory(space.id, cat.id, access) },
-        onDeleteCategory = { s.deleteCategory(space.id, it.id) },
-        onMoveChat = { chat, cat -> s.placeChat(chat.id, categoryId = cat) },
-        onLockChat = { chat, access -> s.placeChat(chat.id, access = access) },
-        onMoveRoom = { room, cat -> s.placeRoom(room.id, categoryId = cat) },
-        onLockRoom = { room, access -> s.placeRoom(room.id, access = access) },
-        onCreateRole = { s.createRole(space.id, it) },
-        onUpdateRole = { role, req -> s.updateRole(space.id, role.id, req) },
-        onDeleteRole = { s.deleteRole(space.id, it.id) },
-        onMoveRole = { role, delta -> s.moveRole(space, role.id, delta) },
-        onSetMemberRoles = { member, roles -> s.setMemberRoles(space.id, member.deviceId, roles) },
-        onKick = { s.remove(space.id, it.deviceId) },
-        onLoadInvites = { s.loadInvites(space.id) },
-        onCreateInvite = { expiry, uses -> s.createInvite(space.id, expiry, uses) },
-        onRevokeInvite = { s.revokeInvite(space.id, it.code) },
-        onCopy = ::copyToClipboard,
-        onDismissNotice = s::dismissNotice,
-    )
 }

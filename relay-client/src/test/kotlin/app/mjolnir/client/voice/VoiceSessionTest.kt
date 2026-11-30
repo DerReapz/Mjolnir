@@ -118,6 +118,20 @@ class VoiceSessionTest {
         } finally { pa.session.leave(); pb.session.leave() }
     }
 
+    @Test fun deafenSilencesWhatThisSideHears() = voiceTest { scope ->
+        val (a, b, room) = room()
+        val pa = party(a, room, scope, openMic = true, loud = true)
+        val pb = party(b, room, scope, openMic = true)
+        try {
+            eventually("A's tone reaches B") { pb.speaker.recentRms() > loudRms }
+            pb.session.deafened = true
+            eventually("deafened: B plays silence") { pb.speaker.recentRms() < quietRms }
+            eventually("deafened: B still sees A speaking") { a.accountId in pb.session.speaking.value }
+            pb.session.deafened = false
+            eventually("undeafened: back") { pb.speaker.recentRms() > loudRms }
+        } finally { pa.session.leave(); pb.session.leave() }
+    }
+
     @Test fun muteStopsIt() = voiceTest { scope ->
         val (a, b, room) = room()
         val pa = party(a, room, scope, openMic = true, loud = true)

@@ -66,6 +66,16 @@ import app.mjolnir.client.AccountState
 import app.mjolnir.client.GuestRoomUi
 import app.mjolnir.client.Messages
 import app.mjolnir.client.UpdateState
+import app.mjolnir.client.isDirect
+import app.mjolnir.desktop.ui.shell.NoServersView
+import app.mjolnir.desktop.ui.shell.ProfileUi
+import app.mjolnir.desktop.ui.shell.Rail
+import app.mjolnir.desktop.ui.shell.RailServer
+import app.mjolnir.desktop.ui.shell.SendArea
+import app.mjolnir.desktop.ui.shell.SettingsArea
+import app.mjolnir.desktop.ui.shell.ShellArea
+import app.mjolnir.desktop.ui.shell.railSelection
+import app.mjolnir.desktop.ui.shell.shellArea
 import app.mjolnir.desktop.AppController
 import app.mjolnir.desktop.ItemPreview
 import app.mjolnir.desktop.MainTab
@@ -89,9 +99,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal val STATUS_CONNECTED = Color(0xFF4ADE80)
+internal val STATUS_CONNECTED = Forge.online
 
-/** The one main window: sidebar plus the selected tab. Closing it is up to [onClose] (hide to tray, or quit). */
+/** The screens behind the rail's Send. */
+private val SEND_TABS = setOf(MainTab.SEND, MainTab.RECEIVED, MainTab.DEVICES, MainTab.GUEST)
+
+/**
+ * The one main window (the DesktopServer and DesktopHome artboards): the server rail, then Home, a server, the Send
+ * area or Settings. Closing it is up to [onClose] (hide to tray, or quit).
+ */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose: () -> Unit, icon: Painter? = null) {
@@ -110,6 +126,24 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
     val pendingFriends by c.friends.pendingCount.collectAsState()
     val outgoingCall by c.calls.outgoing.collectAsState()
     var pairOnOpen by remember { mutableStateOf(false) } // the Send tab's *Pair a device* opens Devices with pairing started
+    val chats by c.chats.chats.collectAsState()
+    val spaces by c.spaces.spaces.collectAsState()
+    val selectedServer by c.selectedServer.collectAsState()
+    val serverFeatures by c.serverFeatures.collectAsState()
+    val join by c.spaces.join.collectAsState()
+    val voiceSupported by c.voice.supported.collectAsState()
+    val voiceRooms by c.voice.rooms.collectAsState()
+    val voiceActive by c.voice.active.collectAsState()
+    val config by c.config.collectAsState()
+    val selfId by c.selfId.collectAsState()
+    var addDialog by remember { mutableStateOf<SpaceDialog?>(null) }
+    // The rail's Send goes back to the Send area's screen last shown; the gear's close back to the last other area.
+    var lastSendTab by remember { mutableStateOf(if (tab in SEND_TABS) tab else MainTab.SEND) }
+    var lastNonSettings by remember { mutableStateOf(if (tab == MainTab.SETTINGS) MainTab.CHATS else tab) }
+    SideEffect { if (tab in SEND_TABS) lastSendTab = tab; if (tab != MainTab.SETTINGS) lastNonSettings = tab }
+    val profile = ProfileUi(selfId.orEmpty(), (accountState as? AccountState.SignedIn)?.account?.displayName ?: config.deviceName, relayStatus)
+    val panelVoice = VoiceActions(onLeave = c.voice::leave, onMute = c.voice::setMuted, onTalking = c.voice::setTalking, onOpenMic = c.voice::setOpenMic, onDeafen = c.voice::setDeafened)
+    val addActions = remember(c) { SpacesActions(onCreate = c.spaces::create, onJoin = { c.spaces.join(it) }, onDismissJoin = c.spaces::dismissJoin) }
     val scope = rememberCoroutineScope()
     val previews = remember { mutableStateMapOf<String, ItemPreview>() }
 
@@ -175,7 +209,7 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
         },
     ) {
         val awtWindow = window
-        LaunchedEffect(awtWindow) { awtWindow.minimumSize = Dimension(900, 600) }
+        LaunchedEffect(awtWindow) { awtWindow.minimumSize = Dimension(800, 600) }
         DisposableEffect(awtWindow) { // a minimised window is not one the user can see
             val listener = java.awt.event.WindowStateListener { c.setWindowMinimized(it.newState and Frame.ICONIFIED != 0) }
             awtWindow.addWindowStateListener(listener)
@@ -205,62 +239,99 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
                 if (accountState is AccountState.SignedOut || accountState is AccountState.MustChangePin) {
                     Box(Modifier.fillMaxWidth().weight(1f)) { SignInGate(c, accountState) }
                 } else Row(Modifier.fillMaxWidth().weight(1f).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)) {
-                    // Below protocol 4 there is no Friends tab; one left open on it falls back to Chats.
+                    // Below protocol 4 there is no Home: Friends falls back to the server open (else the first one).
                     LaunchedEffect(friendFeatures, tab) { if (!friendFeatures && tab == MainTab.FRIENDS) onTab(MainTab.CHATS) }
-                    Sidebar(
-                        selected = tab, relayStatus = relayStatus.label, guestBadge = guestLeft, onSelect = onTab, chatsBadge = chatUnread.values.sum(),
-                        friends = friendFeatures, friendsBadge = pendingFriends,
+                    LaunchedEffect(friendFeatures, selectedServer, spaces) {
+                        if (!friendFeatures && selectedServer == null) spaces.firstOrNull()?.let { c.selectServer(it.id) }
+                    }
+                    val area = shellArea(tab, selectedServer, friendFeatures)
+                    val unreadByServer = spaces.associate { s -> s.id to chats.filter { it.spaceId == s.id && !isDirect(it) }.sumOf { chatUnread[it.id] ?: 0 } }
+                    val homeBadge = chats.filter(::isDirect).sumOf { chatUnread[it.id] ?: 0 } + pendingFriends
+                    Rail(
+                        home = friendFeatures, homeBadge = homeBadge,
+                        servers = spaces.map { RailServer(it.id, it.name, unreadByServer[it.id] ?: 0) },
+                        selected = railSelection(area),
+                        onHome = { c.selectServer(null); onTab(if (c.selectedChat.value == null) MainTab.FRIENDS else MainTab.CHATS) },
+                        onServer = { c.selectServer(it); onTab(MainTab.CHATS) },
+                        onAdd = { c.spaces.dismissJoin(); addDialog = SpaceDialog.Add },
+                        onSend = { if (area != ShellArea.Send) onTab(lastSendTab) },
+                        sendBadge = guestLeft,
                     )
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(Forge.border))
                     Box(Modifier.weight(1f).fillMaxHeight()) {
-                        when (tab) {
-                            MainTab.SEND -> SendTabContent(
-                                state = send,
-                                nicknameOf = { peer -> if (peer.kind == DeviceKind.GUEST) "Guest" else nicknames.nicknameOr(peer.deviceId, peer.name) }, // reads the flow so renames recompose
-                                previews = previews,
-                                sending = send.sending,
-                                onUpdate = c::updateSend,
-                                onAddFiles = {
-                                    val dialog = FileDialog(awtWindow as Frame, "Add files…", FileDialog.LOAD).apply { isMultipleMode = true }
-                                    dialog.isVisible = true
-                                    addFiles(dialog.files.toList())
-                                },
-                                onAddFolder = {
-                                    val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
-                                    if (chooser.showOpenDialog(awtWindow) == JFileChooser.APPROVE_OPTION) addFiles(listOf(chooser.selectedFile))
-                                },
-                                onPair = { pairOnOpen = accountState == AccountState.DeviceMode; onTab(MainTab.DEVICES) },
-                                onSend = { c.sendSelected() }, // runs in the controller's scope, so closing this window cannot cancel it
-                                onOpen = ::openPreview,
-                                onShowInFolder = ::showPreviewInFolder,
-                                guestLeft = guestLeft,
-                            )
-                            MainTab.CHATS -> ChatsTab(c, parent = awtWindow, onVoiceSettings = { onTab(MainTab.SETTINGS) })
-                            MainTab.FRIENDS -> FriendsTab(c)
-                            MainTab.RECEIVED -> ReceivedTab(c)
-                            MainTab.DEVICES -> DevicesTab(c, openPairing = pairOnOpen, onPairingOpened = { pairOnOpen = false })
-                            MainTab.SETTINGS -> SettingsTab(c, parent = awtWindow)
-                            MainTab.GUEST -> GuestTabContent(
-                                ui = guestUi, exchanged = exchanged,
-                                onOpen = c.guestRoom::open,
-                                onEnd = c.guestRoom::end,
-                                onCopy = { (guestUi as? GuestRoomUi.Open)?.link?.takeIf { it.isNotBlank() }?.let(::copyToClipboard) },
-                                onAddFiles = {
-                                    val dialog = FileDialog(awtWindow as Frame, "Add files…", FileDialog.LOAD).apply { isMultipleMode = true }
-                                    dialog.isVisible = true
-                                    c.sendToGuest(dialog.files.toList())
-                                },
-                                onAddFolder = {
-                                    val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
-                                    if (chooser.showOpenDialog(awtWindow) == JFileChooser.APPROVE_OPTION) c.sendToGuest(listOf(chooser.selectedFile))
-                                },
-                                onDrop = c::sendToGuest,
-                                onOpenFolder = { path -> File(path).let { f -> if (f.isDirectory) openFile(f) else revealInFolder(f) } },
+                        when (area) {
+                            ShellArea.Send -> SendArea(
+                                tab, onTab = { lastSendTab = it; onTab(it) }, guestBadge = guestLeft, relay = relayStatus,
+                                profile = profile, voice = VoiceUi(voiceSupported, spaces, voiceRooms, voiceActive), voiceActions = panelVoice,
+                                onSettings = { onTab(MainTab.SETTINGS) },
+                            ) { SendAreaContent(c, tab, send, nicknames, previews, awtWindow, guestUi, exchanged, guestLeft, pairOnOpen, accountState, onTab, ::addFiles, onPairOpened = { pairOnOpen = false }, onPair = { pairOnOpen = it }) }
+                            ShellArea.Settings -> SettingsArea(onClose = { onTab(lastNonSettings) }) { SettingsTab(c, parent = awtWindow) }
+                            ShellArea.NoServers -> NoServersView(onCreate = { addDialog = SpaceDialog.Add }, onJoin = { c.spaces.dismissJoin(); addDialog = if (serverFeatures) SpaceDialog.JoinServer else SpaceDialog.Join })
+                            ShellArea.Home, is ShellArea.Server -> ChatsTab(
+                                c, parent = awtWindow, onSettings = { onTab(MainTab.SETTINGS) },
+                                friendsPage = tab == MainTab.FRIENDS, onFriendsPage = { onTab(MainTab.FRIENDS) }, onChat = { onTab(MainTab.CHATS) },
                             )
                         }
                     }
                 }
             }
+            // The rail's "+": create a server, or join one with an invite.
+            SpaceDialogHost(
+                addDialog, join, addActions, onClose = { addDialog = null }, invite = null, serverFeatures = serverFeatures,
+                onOpen = { addDialog = it },
+            )
         }
+    }
+}
+
+/** The screen of the Send area's [tab]: Send, Received, Devices or Guest room, as before the new layout. */
+@Composable
+private fun SendAreaContent(
+    c: AppController, tab: MainTab, send: SendState, nicknames: Map<String, String>, previews: MutableMap<String, ItemPreview>,
+    awtWindow: java.awt.Window, guestUi: GuestRoomUi, exchanged: List<app.mjolnir.client.Exchanged>, guestLeft: String?, pairOnOpen: Boolean,
+    accountState: AccountState, onTab: (MainTab) -> Unit, addFiles: (List<File>) -> Unit, onPairOpened: () -> Unit, onPair: (Boolean) -> Unit,
+) {
+    when (tab) {
+        MainTab.SEND -> SendTabContent(
+            state = send,
+            nicknameOf = { peer -> if (peer.kind == DeviceKind.GUEST) "Guest" else nicknames.nicknameOr(peer.deviceId, peer.name) }, // reads the flow so renames recompose
+            previews = previews,
+            sending = send.sending,
+            onUpdate = c::updateSend,
+            onAddFiles = {
+                val dialog = FileDialog(awtWindow as Frame, "Add files…", FileDialog.LOAD).apply { isMultipleMode = true }
+                dialog.isVisible = true
+                addFiles(dialog.files.toList())
+            },
+            onAddFolder = {
+                val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
+                if (chooser.showOpenDialog(awtWindow) == JFileChooser.APPROVE_OPTION) addFiles(listOf(chooser.selectedFile))
+            },
+            onPair = { onPair(accountState == AccountState.DeviceMode); onTab(MainTab.DEVICES) },
+            onSend = { c.sendSelected() }, // runs in the controller's scope, so closing this window cannot cancel it
+            onOpen = ::openPreview,
+            onShowInFolder = ::showPreviewInFolder,
+            guestLeft = guestLeft,
+        )
+        MainTab.RECEIVED -> ReceivedTab(c)
+        MainTab.DEVICES -> DevicesTab(c, openPairing = pairOnOpen, onPairingOpened = onPairOpened)
+        else -> GuestTabContent(
+            ui = guestUi, exchanged = exchanged,
+            onOpen = c.guestRoom::open,
+            onEnd = c.guestRoom::end,
+            onCopy = { (guestUi as? GuestRoomUi.Open)?.link?.takeIf { it.isNotBlank() }?.let(::copyToClipboard) },
+            onAddFiles = {
+                val dialog = FileDialog(awtWindow as Frame, "Add files…", FileDialog.LOAD).apply { isMultipleMode = true }
+                dialog.isVisible = true
+                c.sendToGuest(dialog.files.toList())
+            },
+            onAddFolder = {
+                val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
+                if (chooser.showOpenDialog(awtWindow) == JFileChooser.APPROVE_OPTION) c.sendToGuest(listOf(chooser.selectedFile))
+            },
+            onDrop = c::sendToGuest,
+            onOpenFolder = { path -> File(path).let { f -> if (f.isDirectory) openFile(f) else revealInFolder(f) } },
+        )
     }
 }
 
@@ -339,21 +410,6 @@ internal fun evictStalePreviews(previews: MutableMap<String, ItemPreview>, send:
     previews.keys.retainAll(live)
 }
 
-private class NavItem(val tab: MainTab, val label: String, val icon: List<String>)
-
-private val NAV = listOf(
-    NavItem(MainTab.SEND, "Send", listOf("M22 2L11 13", "M22 2l-7 20-4-9-9-4z")),
-    NavItem(MainTab.CHATS, "Chats", listOf("M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z")),
-    NavItem(MainTab.FRIENDS, Messages.FRIENDS, listOf("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8z", "M22 21v-2a4 4 0 0 0-3-3.9", "M16 3.1a4 4 0 0 1 0 7.8")),
-    NavItem(MainTab.GUEST, "Guest room", listOf("M3 21V8l9-5 9 5v13", "M9 21v-7h6v7")),
-    NavItem(MainTab.RECEIVED, "Received", listOf("M12 3v12", "M7 10l5 5 5-5", "M4 21h16")),
-    NavItem(MainTab.DEVICES, "Devices", listOf("M3 4h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M18 8h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z", "M6 18h6")),
-    NavItem(MainTab.SETTINGS, "Settings", listOf(
-        "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0",
-        "M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
-    )),
-)
-
 internal val ICON_FOLDER = listOf("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
 
 /** A 24-unit stroke icon (the mockup's SVG paths), drawn at [size]. */
@@ -363,52 +419,6 @@ internal fun ForgeIcon(paths: List<String>, tint: Color, size: Dp) {
     Canvas(Modifier.size(size)) {
         withTransform({ scale(this@Canvas.size.width / 24f, this@Canvas.size.height / 24f, Offset.Zero) }) {
             parsed.forEach { drawPath(it, tint, style = Stroke(2f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-        }
-    }
-}
-
-/**
- * 208 px sidebar: wordmark, nav items, relay status. The Guest room item carries [guestBadge] (the room's countdown) while a
- * room is open; Chats carries [chatsBadge], the unread total. Friends shows only with [friends] (protocol 4), carrying
- * [friendsBadge], the requests waiting on this person.
- */
-@Composable
-fun Sidebar(
-    selected: MainTab, relayStatus: String, guestBadge: String?, onSelect: (MainTab) -> Unit, chatsBadge: Int = 0,
-    friends: Boolean = false, friendsBadge: Int = 0,
-) {
-    Column(
-        Modifier.width(208.dp).fillMaxHeight().background(Forge.panel)
-            .drawBehind { drawLine(Forge.border, Offset(size.width, 0f), Offset(size.width, size.height), 1.dp.toPx()) }
-            .padding(horizontal = 12.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Image(forgeHammer(), contentDescription = null, modifier = Modifier.size(26.dp))
-            Text("MJOLNIR", style = TextStyle(fontFamily = ForgeFonts.grotesk700, fontSize = 18.sp, letterSpacing = 0.5.sp, color = Forge.text))
-        }
-        for (item in NAV) {
-            if (item.tab == MainTab.FRIENDS && !friends) continue
-            if (item.tab == MainTab.SETTINGS) Spacer(Modifier.weight(1f))
-            val active = item.tab == selected
-            val tint = if (active) Forge.accent else Forge.muted
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(Forge.buttonShape)
-                    .background(if (active) Forge.surface else Color.Transparent)
-                    .clickable { onSelect(item.tab) }.padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ForgeIcon(item.icon, tint, 18.dp)
-                Text(item.label, style = TextStyle(fontFamily = if (active) ForgeFonts.inter600 else ForgeFonts.inter400, fontSize = 14.sp, color = tint), modifier = Modifier.weight(1f))
-                if (item.tab == MainTab.GUEST && guestBadge != null) ForgeBadge(guestBadge)
-                if (item.tab == MainTab.CHATS && chatsBadge > 0) ForgeBadge(chatsBadge.toString()) // all chats' unread messages
-                if (item.tab == MainTab.FRIENDS && friendsBadge > 0) ForgeBadge(friendsBadge.toString()) // friend requests to answer
-            }
-        }
-        Row(Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val dot = when (relayStatus) { "Relay connected" -> STATUS_CONNECTED; "Relay not set" -> Forge.error; else -> Forge.accent }
-            Box(Modifier.size(8.dp).background(dot, CircleShape))
-            Text(relayStatus, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted))
         }
     }
 }

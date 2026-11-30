@@ -32,14 +32,14 @@ private const val ALREADY_MEMBER_ERROR = "already_member"
 
 /** The limit messages say 50 whatever MJOLNIR_MAX_* the relay runs with. */
 private val LIMIT_ERRORS = mapOf(
-    "member_limit" to "This space is full (50 devices).",
-    "space_limit" to "You're in the most spaces allowed (50).",
+    "member_limit" to "This server is full (50 devices).",
+    "space_limit" to "You're in the most servers allowed (50).",
 )
 
 /** Copy for the relay's 400/409 claim errors, keyed by the error code in the response body. */
 private val CLAIM_ERRORS = mapOf(
     OWN_CODE_ERROR to "That's this device's own code. Enter it on the other device.",
-    "wrong_kind_space" to "That's a space invite. Use Join a space.",
+    "wrong_kind_space" to "That's a server invite. Use Join a server.",
     "wrong_kind_pairing" to "That's a pairing code. Use Pair a device.",
     "member_limit" to LIMIT_ERRORS.getValue("member_limit"),
     "space_limit" to LIMIT_ERRORS.getValue("space_limit"),
@@ -79,7 +79,7 @@ suspend fun claimAndAwait(
             RelayErrorKind.INVALID -> ClaimOutcome.Failed(CLAIM_ERRORS[e.message] ?: genericOr(e, NOT_FOUND))
             // 409s arrive as ALREADY_SENT: already_member, member_limit, space_limit.
             RelayErrorKind.ALREADY_SENT -> ClaimOutcome.Failed(
-                if (e.message == ALREADY_MEMBER_ERROR) "This device is already in ${e.detail ?: "that space"}." else CLAIM_ERRORS[e.message] ?: genericOr(e, GENERIC),
+                if (e.message == ALREADY_MEMBER_ERROR) "This device is already in ${e.detail ?: "that server"}." else CLAIM_ERRORS[e.message] ?: genericOr(e, GENERIC),
             )
             RelayErrorKind.NETWORK -> ClaimOutcome.Failed("Can't reach the relay. Check your connection.")
             else -> ClaimOutcome.Failed(genericOr(e, GENERIC))

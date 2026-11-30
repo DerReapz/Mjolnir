@@ -131,6 +131,25 @@ class VoiceControllerTest {
         eventually("audio stopped") { audio.mics.all { it.stopped } && audio.speakers.all { it.stopped } }
     }
 
+    @Test fun deafenMutesTooAndUndeafenRestoresTheMute() = test { fake, c, _ ->
+        val lounge = fake.addVoiceRoom("s1", "Lounge")
+        c.refresh(fake.spaces())
+        c.setDeafened(true) // outside a room: nothing to deafen
+        assertNull(c.active.value)
+        c.join(lounge)
+        fake.voiceLinks.single().roster(listOf(fake.me.deviceId))
+        eventually("live") { c.active.value?.state == VoiceState.Live }
+        c.setDeafened(true)
+        assertTrue(c.active.value!!.deafened); assertTrue(c.active.value!!.muted, "deafened people are muted too")
+        c.setDeafened(false)
+        assertFalse(c.active.value!!.deafened); assertFalse(c.active.value!!.muted, "the mic comes back as it was")
+        c.setMuted(true); c.setDeafened(true); c.setDeafened(false)
+        assertTrue(c.active.value!!.muted, "muted before deafening: still muted after")
+        c.setDeafened(true); c.setMuted(false)
+        assertFalse(c.active.value!!.deafened, "unmuting undeafens")
+        c.leave()
+    }
+
     @Test fun relayEndingTheSessionClearsActiveWithANotice() = test { fake, c, _ ->
         val lounge = fake.addVoiceRoom("s1", "Lounge")
         c.refresh(fake.spaces())

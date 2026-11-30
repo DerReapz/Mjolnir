@@ -145,6 +145,9 @@ class VoiceSession(
     /** The push-to-talk gate; ignored on [openMic]. */
     fun setTalking(talking: Boolean) { this.talking = talking }
 
+    /** Deafened: the playout writes silence (who speaks still shows). Muting the mic too is [VoiceController]'s part. */
+    @Volatile var deafened: Boolean = false
+
     private class Speaker {
         val buffer = JitterBuffer()
         val codec = OpusCodec()
@@ -438,7 +441,7 @@ class VoiceSession(
                     sp.speaking = sp.detector.update(pcm ?: silence)
                     if (sp.speaking) now += id
                 }
-                val mixed = Mixer.mix(frames)
+                val mixed = if (deafened) silence else Mixer.mix(frames)
                 output.write(mixed)
                 far?.push(rmsDbfs(mixed, 0, mixed.size), nowMs())
                 if (selfSpeaking && selfId != null) now += selfId

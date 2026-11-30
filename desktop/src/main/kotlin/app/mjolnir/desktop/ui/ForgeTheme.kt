@@ -81,6 +81,33 @@ object Forge {
     val accentGlow = Color(0xFFF5A524).copy(alpha = 0.13f)
     val error = Color(0xFFFF8A80)
 
+    // The layout (DesktopServer / DesktopHome artboards).
+    /** The server rail, darkest. */
+    val rail = Color(0xFF0F0F0F)
+    /** A selected row in a column (the channel or DM on screen), and the round icon buttons. */
+    val selected = Color(0xFF262626)
+    /** Presence: online (and "Voice connected", the Add Friend button), away. */
+    val online = Color(0xFF4ADE80)
+    val onOnline = Color(0xFF0F2414)
+    val away = Color(0xFFFBBF24)
+    /** Unread counts on the rail, the Friends row and DMs. */
+    val unread = Color(0xFFEF4444)
+    val onUnread = Color(0xFFFFFFFF)
+    /** Danger ink (hang up, decline, muted) and its fill. */
+    val danger = Color(0xFFF87171)
+    val dangerFill = Color(0xFF3A1A1A)
+    /** The "Voice connected" bar. */
+    val voiceFill = Color(0xFF1C2A1F)
+    val voiceBorder = Color(0xFF22432B)
+    /** Avatar and server-icon pairs (fill, ink), picked per id so a person or server keeps theirs. */
+    val avatars = listOf(
+        Color(0xFF3B2A0E) to accent,
+        Color(0xFF2A2133) to Color(0xFFE9D5FF),
+        Color(0xFF12263A) to Color(0xFFBAE6FD),
+    )
+    /** An offline member's avatar. */
+    val offlineAvatar = selected
+
     val cardShape = RoundedCornerShape(12.dp)
     val inputShape = RoundedCornerShape(10.dp)
     val buttonShape = RoundedCornerShape(8.dp)

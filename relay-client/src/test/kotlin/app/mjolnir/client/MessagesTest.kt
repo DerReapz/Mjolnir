@@ -32,11 +32,11 @@ class MessagesTest {
         assertEquals("Sam wants to add Ann", Messages.inviteApproval("Sam", "Ann"))
         assertEquals("You're invited to General", Messages.invitedTo("General"))
         assertEquals("Message General", Messages.messageChat("General"))
-        assertEquals("Deleted by the space admin", Messages.DELETED_BY_ADMIN)
+        assertEquals("Deleted by the server admin", Messages.DELETED_BY_ADMIN)
         assertEquals("Deleted by a moderator", Messages.DELETED_BY_MODERATOR)
         val m = app.mjolnir.protocol.ChatMessage("m", "c", app.mjolnir.protocol.Peer("p", "P", app.mjolnir.protocol.DeviceKind.PC), 1, 1, deleted = true)
         assertEquals("Message deleted", Messages.deletedLabel(m))
-        assertEquals("Deleted by the space admin", Messages.deletedLabel(m.copy(deletedByAdmin = true)))
+        assertEquals("Deleted by the server admin", Messages.deletedLabel(m.copy(deletedByAdmin = true)))
         assertEquals("Deleted by a moderator", Messages.deletedLabel(m.copy(deletedByModerator = true)))
     }
 
@@ -119,7 +119,7 @@ class MessagesTest {
         assertEquals("A, B, C, D, E", Messages.seenBySummary(listOf("A", "B", "C", "D", "E")))
         assertEquals("Seen by 6", Messages.seenBySummary(listOf("A", "B", "C", "D", "E", "F")))
         assertEquals(Messages.NOT_FOR_OPEN_CHANNELS, Messages.chatError(RelayException(RelayErrorKind.ALREADY_SENT, "not_for_open_channels")))
-        assertEquals("Open channels can't be joined or left — everyone in the space is in them.", Messages.NOT_FOR_OPEN_CHANNELS)
+        assertEquals("Open channels can't be joined or left — everyone in the server is in them.", Messages.NOT_FOR_OPEN_CHANNELS)
     }
 
     @Test fun voiceCopyIsExact() {

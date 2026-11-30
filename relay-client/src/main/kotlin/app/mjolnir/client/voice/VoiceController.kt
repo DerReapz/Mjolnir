@@ -45,6 +45,8 @@ data class ActiveVoice(
     val openMic: Boolean,
     /** Member ids in the room that are muted, this device's own [selfId] included while it is. */
     val mutedIds: Set<String> = emptySet(),
+    /** This device hears nothing (and its mic is muted) until undeafened. */
+    val deafened: Boolean = false,
 ) {
     /** Whether [deviceId] (a member id) shows 🔇: me ([selfId]) as set here, anyone else as the relay last said. */
     fun showsMuted(deviceId: String, selfId: String?): Boolean = if (deviceId == selfId) muted else deviceId in mutedIds
@@ -317,7 +319,24 @@ class VoiceController(
     fun setMuted(muted: Boolean) = synchronized(lock) {
         val s = session
         s?.setMuted(muted)
-        _active.update { it?.copy(muted = muted, mutedIds = s?.mutedIds?.value ?: it.mutedIds) }
+        // Unmuting while deafened undeafens too: a person who speaks wants to hear the answer.
+        if (!muted) s?.deafened = false
+        _active.update { it?.copy(muted = muted, mutedIds = s?.mutedIds?.value ?: it.mutedIds, deafened = it.deafened && muted) }
+    }
+
+    /** Whether the mic was muted before deafening, so undeafening puts it back as it was. */
+    private var mutedBeforeDeafen = false
+
+    /** Deafens (hears nothing, mic muted) or undeafens (mic back as it was) the room this device is in; nothing outside one. */
+    fun setDeafened(deafened: Boolean) = synchronized(lock) {
+        val s = session ?: return@synchronized
+        val current = _active.value ?: return@synchronized
+        if (current.deafened == deafened) return@synchronized
+        if (deafened) mutedBeforeDeafen = current.muted
+        val muted = if (deafened) true else mutedBeforeDeafen
+        s.deafened = deafened
+        s.setMuted(muted)
+        _active.update { it?.copy(muted = muted, mutedIds = s.mutedIds.value, deafened = deafened) }
     }
 
     fun setTalking(talking: Boolean) = synchronized(lock) {

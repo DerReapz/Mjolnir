@@ -132,7 +132,7 @@ class PairingTest {
 
     @Test fun wrongKindMessages() = runTest {
         assertEquals(
-            ClaimOutcome.Failed("That's a space invite. Use Join a space."),
+            ClaimOutcome.Failed("That's a server invite. Use Join a server."),
             claimAndAwait(failing(RelayErrorKind.INVALID, "wrong_kind_space"), "ABC234", {}),
         )
         assertEquals(
@@ -154,27 +154,27 @@ class PairingTest {
             claimAndAwait(failing(RelayErrorKind.ALREADY_SENT, "already_member", "Friends"), "ABC234", {}, expect = CodeKind.SPACE_INVITE),
         )
         assertEquals(
-            ClaimOutcome.Failed("This device is already in that space."),
+            ClaimOutcome.Failed("This device is already in that server."),
             claimAndAwait(failing(RelayErrorKind.ALREADY_SENT, "already_member"), "ABC234", {}, expect = CodeKind.SPACE_INVITE),
         )
     }
 
     @Test fun limitMessages() = runTest {
         assertEquals(
-            ClaimOutcome.Failed("This space is full (50 devices)."),
+            ClaimOutcome.Failed("This server is full (50 devices)."),
             claimAndAwait(failing(RelayErrorKind.ALREADY_SENT, "member_limit"), "ABC234", {}, expect = CodeKind.SPACE_INVITE),
         )
         assertEquals(
-            ClaimOutcome.Failed("You're in the most spaces allowed (50)."),
+            ClaimOutcome.Failed("You're in the most servers allowed (50)."),
             claimAndAwait(failing(RelayErrorKind.ALREADY_SENT, "space_limit"), "ABC234", {}, expect = CodeKind.SPACE_INVITE),
         )
     }
 
     @Test fun spaceErrorCopyCoversTheLimitsOnAnyCall() {
         fun e(kind: RelayErrorKind, code: String) = RelayException(kind, code)
-        assertEquals("This space is full (50 devices).", spaceErrorCopy(e(RelayErrorKind.ALREADY_SENT, "member_limit")))
-        assertEquals("You're in the most spaces allowed (50).", spaceErrorCopy(e(RelayErrorKind.ALREADY_SENT, "space_limit")))
-        assertEquals("You're in the most spaces allowed (50).", spaceErrorCopy(e(RelayErrorKind.INVALID, "space_limit")))
+        assertEquals("This server is full (50 devices).", spaceErrorCopy(e(RelayErrorKind.ALREADY_SENT, "member_limit")))
+        assertEquals("You're in the most servers allowed (50).", spaceErrorCopy(e(RelayErrorKind.ALREADY_SENT, "space_limit")))
+        assertEquals("You're in the most servers allowed (50).", spaceErrorCopy(e(RelayErrorKind.INVALID, "space_limit")))
         assertEquals(null, spaceErrorCopy(e(RelayErrorKind.ALREADY_SENT, "admin_active")))
         assertEquals(null, spaceErrorCopy(e(RelayErrorKind.NETWORK, "timeout")))
     }

@@ -55,6 +55,10 @@ import app.mjolnir.client.sendInBatches
 import app.mjolnir.protocol.DeviceKind
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.ChatSummary
+import app.mjolnir.protocol.ChatKind
+import app.mjolnir.client.isDirect
+import app.mjolnir.client.categoryTree
+import app.mjolnir.client.chatSections
 import app.mjolnir.client.FriendsController
 import app.mjolnir.client.voice.CallController
 import app.mjolnir.client.voice.IncomingCall
@@ -117,8 +121,14 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
-/** Tabs of the main window. */
+/**
+ * What the main window shows: Send, Received, Devices and Guest room behind the rail's Send; CHATS the server open
+ * ([AppController.selectedServer]) or a DM at Home; FRIENDS Home's Friends page; SETTINGS the user panel's gear.
+ */
 enum class MainTab { SEND, CHATS, FRIENDS, GUEST, RECEIVED, DEVICES, SETTINGS }
+
+/** [AppController]'s key for the chat last open at Home. */
+private const val HOME_KEY = "\u0000home"
 
 /** The sidebar's relay line. */
 enum class RelayStatus(val label: String) {
@@ -449,7 +459,7 @@ class AppController(
     /** *Message* on a friend: opens the DM with them on the Chats tab. */
     fun messageFriend(friend: Peer): Job = friendsCall {
         val dm = chats.openDm(friend.deviceId)
-        selectChat(dm.id)
+        showChat(dm)
         openWindow(MainTab.CHATS)
     }
 
@@ -471,7 +481,7 @@ class AppController(
     /** *New DM* / *New group DM*: one friend opens the DM with them, more make a group DM (named [name], if given). */
     fun startDirect(people: List<Peer>, name: String?): Job = friendsCall {
         val chat = if (people.size == 1) chats.openDm(people.single().deviceId) else chats.createGroupDm(people.map { it.deviceId }, name)
-        selectChat(chat.id)
+        showChat(chat)
     }
 
     /** A member adds their friends [people] to group DM [chatId]. */
@@ -505,9 +515,76 @@ class AppController(
     }
 
     private val _selectedChat = MutableStateFlow<String?>(null)
-    /** The chat the Chats tab shows; it outlives the tab, so *New chat…* elsewhere can open the chat it made. */
+    /** The chat on screen; it outlives the window, so *New chat…* elsewhere can open the chat it made. */
     val selectedChat: StateFlow<String?> = _selectedChat.asStateFlow()
-    fun selectChat(chatId: String?) { _selectedChat.value = chatId }
+
+    private val _selectedServer = MutableStateFlow<String?>(null)
+    /** The server the rail has open; null is Home (friends and DMs). */
+    val selectedServer: StateFlow<String?> = _selectedServer.asStateFlow()
+
+    /** The chat last open in each server (and at Home, under [HOME_KEY]): the rail goes back to it. */
+    private val lastChatIn = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Servers listed at least once: one that then goes from the list was left, deleted or kicked from. */
+    private val seenServers: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Opens [chatId]; a chat of a server also opens that server on the rail, a DM opens Home. A chat not listed yet
+     * (just made) leaves the rail as it is.
+     */
+    fun selectChat(chatId: String?) {
+        _selectedChat.value = chatId
+        val chat = chatId?.let { id -> chats.chats.value.firstOrNull { it.id == id } } ?: return
+        showChat(chat)
+    }
+
+    /** Opens [chat] and its server (Home for a DM or group DM), remembering it as that server's last chat. */
+    fun showChat(chat: ChatSummary) {
+        _selectedChat.value = chat.id
+        val server = if (isDirect(chat)) null else chat.spaceId
+        _selectedServer.value = server
+        lastChatIn[server ?: HOME_KEY] = chat.id
+    }
+
+    /**
+     * Opens server [id] on the rail (null: Home) with the chat last open there, else (in a server) its first channel in
+     * list order. Home with no DM remembered opens no chat: the Friends page shows.
+     */
+    fun selectServer(id: String?) {
+        _selectedServer.value = id
+        val listed = chats.chats.value
+        val remembered = lastChatIn[id ?: HOME_KEY]?.takeIf { c -> listed.any { it.id == c && (id == null) == isDirect(it) && (id == null || it.spaceId == id) } }
+        _selectedChat.value = remembered ?: id?.let(::firstChatOf)
+    }
+
+    /** Server [id]'s first open channel this PC is in, in list order (categories, then position); else its first chat. */
+    private fun firstChatOf(id: String): String? {
+        val mine = chats.chats.value.filter { it.spaceId == id && !isDirect(it) }
+        val space = spaces.spaces.value.firstOrNull { it.id == id }
+        val ordered = if (space != null && serverFeatures.value && space.categories.isNotEmpty()) categoryTree(space, mine, emptyList()).flatMap { it.chats }
+        else chatSections(mine).let { it.channels + it.privateChats }
+        return (ordered.firstOrNull { it.kind == ChatKind.OPEN && it.member } ?: ordered.firstOrNull())?.id
+    }
+
+    private val _memberPaneShown = MutableStateFlow(true)
+    /** The member pane's toggle (it also hides below 1000 px); not saved. */
+    val memberPaneShown: StateFlow<Boolean> = _memberPaneShown.asStateFlow()
+    fun toggleMemberPane() { _memberPaneShown.update { !it } }
+
+    init {
+        // A server that leaves the list (left, deleted, kicked from) while open: the rail moves to the first one left, else Home.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            spaces.spaces.collect { list ->
+                val ids = list.mapTo(HashSet()) { it.id }
+                seenServers += ids
+                val open = _selectedServer.value
+                if (open != null && open !in ids && open in seenServers) {
+                    seenServers -= open
+                    selectServer(list.firstOrNull()?.id)
+                }
+            }
+        }
+    }
 
     /** Set by the Chats tab while a dialog or the image viewer covers the conversation: Ctrl+V then sends nothing. */
     @Volatile var chatOverlayOpen = false
@@ -585,14 +662,19 @@ class AppController(
         }
     }.await()
 
-    /** Creates a chat in [space] and shows it in the Chats tab. */
+    /** Creates a chat in [space] and shows it. */
     fun createChat(space: Space, name: String) {
-        scope.launch { chatCall { createChat(space.id, name) }?.let { selectChat(it.id); openWindow(MainTab.CHATS) } }
+        scope.launch { chatCall { createChat(space.id, name) }?.let { showChat(it); openWindow(MainTab.CHATS) } }
     }
 
-    /** Creates an open channel in [space] and shows it in the Chats tab. */
-    fun createChannel(space: Space, name: String) {
-        scope.launch { chatCall { createChannel(space.id, name) }?.let { selectChat(it.id); openWindow(MainTab.CHATS) } }
+    /** Creates an open channel in [space] and shows it; a category's "+" ([categoryId]) then moves it into that category. */
+    fun createChannel(space: Space, name: String, categoryId: String? = null) {
+        scope.launch {
+            val made = chatCall { createChannel(space.id, name) } ?: return@launch
+            showChat(made)
+            openWindow(MainTab.CHATS)
+            if (categoryId != null && made.categoryId != categoryId) spaces.placeChat(made.id, categoryId = categoryId)
+        }
     }
 
     /** Drops every chat, its cache and the screen state: after a re-registration or relay switch none of it is this device's any more. */

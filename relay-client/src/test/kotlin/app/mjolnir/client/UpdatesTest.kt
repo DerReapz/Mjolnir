@@ -387,7 +387,7 @@ class UpdatesTest {
         assertEquals("the relay had a problem", Messages.failureReason(same, "PC"))
         // Specific copy stays specific on an older relay.
         assertEquals("That chat is no longer there.", Messages.chatError(err("gone")))
-        assertEquals("You're in the most spaces allowed (50).", spaceErrorCopy(err("limit")))
+        assertEquals("You're in the most servers allowed (50).", spaceErrorCopy(err("limit")))
         assertEquals("Too many messages. Wait a moment.", Messages.chatError(err("busy")))
         assertEquals(Messages.RESET, Messages.chatError(err("reset")))
         assertEquals(null, spaceErrorCopy(err("busy")))

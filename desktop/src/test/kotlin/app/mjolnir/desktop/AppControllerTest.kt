@@ -634,7 +634,7 @@ class AppControllerTest {
         val req = RelayEvent.PairRequested("pair-1", phone, SpaceRef("s1", "Friends"))
         c.onPairRequested(req)
         c.answerPairRequest(req, accept = true); runCurrent()
-        assertEquals(listOf("This space is full (50 devices)."), notes)
+        assertEquals(listOf("This server is full (50 devices)."), notes)
         scope.cancel()
     }
 
@@ -648,7 +648,7 @@ class AppControllerTest {
         val req = RelayEvent.PairRequested("pair-1", phone, SpaceRef("s1", "Friends"))
         c.onPairRequested(req)
         c.answerPairRequest(req, accept = true); runCurrent()
-        assertEquals(listOf("You're in the most spaces allowed (50)."), notes)
+        assertEquals(listOf("You're in the most servers allowed (50)."), notes)
         scope.cancel()
     }
 

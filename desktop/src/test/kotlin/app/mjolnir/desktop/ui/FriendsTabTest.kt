@@ -86,8 +86,8 @@ class FriendsTabTest {
         // Online: only Ann, with her status line and Message and Call.
         onNodeWithText("Ann").assertExists()
         onNodeWithText("Bo").assertDoesNotExist()
-        onNodeWithText(Messages.MESSAGE).performClick()
-        onNodeWithText(Messages.CALL).performClick()
+        onNodeWithContentDescription(Messages.messagePerson("Ann")).performClick()
+        onNodeWithContentDescription(Messages.callPerson("Ann")).performClick()
         assertEquals(listOf(ann), messaged); assertEquals(listOf(ann), called)
         // All: everyone, by name.
         tab("All").performClick()
@@ -95,21 +95,30 @@ class FriendsTabTest {
         onNodeWithText("Last seen 2h ago").assertExists()
         // Pending: incoming with Accept and Decline, outgoing with Cancel.
         tab("Pending").performClick()
-        onNodeWithText("Cy wants to be friends").assertExists()
-        onNodeWithText(Messages.ACCEPT).performClick()
-        onNodeWithText(Messages.DECLINE).performClick()
+        onNodeWithText("Cy").assertExists()
+        onNodeWithText(Messages.WANTS_TO_BE_FRIENDS).assertExists()
+        onNodeWithContentDescription(Messages.acceptRequest("Cy")).performClick()
+        onNodeWithContentDescription(Messages.declineRequest("Cy")).performClick()
         onNodeWithText("Dee").assertExists()
         onNodeWithText(Messages.FRIEND_REQUEST_SENT).assertExists()
-        onNodeWithText(Messages.CANCEL).performClick()
+        onNodeWithContentDescription(Messages.cancelRequest("Dee")).performClick()
         assertEquals(listOf("r1"), accepted); assertEquals(listOf("r1"), declined); assertEquals(listOf("r2"), cancelled)
     }
 
     @Test fun sidebarShowsFriendsOnlyWithFriendFeatures() = runComposeUiTest {
+        // The rail's Home (friends and DMs) shows only with friend features, carrying the requests to answer.
         var friends by mutableStateOf(false)
-        setContent { MjolnirTheme { Sidebar(MainTab.SEND, "Relay connected", null, onSelect = {}, friends = friends, friendsBadge = 2) } }
-        onNodeWithText(Messages.FRIENDS).assertDoesNotExist()
+        setContent {
+            MjolnirTheme {
+                app.mjolnir.desktop.ui.shell.Rail(
+                    home = friends, homeBadge = 2, servers = emptyList(), selected = app.mjolnir.desktop.ui.shell.RailSelection.Send,
+                    onHome = {}, onServer = {}, onAdd = {}, onSend = {},
+                )
+            }
+        }
+        onNodeWithContentDescription(Messages.HOME_RAIL).assertDoesNotExist()
         friends = true
-        onNodeWithText(Messages.FRIENDS).assertExists()
+        onNodeWithContentDescription(Messages.HOME_RAIL).assertExists()
         onNodeWithText("2").assertExists()
     }
 
@@ -146,7 +155,7 @@ class FriendsTabTest {
                 )
             }
         }
-        onNodeWithText(Messages.ADD_A_FRIEND_BY_USERNAME).assertExists()
+        onNodeWithText(Messages.ADD_A_FRIEND_BY_USERNAME.uppercase()).assertExists()
         onNode(hasSetTextAction()).performTextInput("bo_the_great")
         onNodeWithText(Messages.SEND_REQUEST).performClick()
         waitForIdle()
@@ -188,11 +197,12 @@ class FriendsTabTest {
         val names = mapOf("dm-1" to "Ann", "g-1" to "Bo, Cy")
         var newDm = 0
         val selected = mutableListOf<String>()
+        var selectedDm by mutableStateOf<String?>(null)
         setContent {
             MjolnirTheme {
                 ChatsTabContent(
                     ChatsUi(
-                        listOf(dm, group), emptyList(), emptyMap(), "me", emptySet(), null, emptyList(), emptyList(), { it.name }, notice = null,
+                        listOf(dm, group), emptyList(), emptyMap(), "me", emptySet(), selectedDm, if (selectedDm == null) emptyList() else listOfNotNull(dm.lastMessage), emptyList(), { it.name }, notice = null,
                         friends = true, titleOf = { names.getValue(it.id) },
                     ),
                     ChatsActions(onSelect = { selected += it }, onNewDm = { newDm++ }),
@@ -203,11 +213,13 @@ class FriendsTabTest {
         onNodeWithText(Messages.DIRECT_MESSAGES.uppercase()).assertExists()
         onNodeWithText("Ann").assertExists()
         onNodeWithText("Bo, Cy").assertExists()
-        onNodeWithText("Missed call").assertExists() // Ann called me: the callee's wording
         onNodeWithText("Bo, Cy").performClick()
         assertEquals(listOf("g-1"), selected)
-        onNodeWithContentDescription("New DM or group DM").performClick()
+        onNodeWithContentDescription(Messages.NEW_MESSAGE).performClick()
         assertEquals(1, newDm)
+        // Ann called me: the missed call shows in the DM, in the callee's wording.
+        selectedDm = "dm-1"
+        onNodeWithText("Missed call").assertExists()
     }
 
     @Test fun newGroupDmDialog() = runComposeUiTest {

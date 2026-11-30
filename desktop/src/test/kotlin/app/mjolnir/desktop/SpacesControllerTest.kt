@@ -169,7 +169,7 @@ class SpacesControllerTest {
         }
         val (c, scope) = controller(api)
         c.create("Friends"); advanceUntilIdle()
-        assertEquals("You're in the most spaces allowed (50).", c.notice.value)
+        assertEquals("You're in the most servers allowed (50).", c.notice.value)
         scope.cancel()
     }
 }

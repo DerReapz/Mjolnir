@@ -1,6 +1,13 @@
 package app.mjolnir.desktop.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -90,26 +97,60 @@ private val DANGER_TEXT = Color(0xFFF87171)
 /** A confirm step for Unfriend and Block. */
 private class Confirm(val title: String, val label: String, val action: () -> Unit)
 
-/** The Friends tab (today's layout; stage 3 restyles it): Online, All, Pending (with its badge) and Add Friend. */
+/**
+ * Home's Friends page (the DesktopHome artboard): the header with Online, All, Pending (its red count) and the green Add
+ * Friend; the username field with *Send request*; then the requests waiting on this person (`PENDING — n`) and the
+ * friends of the tab (`ONLINE — n`), each with *Message*, *Call* and a menu with *Unfriend* and *Block*.
+ */
 @Composable
 fun FriendsTabContent(ui: FriendsUi, actions: FriendsActions) {
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     Box(Modifier.fillMaxSize().background(Forge.background)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(Messages.FRIENDS, style = TextStyle(fontFamily = ForgeFonts.grotesk700, fontSize = 20.sp, color = Forge.text), modifier = Modifier.padding(end = 12.dp))
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).drawBehind { drawLine(Forge.border, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(Messages.FRIENDS, style = TextStyle(fontFamily = ForgeFonts.grotesk700, fontSize = 16.sp, color = Forge.text), modifier = Modifier.padding(end = 10.dp))
                 for (tab in FriendsTab.entries) TabChip(tab, selected = tab == ui.tab, pending = ui.view.incoming.size, onClick = { actions.onTab(tab) })
             }
             ui.notice?.let {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(it, Modifier.weight(1f), style = text(13, Forge.error))
                     ForgeTextButton("Close", muted = true, onClick = actions.onDismissNotice)
                 }
             }
-            when (ui.tab) {
-                FriendsTab.ONLINE, FriendsTab.ALL -> FriendList(ui, actions, onConfirm = { confirm = it })
-                FriendsTab.PENDING -> PendingList(ui, actions)
-                FriendsTab.ADD_FRIEND -> AddFriend(actions)
+            AddFriend(actions)
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+                val incoming = ui.view.incoming
+                val outgoing = ui.view.outgoing
+                val requests = if (ui.tab == FriendsTab.ADD_FRIEND) emptyList() else incoming
+                if (requests.isNotEmpty()) {
+                    item(key = "pending-heading") { Heading(Messages.memberGroup(Messages.PENDING, requests.size), first = true) }
+                    items(requests, key = { "in-${it.id}" }) { r -> IncomingRow(r, ui, actions) }
+                }
+                when (ui.tab) {
+                    FriendsTab.ONLINE, FriendsTab.ALL -> {
+                        val friends = friendsIn(ui.view, ui.tab, ui.presence, ui.nicknameOf)
+                        item(key = "friends-heading") { Heading(Messages.memberGroup(ui.tab.label, friends.size), first = requests.isEmpty()) }
+                        if (friends.isEmpty()) item(key = "none") {
+                            Text(if (ui.tab == FriendsTab.ONLINE) Messages.NO_FRIENDS_ONLINE else Messages.NO_FRIENDS_YET, style = text(14, Forge.muted))
+                        }
+                        items(friends, key = { it.deviceId }) { friend -> FriendRow(friend, ui, actions, onConfirm = { confirm = it }) }
+                    }
+                    FriendsTab.ADD_FRIEND -> {}
+                    FriendsTab.PENDING -> {
+                        if (incoming.isEmpty() && outgoing.isEmpty()) item(key = "none") { Text(Messages.NO_PENDING_REQUESTS, style = text(14, Forge.muted)) }
+                        if (outgoing.isNotEmpty()) item(key = "sent-heading") { Heading(Messages.memberGroup(Messages.FRIEND_REQUEST_SENT, outgoing.size), first = requests.isEmpty()) }
+                        items(outgoing, key = { "out-${it.id}" }) { r ->
+                            val name = ui.nicknameOf(r.to)
+                            PersonRow(r.to, name, Messages.FRIEND_REQUEST_SENT, dot = null) {
+                                RoundButton(app.mjolnir.desktop.ui.shell.ShellIcons.cross, Messages.cancelRequest(name), DANGER_TEXT) { actions.onCancel(r) }
+                            }
+                        }
+                    }
+                }
             }
         }
         confirm?.let { c ->
@@ -125,31 +166,58 @@ fun FriendsTabContent(ui: FriendsUi, actions: FriendsActions) {
 }
 
 @Composable
+private fun Heading(title: String, first: Boolean) = Text(
+    title, style = text(11, Forge.muted, ForgeFonts.inter600).copy(letterSpacing = 1.sp),
+    modifier = Modifier.padding(top = if (first) 4.dp else 14.dp, bottom = 6.dp),
+)
+
+@Composable
 private fun TabChip(tab: FriendsTab, selected: Boolean, pending: Int, onClick: () -> Unit) {
     val add = tab == FriendsTab.ADD_FRIEND
     Row(
         Modifier.heightIn(min = 32.dp).clip(Forge.buttonShape)
-            .background(when { add -> Forge.accent.copy(alpha = if (selected) 1f else 0.85f); selected -> Forge.surface; else -> Color.Transparent }, Forge.buttonShape)
+            .background(when { add -> Forge.online.copy(alpha = if (selected) 1f else 0.9f); selected -> Forge.selected; else -> Color.Transparent }, Forge.buttonShape)
             .clickable(role = Role.Tab, onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(tab.label, style = text(14, if (add) Forge.onAccent else if (selected) Forge.text else Forge.muted, if (selected) ForgeFonts.inter600 else ForgeFonts.inter400))
+        Text(tab.label, style = text(14, if (add) Forge.onOnline else if (selected) Forge.text else Forge.muted, if (add || selected) ForgeFonts.inter600 else ForgeFonts.inter400))
         if (tab == FriendsTab.PENDING && pending > 0) {
-            Box(Modifier.semantics(mergeDescendants = true) { contentDescription = "$pending pending" }) { ForgeBadge(pending.toString()) }
+            Box(Modifier.semantics(mergeDescendants = true) { contentDescription = "$pending pending" }) { app.mjolnir.desktop.ui.shell.UnreadBadge(pending) }
         }
     }
 }
 
+/** A person's row: avatar (with [dot]), name and [line], then [buttons]; a line between rows. */
 @Composable
-private fun FriendList(ui: FriendsUi, actions: FriendsActions, onConfirm: (Confirm) -> Unit) {
-    val friends = friendsIn(ui.view, ui.tab, ui.presence, ui.nicknameOf)
-    ForgeSectionLabel("${ui.tab.label} — ${friends.size}")
-    if (friends.isEmpty()) {
-        Text(if (ui.tab == FriendsTab.ONLINE) Messages.NO_FRIENDS_ONLINE else Messages.NO_FRIENDS_YET, style = text(14, Forge.muted))
-        return
+private fun PersonRow(person: Peer, name: String, line: String?, dot: Color?, buttons: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .drawBehind { drawLine(Forge.border, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }.padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        app.mjolnir.desktop.ui.shell.Avatar(person.deviceId, name, 36.dp, dot = dot, ring = Forge.background)
+        Column(Modifier.weight(1f)) {
+            Text(name, style = text(14, family = ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            line?.let { Text(it, style = text(12, Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+        buttons()
     }
-    LazyColumn(Modifier.fillMaxWidth()) {
-        items(friends, key = { it.deviceId }) { friend -> FriendRow(friend, ui, actions, onConfirm) }
+}
+
+/** A round 36 px icon button in a 44 px hit target, as the artboard's Message, Call, accept and decline. */
+@Composable
+private fun RoundButton(paths: List<String>, label: String, tint: Color, onClick: () -> Unit) =
+    app.mjolnir.desktop.ui.shell.IconButton(
+        paths, label, onClick = onClick, tint = tint, fill = Forge.selected, shape = androidx.compose.foundation.shape.CircleShape,
+        visual = 36.dp, iconSize = 17.dp,
+    )
+
+@Composable
+private fun IncomingRow(r: FriendRequest, ui: FriendsUi, actions: FriendsActions) {
+    val name = ui.nicknameOf(r.from)
+    PersonRow(r.from, name, Messages.WANTS_TO_BE_FRIENDS, dot = null) {
+        RoundButton(app.mjolnir.desktop.ui.shell.ShellIcons.check, Messages.acceptRequest(name), Forge.online) { actions.onAccept(r) }
+        RoundButton(app.mjolnir.desktop.ui.shell.ShellIcons.cross, Messages.declineRequest(name), DANGER_TEXT) { actions.onDecline(r) }
     }
 }
 
@@ -159,30 +227,21 @@ private fun FriendRow(friend: Peer, ui: FriendsUi, actions: FriendsActions, onCo
     val name = ui.nicknameOf(friend)
     val presence = presenceOf(friend, ui.presence)
     var menu by remember(friend.deviceId) { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .drawBehind { drawLine(Forge.border, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(name, style = text(14, family = ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val line = memberLine(presence, ui.now, roomName = ui.roomName)
-            if (line != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                presenceDisplay(presence, ui.now)?.let { PresenceDot(it) }
-                Text(line, style = text(12, Forge.muted), maxLines = 1)
-            }
-        }
-        ChatButton(Messages.MESSAGE, { actions.onMessage(friend) })
-        ChatButton(Messages.CALL, { actions.onCall(friend) })
-        Box {
+    Column {
+        PersonRow(friend, name, memberLine(presence, ui.now, roomName = ui.roomName), dot = app.mjolnir.desktop.ui.shell.dotColor(presenceDisplay(presence, ui.now))) {
+            RoundButton(app.mjolnir.desktop.ui.shell.ShellIcons.chat, Messages.messagePerson(name), Forge.text) { actions.onMessage(friend) }
+            RoundButton(app.mjolnir.desktop.ui.shell.ShellIcons.phone, Messages.callPerson(name), Forge.text) { actions.onCall(friend) }
             Box(
-                Modifier.width(32.dp).heightIn(min = 32.dp).clip(Forge.buttonShape)
+                Modifier.width(32.dp).heightIn(min = 44.dp).clip(Forge.buttonShape)
                     .semantics { contentDescription = "Friend menu $name" }.clickable(role = Role.Button) { menu = !menu },
                 contentAlignment = Alignment.Center,
             ) { Text("⋯", style = text(16, Forge.muted)) }
         }
         if (menu) {
-            Column(Modifier.width(140.dp).background(Forge.surface, RoundedCornerShape(10.dp)).border(1.dp, Forge.dashed, RoundedCornerShape(10.dp)).padding(6.dp)) {
+            Column(
+                Modifier.padding(start = 58.dp, bottom = 6.dp).width(160.dp).background(Forge.surface, RoundedCornerShape(10.dp))
+                    .border(1.dp, Forge.dashed, RoundedCornerShape(10.dp)).padding(6.dp),
+            ) {
                 for ((label, act) in listOf(
                     Messages.UNFRIEND to Confirm(Messages.unfriendConfirm(name), Messages.UNFRIEND) { actions.onUnfriend(friend) },
                     Messages.BLOCK to Confirm(Messages.blockConfirm(name), Messages.BLOCK) { actions.onBlock(friend) },
@@ -198,45 +257,7 @@ private fun FriendRow(friend: Peer, ui: FriendsUi, actions: FriendsActions, onCo
     }
 }
 
-@Composable
-private fun PendingList(ui: FriendsUi, actions: FriendsActions) {
-    val incoming = ui.view.incoming
-    val outgoing = ui.view.outgoing
-    if (incoming.isEmpty() && outgoing.isEmpty()) {
-        Text(Messages.NO_PENDING_REQUESTS, style = text(14, Forge.muted))
-        return
-    }
-    LazyColumn(Modifier.fillMaxWidth()) {
-        items(incoming, key = { "in-${it.id}" }) { r ->
-            RequestRow(Messages.wantsToBeFriends(ui.nicknameOf(r.from)), null) {
-                ChatButton(Messages.ACCEPT, { actions.onAccept(r) }, primary = true)
-                ChatButton(Messages.DECLINE, { actions.onDecline(r) })
-            }
-        }
-        items(outgoing, key = { "out-${it.id}" }) { r ->
-            RequestRow(ui.nicknameOf(r.to), Messages.FRIEND_REQUEST_SENT) {
-                ChatButton(Messages.CANCEL, { actions.onCancel(r) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun RequestRow(title: String, subtitle: String?, buttons: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .drawBehind { drawLine(Forge.border, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = text(14, family = ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, style = text(12, Forge.muted)) }
-        }
-        buttons()
-    }
-}
-
-/** *Add Friend*: the username field and *Send request*; the answer ("Friend request sent", or why not) shows below. */
+/** *Add a friend by username*: the field and *Send request*; the answer ("Friend request sent", or why not) shows below. */
 @Composable
 private fun AddFriend(actions: FriendsActions) {
     var username by remember { mutableStateOf("") }
@@ -254,11 +275,26 @@ private fun AddFriend(actions: FriendsActions) {
             busy = false
         }
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(Messages.ADD_A_FRIEND_BY_USERNAME, style = text(14))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ForgeInput(username, { username = it.take(Limits.MAX_SPACE_NAME_LENGTH); answer = null }, Modifier.weight(1f), placeholder = Messages.USERNAME, onEnter = ::send)
-            ForgePrimaryButton(Messages.SEND_REQUEST, onClick = ::send, enabled = username.isNotBlank() && !busy)
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(Messages.ADD_A_FRIEND_BY_USERNAME.uppercase(), style = text(12, Forge.muted, ForgeFonts.inter600).copy(letterSpacing = 1.sp))
+        Row(
+            Modifier.fillMaxWidth().background(Forge.rail, Forge.inputShape).border(1.dp, Forge.border, Forge.inputShape).padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BasicTextField(
+                username, { username = it.take(Limits.MAX_SPACE_NAME_LENGTH); answer = null }, singleLine = true,
+                textStyle = text(14), cursorBrush = SolidColor(Forge.accent),
+                modifier = Modifier.weight(1f).trackTextFocus().onPreviewKeyEvent { e ->
+                    if (e.type == KeyEventType.KeyDown && e.key == Key.Enter) { send(); true } else false
+                },
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                        if (username.isEmpty()) Text(Messages.ADD_FRIEND_PLACEHOLDER, style = text(14, Forge.muted))
+                        inner()
+                    }
+                },
+            )
+            ChatButton(Messages.SEND_REQUEST, ::send, primary = true, enabled = username.isNotBlank() && !busy, tall = true)
         }
         answer?.let { Text(it, style = text(13, if (it == Messages.FRIEND_REQUEST_SENT) Forge.muted else Forge.error)) }
     }
@@ -342,31 +378,4 @@ fun AddPeopleDialog(candidates: List<Peer>, nicknameOf: (Peer) -> String, onAdd:
             ForgePrimaryButton("Add", enabled = picked.isNotEmpty(), onClick = { onAdd(candidates.filter { it.deviceId in picked }) })
         }
     }
-}
-
-/** The Friends tab wired to the [AppController]. */
-@Composable
-fun FriendsTab(c: AppController) {
-    val view by c.friends.view.collectAsState()
-    val presence by c.chats.presence.collectAsState()
-    val nicknames by c.nicknames.changes.collectAsState()
-    val notice by c.friendsNotice.collectAsState()
-    var tab by remember { mutableStateOf(FriendsTab.ONLINE) }
-    val now = rememberMinuteClock(System::currentTimeMillis)
-    LaunchedEffect(Unit) { c.friends.refresh() }
-    FriendsTabContent(
-        FriendsUi(view, tab, presence, nicknameOf = { p -> nicknames.nicknameOr(p.deviceId, p.name) }, now = now, notice = notice),
-        FriendsActions(
-            onTab = { tab = it },
-            onSendRequest = c::sendFriendRequest,
-            onAccept = { c.acceptFriend(it.id) },
-            onDecline = { c.declineFriend(it.id) },
-            onCancel = { c.cancelFriendRequest(it.id) },
-            onMessage = { c.messageFriend(it) },
-            onCall = { c.callFriend(it) },
-            onUnfriend = { c.unfriend(it.deviceId) },
-            onBlock = { c.block(it.deviceId) },
-            onDismissNotice = c::dismissFriendsNotice,
-        ),
-    )
 }

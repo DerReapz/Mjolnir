@@ -52,20 +52,31 @@ class ChatsTabTest {
         chats: List<ChatSummary> = listOf(chat()), selected: String? = "c1", messages: List<ChatMessage> = emptyList(),
         invites: List<ChatInvite> = emptyList(), unread: Map<String, Int> = emptyMap(), adminOf: Set<String> = emptySet(),
         members: List<Peer> = listOf(me, fred), receipts: List<Receipt> = emptyList(), unreadMentions: Set<String> = emptySet(),
-    ) = ChatsUi(chats, invites, unread, "me", adminOf, selected, messages, members, { it.name }, notice = null, receipts = receipts, unreadMentions = unreadMentions)
+        server: String? = "s1",
+    ) = ChatsUi(chats, invites, unread, "me", adminOf, selected, messages, members, { it.name }, notice = null, receipts = receipts, unreadMentions = unreadMentions, server = server)
 
     private fun androidx.compose.ui.test.ComposeUiTest.show(ui: ChatsUi, actions: ChatsActions = ChatsActions()) =
         setContent { MjolnirTheme { ChatsTabContent(ui, actions, now = { at }) } }
 
     @Test fun listGroupsBySpaceWithUnread() = runComposeUiTest {
-        show(ui(
-            chats = listOf(chat(), chat("c2", "Game night"), chat("c3", "Design review", "Work", "s2")),
-            selected = null, unread = mapOf("c2" to 3),
-        ))
-        onNodeWithText("FRIENDS").assertExists()
-        onNodeWithText("WORK").assertExists()
+        // One server at a time (the rail picks it): Friends' chats, an unread dot on Game night; Work's chats aren't here.
+        var server by mutableStateOf("s1")
+        setContent {
+            MjolnirTheme {
+                ChatsTabContent(ui(
+                    chats = listOf(chat(), chat("c2", "Game night"), chat("c3", "Design review", "Work", "s2")),
+                    selected = null, unread = mapOf("c2" to 3), server = server,
+                ), ChatsActions(), now = { at })
+            }
+        }
+        onNodeWithText("Friends").assertExists() // the server's header
         onNodeWithText("Game night").assertExists()
-        onNodeWithText("3").assertExists() // Game night's unread badge
+        onNodeWithText("Design review").assertDoesNotExist()
+        onAllNodesWithContentDescription(app.mjolnir.client.Messages.UNREAD).assertCountEquals(1) // Game night's unread
+        server = "s2"
+        onNodeWithText("Work").assertExists()
+        onNodeWithText("Design review").assertExists()
+        onNodeWithText("Game night").assertDoesNotExist()
     }
 
     @Test fun approvalCardShowsInviterAndName() = runComposeUiTest {
@@ -89,7 +100,7 @@ class ChatsTabTest {
     }
 
     @Test fun adminViewTag() = runComposeUiTest {
-        show(ui(chats = listOf(chat(member = false, spaceId = "s2", space = "Work")), selected = null, adminOf = setOf("s2")))
+        show(ui(chats = listOf(chat(member = false, spaceId = "s2", space = "Work")), selected = null, adminOf = setOf("s2"), server = "s2"))
         onNodeWithText("admin view").assertExists()
     }
 
@@ -141,14 +152,14 @@ class ChatsTabTest {
     @Test fun deletedShowsMessageDeleted() = runComposeUiTest {
         show(ui(messages = listOf(msg("m1", fred, null, deleted = true), msg("m2", fred, null, rev = 2, deleted = true, byAdmin = true))))
         onNodeWithText("Message deleted").assertExists()
-        onNodeWithText("Deleted by the space admin").assertExists()
+        onNodeWithText("Deleted by the server admin").assertExists()
         onNodeWithContentDescription("Message menu").assertDoesNotExist()
     }
 
     @Test fun moderatorDeleteSaysModerator() = runComposeUiTest {
         show(ui(messages = listOf(msg("m1", fred, null, deleted = true).copy(deletedByModerator = true))))
         onNodeWithText("Deleted by a moderator").assertExists()
-        onNodeWithText("Deleted by the space admin").assertDoesNotExist()
+        onNodeWithText("Deleted by the server admin").assertDoesNotExist()
     }
 
     @Test fun systemLinesAreCentredCopy() = runComposeUiTest {
@@ -161,7 +172,7 @@ class ChatsTabTest {
         ), members = listOf(me, fred, zed)))
         onNodeWithText("Fred's phone joined").assertExists()
         onNodeWithText("Fred's phone left").assertExists()
-        onNodeWithText("Zed's laptop · Removed by the space admin").assertExists()
+        onNodeWithText("Zed's laptop · Removed by the server admin").assertExists()
         onNodeWithText("Fred's phone is now the owner").assertExists()
         onNodeWithText("Renamed to Trip").assertExists()
     }
@@ -308,9 +319,10 @@ class ChatsTabTest {
     }
 
     @Test fun listPreviewNamesTheSubjectOfAnEvent() = runComposeUiTest {
+        // The PC's list has no previews (the artboard); the chat's line names who was removed.
         val removed = msg("e1", me, null, 1, event = ChatEvent.MemberRemoved("zed", byAdmin = true))
-        show(ui(chats = listOf(chat(last = removed)), selected = null, members = listOf(me, fred, zed)))
-        onNodeWithText("Zed's laptop · Removed by the space admin").assertExists()
+        show(ui(chats = listOf(chat(last = removed)), selected = "c1", messages = listOf(removed), members = listOf(me, fred, zed)))
+        onNodeWithText("Zed's laptop · Removed by the server admin").assertExists()
     }
 
     @Test fun emptyMemberListIsNotASoleOwner() = runComposeUiTest {
@@ -322,7 +334,7 @@ class ChatsTabTest {
 
     @Test fun listShowsChannelsAbovePrivateChats() = runComposeUiTest {
         show(ui(chats = listOf(chat("c1", "Game night"), chat("c2", "general", kind = ChatKind.OPEN, owner = "fred")), selected = null))
-        onNodeWithText("FRIENDS").assertExists()
+        onNodeWithText("Friends").assertExists() // the server's header
         onNodeWithText("Channels").assertExists()
         onNodeWithText("# general").assertExists()
         onNodeWithText("Private chats").assertExists()
@@ -339,7 +351,7 @@ class ChatsTabTest {
     @Test fun mutedChatShowsMutedLabel() = runComposeUiTest {
         show(ui(chats = listOf(chat("c2", "general", kind = ChatKind.OPEN, muted = true)), selected = null, unread = mapOf("c2" to 4)))
         onNodeWithText("Muted").assertExists()
-        onNodeWithText("4").assertExists()
+        onNodeWithContentDescription(app.mjolnir.client.Messages.UNREAD).assertExists() // still marked unread, dimmed
     }
 
     @Test fun newChannelCreatesWithNameOnly() = runComposeUiTest {
@@ -371,14 +383,15 @@ class ChatsTabTest {
     @Test fun emptyChannelShowsItsHintInTheConversation() = runComposeUiTest {
         var shown by mutableStateOf(ui(chats = listOf(chat(kind = ChatKind.OPEN, name = "general", owner = "fred"))))
         setContent { MjolnirTheme { ChatsTabContent(shown, ChatsActions(), now = { at }) } }
-        onNodeWithText("Everyone in Friends can see this channel.").assertExists()
+        // The header always says who sees a channel; the empty conversation says it too.
+        onAllNodesWithText("Everyone in Friends can see this channel.").assertCountEquals(2)
         shown = ui(chats = listOf(chat(kind = ChatKind.OPEN, name = "general", owner = "fred")), messages = listOf(msg("m1", fred, "hi")))
-        onNodeWithText("Everyone in Friends can see this channel.").assertDoesNotExist() // someone wrote: the hint goes
+        onAllNodesWithText("Everyone in Friends can see this channel.").assertCountEquals(1) // someone wrote: the hint goes
     }
 
     @Test fun emptyPrivateChatHasNoChannelHint() = runComposeUiTest {
         show(ui())
-        onNodeWithText("Everyone in Friends can see this channel.").assertDoesNotExist()
+        onNodeWithText("Everyone in Friends can see this channel.").assertDoesNotExist() // neither in the header nor the conversation
     }
 
     @Test fun spaceAdminCannotRemoveFromAChannel() = runComposeUiTest {

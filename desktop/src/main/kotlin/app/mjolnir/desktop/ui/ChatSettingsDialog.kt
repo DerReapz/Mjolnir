@@ -141,7 +141,7 @@ private fun Main(s: ChatSettings, owner: Boolean, canLeave: Boolean, canDelete: 
             channel -> Messages.channelHint(chat.spaceName)
             chat.kind == ChatKind.DM -> Messages.DIRECT_MESSAGE
             chat.kind == ChatKind.GROUP_DM -> "Group DM · only its members can see it"
-            else -> "${chat.spaceName} · private chat · only members and the space admin can see it"
+            else -> Messages.privateChatNote(chat.spaceName)
         },
         style = small(12, Forge.muted),
     )

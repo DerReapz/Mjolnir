@@ -124,7 +124,7 @@ class SpacesController(
             when (outcome) {
                 is ClaimOutcome.Paired -> {
                     quietly { fetch() }; onPeersAffected()
-                    val name = claimed?.name ?: _spaces.value.find { it.adminId == outcome.peer.deviceId }?.name ?: "the space"
+                    val name = claimed?.name ?: _spaces.value.find { it.adminId == outcome.peer.deviceId }?.name ?: "the server"
                     _join.value = JoinUi.Joined(name)
                 }
                 is ClaimOutcome.Failed -> {

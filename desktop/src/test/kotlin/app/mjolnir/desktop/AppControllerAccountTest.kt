@@ -17,7 +17,9 @@ import app.mjolnir.desktop.ui.MjolnirTheme
 import app.mjolnir.desktop.ui.MyDevicesList
 import app.mjolnir.desktop.ui.SpaceDialog
 import app.mjolnir.desktop.ui.SpacesActions
-import app.mjolnir.desktop.ui.SpacesSection
+import app.mjolnir.desktop.ui.ChatsTabContent
+import app.mjolnir.desktop.ui.ChatsUi
+import app.mjolnir.desktop.ui.ChatsActions
 import app.mjolnir.protocol.*
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -449,32 +451,41 @@ class AppControllerAccountTest {
         } finally { scope.cancel() }
     }
 
-    // Reset PIN… is on the other members' cards, for the space's admin only, and only on an accounts relay
+    // Reset PIN… is in the other members' options in the member pane, for the server's admin only, and only on an accounts relay
     @Test fun resetPinCardActionOnlyForAdmin() = runComposeUiTest {
-        val me = Peer("acct-me", "Me", DeviceKind.PC, username = "me")
-        val fred = Peer("acct-fred", "Fred", DeviceKind.PHONE, username = "fred")
+        val me = Peer("acct-me", "Me", DeviceKind.PC, username = "me", online = true)
+        val fred = Peer("acct-fred", "Fred", DeviceKind.PHONE, username = "fred", online = true)
         val notice = SpaceNotice(adminName = "Alex", personName = "Fred", atEpochMs = 1L)
         var adminId by mutableStateOf("acct-me")
         var accounts by mutableStateOf(true)
         val dialogs = mutableListOf<SpaceDialog>()
         setContent {
             MjolnirTheme {
-                SpacesSection(
-                    listOf(Space("s1", "Friends", adminId, listOf(me, fred), notices = listOf(notice))), "acct-me", { it.name }, null, null,
-                    { dialogs += it }, SpacesActions(), accounts = accounts,
+                val space = Space("s1", "Friends", adminId, listOf(me, fred), notices = listOf(notice))
+                ChatsTabContent(
+                    ChatsUi(
+                        emptyList(), emptyList(), emptyMap(), "acct-me", emptySet(), null, emptyList(), emptyList(), { it.name }, notice = null,
+                        spaces = listOf(space), server = "s1", accounts = accounts,
+                    ),
+                    ChatsActions(onSpaceDialog = { dialogs += it }),
                 )
             }
         }
-        onAllNodesWithText(Messages.RESET_PIN).assertCountEquals(1) // Fred's card, not mine
         onNodeWithText(Messages.pinResetNotice("Alex", "Fred")).assertExists()
         onNodeWithText("Fred (fred)").assertExists() // display name (username) in member lists
+        onNodeWithText("Fred (fred)").performClick() // Fred's options; mine have none
+        onAllNodesWithText(Messages.RESET_PIN).assertCountEquals(1)
         onNodeWithText(Messages.RESET_PIN).performClick()
         val d = assertIs<SpaceDialog.ResetPin>(dialogs.single())
         assertEquals("acct-fred", d.member.deviceId)
+        onNodeWithText(Messages.CANCEL).performClick()
         adminId = "acct-fred"
+        onNodeWithText("Fred (fred)").performClick()
         onAllNodesWithText(Messages.RESET_PIN).assertCountEquals(0)
         adminId = "acct-me"; accounts = false
+        onNodeWithText("Fred").performClick()
         onAllNodesWithText(Messages.RESET_PIN).assertCountEquals(0)
+        onNodeWithText(Messages.MAKE_ADMIN).assertExists() // the admin's other options stay
     }
 
     // on an accounts relay there is no pairing: My devices, with the hint, instead

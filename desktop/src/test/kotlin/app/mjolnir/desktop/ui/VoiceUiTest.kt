@@ -51,7 +51,7 @@ class VoiceUiTest {
     private val me = Peer("me", "This PC", DeviceKind.PC)
     private val sam = Peer("sam", "Sam", DeviceKind.PC)
     private val pixel = Peer("px", "Pixel 8", DeviceKind.PHONE)
-    private val space = Space("s1", "Friends", "me", listOf(me, sam, pixel))
+    private val space = Space("s1", "Friends", "px", listOf(me, sam, pixel))
     private val lounge = VoiceRoom("r1", "s1", "Lounge", "me", listOf(sam, pixel))
     private val loungeWithMe = lounge.copy(participants = listOf(me, sam, pixel))
 
@@ -64,7 +64,8 @@ class VoiceUiTest {
 
     private fun voice(
         supported: Boolean = true, rooms: List<VoiceRoom> = listOf(lounge), active: ActiveVoice? = null, notice: String? = null,
-    ) = VoiceUi(supported, listOf(space), mapOf("s1" to rooms), active, notice)
+        server: Space = space,
+    ) = VoiceUi(supported, listOf(server), mapOf("s1" to rooms), active, notice)
 
     private fun ComposeUiTest.show(voice: VoiceUi, log: MutableList<String> = mutableListOf(), admin: Set<String> = emptySet()) = setContent {
         // The key handler lives on the window (MainWindow); this box stands in for it, holding the focus.
@@ -72,7 +73,7 @@ class VoiceUiTest {
         LaunchedEffect(Unit) { focus.requestFocus() }
         MjolnirTheme { Box(Modifier.fillMaxSize().focusRequester(focus).focusable().onPreviewKeyEvent { pushToTalkKey(it, voice.active, { t -> log += "talking $t" }) }) {
             ChatsTabContent(
-                ChatsUi(emptyList(), emptyList(), emptyMap(), "me", admin, null, emptyList(), emptyList(), { it.name }, notice = null, voice = voice),
+                ChatsUi(emptyList(), emptyList(), emptyMap(), "me", admin, null, emptyList(), emptyList(), { it.name }, notice = null, voice = voice, server = "s1"),
                 ChatsActions(voice = VoiceActions(
                     onJoin = { log += "join ${it.name}" }, onLeave = { log += "leave" }, onMute = { log += "mute $it" },
                     onTalking = { log += "talking $it" }, onOpenMic = { log += "openMic $it" },
@@ -86,27 +87,29 @@ class VoiceUiTest {
     @Test fun spaceShowsVoiceRoomsWithParticipants() = runComposeUiTest {
         show(voice())
         onNodeWithText("Voice").assertExists()
-        onNodeWithText("🔊 Lounge").assertExists()
-        onNodeWithText("Sam, Pixel 8").assertExists()
+        onNodeWithText("Lounge").assertExists()
+        // The people inside, under the room (the member pane lists them too, further right).
+        for (name in listOf("Sam", "Pixel 8")) assertEquals(true, onAllNodesWithText(name).fetchSemanticsNodes().any { it.boundsInRoot.right < 300f })
+        onNodeWithText("2/8").assertExists()
         onNodeWithContentDescription("Lounge — Sam, Pixel 8").assertExists()
     }
 
     @Test fun clickingARoomJoinsIt() = runComposeUiTest {
         val log = mutableListOf<String>()
         show(voice(), log)
-        onNodeWithText("🔊 Lounge").performClick()
+        onNodeWithText("Lounge").performClick()
         assertEquals(listOf("join Lounge"), log)
     }
 
     @Test fun hiddenWhenTheRelayHasNoVoice() = runComposeUiTest {
         show(voice(supported = false))
         onAllNodesWithText("Voice").assertCountEquals(0)
-        onAllNodesWithText("🔊 Lounge").assertCountEquals(0)
+        onAllNodesWithText("Lounge").assertCountEquals(0)
     }
 
     @Test fun panelShowsParticipantsRingAndMuteIcon() = runComposeUiTest {
         show(voice(rooms = listOf(loungeWithMe), active = active(speaking = setOf("sam"), muted = true)))
-        onNodeWithText("This PC").assertExists()
+        assertEquals(true, onAllNodesWithText("This PC").fetchSemanticsNodes().isNotEmpty()) // in the room's list (and the member pane)
         onAllNodesWithContentDescription("Speaking").assertCountEquals(1)
         onAllNodesWithContentDescription("Muted").assertCountEquals(1)
     }
@@ -125,15 +128,15 @@ class VoiceUiTest {
     @Test fun muteAndLeaveCallTheController() = runComposeUiTest {
         val log = mutableListOf<String>()
         show(voice(rooms = listOf(loungeWithMe), active = active()), log)
-        onNodeWithText("Mute").performClick()
-        onNodeWithText("Leave").performClick()
+        onNodeWithContentDescription(Messages.MUTE_MICROPHONE).performClick() // the user panel
+        onNodeWithContentDescription(Messages.LEAVE_VOICE_CALL).performClick() // the Voice connected bar
         assertEquals(listOf("mute true", "leave"), log)
     }
 
     @Test fun mutedShowsUnmute() = runComposeUiTest {
         val log = mutableListOf<String>()
         show(voice(rooms = listOf(loungeWithMe), active = active(muted = true)), log)
-        onNodeWithText("Unmute").performClick()
+        onNodeWithContentDescription(Messages.UNMUTE_MICROPHONE).performClick()
         assertEquals(listOf("mute false"), log)
     }
 
@@ -258,7 +261,7 @@ class VoiceUiTest {
     }
 
     @Test fun roomOptionsShownToSpaceAdmin() = runComposeUiTest {
-        show(voice(rooms = listOf(other)), admin = setOf("s1"))
+        show(voice(rooms = listOf(other), server = space.copy(adminId = "me")), admin = setOf("s1"))
         onNodeWithContentDescription("Room options: Lounge").assertExists()
     }
 

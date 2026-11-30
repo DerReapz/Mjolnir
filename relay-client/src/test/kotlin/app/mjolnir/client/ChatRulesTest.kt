@@ -37,7 +37,7 @@ class ChatRulesTest {
         val nameOf = { id: String -> names[id] ?: "Someone" }
         assertEquals("Sam joined", Messages.systemLine(ChatEvent.MemberJoined("sam"), nameOf))
         assertEquals("Sam left", Messages.systemLine(ChatEvent.MemberLeft("sam"), nameOf))
-        assertEquals("Ann · Removed by the space admin", Messages.systemLine(ChatEvent.MemberRemoved("ann", byAdmin = true), nameOf))
+        assertEquals("Ann · Removed by the server admin", Messages.systemLine(ChatEvent.MemberRemoved("ann", byAdmin = true), nameOf))
         assertEquals("Ann was removed", Messages.systemLine(ChatEvent.MemberRemoved("ann", byAdmin = false), nameOf))
         assertEquals("Someone is now the owner", Messages.systemLine(ChatEvent.OwnerChanged("x"), nameOf))
         assertEquals("Renamed to Trip", Messages.systemLine(ChatEvent.Renamed("Trip"), nameOf))
