@@ -280,6 +280,16 @@ class FakeRelayApi : RelayApi {
         return Invite(code, spaceId, me, 0, maxUses, expiresInMinutes?.let { invitesNowMs + it * 60_000L }, invitesNowMs).also { invitesList += it }
     }
 
+    /** Every space [createJoinCode] was asked for, in order: the old 5-minute code flow. */
+    val joinCodeSpaces = mutableListOf<String>()
+
+    override suspend fun createJoinCode(spaceId: String): String {
+        check()
+        memberSpace(spaceId)
+        joinCodeSpaces += spaceId
+        return pairingCodeResult.code
+    }
+
     override suspend fun invites(spaceId: String): List<Invite> {
         check()
         val space = memberSpace(spaceId)

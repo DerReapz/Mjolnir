@@ -49,6 +49,7 @@ class SpacesControllerTest {
         val id = c.spaces.value.single().id
         c.invite(id); advanceUntilIdle()
         assertEquals(InviteUi(id, "ABC123", now + Limits.PAIRING_TTL_MS), c.invite.value)
+        assertEquals(listOf(id), api.joinCodeSpaces, "the old code comes from the call that reads either reply shape")
 
         api.pairingCodeResult = PairingCodeResponse("XYZ789", Long.MAX_VALUE)
         c.onJoinRequestHandled(id, accepted = false); advanceUntilIdle()

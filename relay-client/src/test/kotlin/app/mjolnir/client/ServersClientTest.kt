@@ -22,6 +22,7 @@ import app.mjolnir.server.Store
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
 import io.ktor.http.headersOf
 import java.time.ZoneOffset
@@ -303,5 +304,25 @@ class ServersClientTest {
         assertEquals(AccountState.DeviceMode, c.state.value)
         assertFalse(c.serverFeatures.value)
         assertNotNull(tokens.session())
+    }
+
+    @Test fun joinCodeReadsTheOldReplyShape() = runTest {
+        // A protocol-2 relay answers the invite route with the old 5-minute code: no spaceId, createdBy or uses.
+        var body: String? = null
+        val http = HttpClient(MockEngine { req ->
+            body = String(req.body.toByteArray())
+            respond("""{"code":"K7M2QX","expiresAtMs":1700000300000}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }) { installMjolnirDefaults() }
+        val api = RelayClient(http, "https://r", "1.0.5", token = { "t" })
+        assertEquals("K7M2QX", api.createJoinCode("space-1"))
+        assertEquals("", body, "the old route takes no body")
+        // A protocol-3 relay answers the same route with an Invite; only its code is read.
+        val v3 = HttpClient(MockEngine {
+            respond(
+                """{"code":"ABCD2345","spaceId":"space-1","createdBy":{"deviceId":"p","name":"P","kind":"PC"},"uses":0,"maxUses":null,"expiresAtMs":null,"createdAtMs":1}""",
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }) { installMjolnirDefaults() }
+        assertEquals("ABCD2345", RelayClient(v3, "https://r", "1.0.5", token = { "t" }).createJoinCode("space-1"))
     }
 }

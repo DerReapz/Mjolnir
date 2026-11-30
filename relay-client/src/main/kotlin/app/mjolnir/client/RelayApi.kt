@@ -138,6 +138,11 @@ interface RelayApi {
      * never), [maxUses] one of [InviteCode.MAX_USES] (null: unlimited). 409 `too_many_invites` past 50 active links.
      */
     suspend fun createInvite(spaceId: String, expiresInMinutes: Int? = InviteCode.DEFAULT_EXPIRY_MINUTES, maxUses: Int? = null): Invite
+    /**
+     * The old 5-minute join code to [spaceId] (device mode and protocol-2 relays, whose invite route answers
+     * `{code, expiresAtMs}`). Only the code is read, so a protocol-3 relay's [Invite] reply works too.
+     */
+    suspend fun createJoinCode(spaceId: String): String
     /** Admin removes [deviceId]; a member removing themselves is leaving. */
     suspend fun removeMember(spaceId: String, deviceId: String)
     suspend fun transferAdmin(spaceId: String, deviceId: String): Space

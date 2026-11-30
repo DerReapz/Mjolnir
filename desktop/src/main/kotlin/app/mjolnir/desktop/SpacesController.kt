@@ -261,9 +261,9 @@ class SpacesController(
     }
 
     private suspend fun fetchInvite(spaceId: String) {
-        val r = requireApi().createInvite(spaceId)
+        val code = requireApi().createJoinCode(spaceId)
         // Counted down locally from the moment the code arrived, so a skewed PC clock cannot shorten it.
-        _invite.value = InviteUi(spaceId, r.code, clock() + Limits.PAIRING_TTL_MS)
+        _invite.value = InviteUi(spaceId, code, clock() + Limits.PAIRING_TTL_MS)
     }
 
     /** Runs [block] for a refresh nobody asked for: no notice on failure, only a rejected token is passed on. */

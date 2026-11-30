@@ -83,6 +83,7 @@ class SpacesViewModelTest {
         val (vm, id) = vmWithSpace()
         vm.invite(id); runCurrent()
         assertEquals(InviteUi(id, "ABC123", now + Limits.PAIRING_TTL_MS), vm.state.value.invite)
+        assertEquals(listOf(id), api.joinCodeSpaces, "the old code comes from the call that reads either reply shape")
 
         val joiner = Peer("zed", "Zed's phone", DeviceKind.PHONE)
         api.events.emit(RelayEvent.PairRequested("p1", joiner, SpaceRef(id, "Friends"))); runCurrent()

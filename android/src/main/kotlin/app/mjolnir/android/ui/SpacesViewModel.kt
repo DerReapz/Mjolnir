@@ -411,9 +411,9 @@ class SpacesViewModel(
     }
 
     private suspend fun fetchInvite(spaceId: String) {
-        val r = api.createInvite(spaceId)
+        val code = api.createJoinCode(spaceId)
         // Counted down locally from the moment the code arrived, so a skewed phone clock cannot shorten it.
-        setInvite(InviteUi(spaceId, r.code, clock() + Limits.PAIRING_TTL_MS))
+        setInvite(InviteUi(spaceId, code, clock() + Limits.PAIRING_TTL_MS))
     }
 
     /** Shows [invite] (null: closes it), keeps it for a rotation, and listens for its join request only while it shows. */

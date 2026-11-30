@@ -695,6 +695,13 @@ class RelayClient(
         http.post("$base/v1/spaces/$spaceId/invites") { auth(); jsonBody(CreateInviteRequest(expiresInMinutes, maxUses)) }
     }
 
+    override suspend fun createJoinCode(spaceId: String): String {
+        // No body: a protocol-2 relay's route takes none. Read as a bare object so either reply shape decodes.
+        val reply = callBody<JsonObject> { http.post("$base/v1/spaces/$spaceId/invites") { auth() } }
+        return reply["code"]?.jsonPrimitive?.contentOrNull
+            ?: throw RelayException(RelayErrorKind.SERVER, "unreadable response: no code")
+    }
+
     override suspend fun invites(spaceId: String): List<Invite> = callBody { http.get("$base/v1/spaces/$spaceId/invites") { auth() } }
 
     override suspend fun revokeInvite(code: String) { call { http.delete("$base/v1/invites/${code.encodeURLPathPart()}") { auth() } } }

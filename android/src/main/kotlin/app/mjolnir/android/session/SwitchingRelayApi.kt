@@ -34,6 +34,7 @@ class SwitchingRelayApi(private val current: () -> RelayApi) : RelayApi {
     override suspend fun renameSpace(id: String, name: String) = current().renameSpace(id, name)
     override suspend fun deleteSpace(id: String) = current().deleteSpace(id)
     override suspend fun createInvite(spaceId: String, expiresInMinutes: Int?, maxUses: Int?) = current().createInvite(spaceId, expiresInMinutes, maxUses)
+    override suspend fun createJoinCode(spaceId: String) = current().createJoinCode(spaceId)
     override suspend fun invites(spaceId: String) = current().invites(spaceId)
     override suspend fun revokeInvite(code: String) = current().revokeInvite(code)
     override suspend fun joinServerInvite(codeOrLink: String) = current().joinServerInvite(codeOrLink)
