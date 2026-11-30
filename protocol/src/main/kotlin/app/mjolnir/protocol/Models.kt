@@ -501,11 +501,15 @@ sealed interface RelayEvent {
     @Serializable @SerialName("call_answered") data class CallAnswered(val chatId: String) : RelayEvent
     /** The chat's call (or its ringing) ended; [reason] is one of [CallEndReason]. Sent to every device of its members. */
     @Serializable @SerialName("call_ended") data class CallEnded(val chatId: String, val reason: String) : RelayEvent
-    /** A group DM's call and who is in it now: sent to every member when it starts and whenever that changes. */
+    /**
+     * A group DM's call and who is in it now: sent to every member when it starts and whenever that changes. [startedBy]
+     * is the person who started it (their own devices don't announce it).
+     */
     @Serializable @SerialName("call_in_progress") data class CallInProgress(
         val chatId: String,
         val roomId: String,
         val participants: List<Peer>,
+        val startedBy: String? = null,
     ) : RelayEvent
 
     /** Sent to a room's owner when the guest redeems the invite. */

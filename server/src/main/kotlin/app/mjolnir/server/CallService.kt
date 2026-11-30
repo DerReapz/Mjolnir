@@ -129,9 +129,12 @@ fun RelayDeps.startCall(chat: ChatRow, me: String): CallStart {
     }
     if (other != null) {
         emitToPeople(listOf(other), RelayEvent.CallRinging(chat.id, call.roomId, callPeer(me)))
-        pingPeople(listOf(other))
+        pingPeople(listOf(other), PushKind.CALL)
     } else {
-        emitToPeople(callMembers(chat.id), RelayEvent.CallInProgress(chat.id, call.roomId, emptyList()))
+        val members = callMembers(chat.id)
+        emitToPeople(members, RelayEvent.CallInProgress(chat.id, call.roomId, emptyList(), startedBy = me))
+        // The other members' phones show "Call in progress · Join" (a notification, no ringing).
+        pingPeople(members - me, PushKind.GROUP_CALL)
     }
     return CallStart.Started(call.roomId)
 }
@@ -221,7 +224,7 @@ fun RelayDeps.callParticipantsChanged(roomId: String) {
             else endCall(call, CallOutcome.ENDED, CallEndReason.ENDED)
         call.kind == ChatKind.DM && !call.ringing && call.peak >= 2 && people.size < 2 -> endCall(call, CallOutcome.ENDED, CallEndReason.ENDED)
         call.kind == ChatKind.GROUP_DM ->
-            emitToPeople(callMembers(call.chatId), RelayEvent.CallInProgress(call.chatId, roomId, people.map { callPeer(it) }))
+            emitToPeople(callMembers(call.chatId), RelayEvent.CallInProgress(call.chatId, roomId, people.map { callPeer(it) }, startedBy = call.callerId))
     }
 }
 
@@ -252,7 +255,7 @@ fun RelayDeps.callsOnConnect(personId: String): List<RelayEvent> = calls.all().m
     when {
         call.ringing && call.calleeId == personId -> RelayEvent.CallRinging(call.chatId, call.roomId, callPeer(call.callerId))
         call.kind == ChatKind.GROUP_DM && store.isChatMember(call.chatId, personId) ->
-            RelayEvent.CallInProgress(call.chatId, call.roomId, voice.participants(call.roomId).map { callPeer(it) })
+            RelayEvent.CallInProgress(call.chatId, call.roomId, voice.participants(call.roomId).map { callPeer(it) }, startedBy = call.callerId)
         else -> null
     }
 }

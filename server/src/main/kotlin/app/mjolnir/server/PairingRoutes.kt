@@ -28,6 +28,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.webSocket
 
 private fun ApplicationCall.me() = principal<DevicePrincipal>()!!
@@ -127,6 +128,9 @@ fun Route.pairingRoutes(deps: RelayDeps) {
         webSocket("/v1/ws") {
             val me = call.me()
             val sink = WebSocketSink(this)
+            // `?mode=ring`: the phone's background ring listener (opened by a call push). It hears call events only, and
+            // is invisible otherwise: no presence, no last seen, no stored notices (they wait for the app's own socket).
+            if (call.request.queryParameters["mode"] == RING_MODE && me.kind != DeviceKind.GUEST) return@webSocket ringListener(deps, me, sink)
             // Presence is for people sharing a space; a guest shares none.
             val tracked = me.kind != DeviceKind.GUEST
             val person = me.personId
@@ -150,7 +154,7 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 // Stored notices (a link that went when devices moved onto accounts) are delivered once, here.
                 store.takeNotices(me.deviceId).forEach { send(Frame.Text(it)) }
                 // A call ringing for this person, or going on in their group DMs, is told to a device that connects late.
-                if (tracked) deps.callsOnConnect(person).forEach { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), it))) }
+                if (tracked) sendCallsOnConnect(deps, person)
                 heartbeat = launch {
                     while (true) {
                         delay(deps.heartbeatMs)
@@ -172,6 +176,40 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                 if (tracked) deps.onDisconnected(person)
             }
         }
+    }
+}
+
+/** The event socket's query value (`/v1/ws?mode=ring`) of the phone's background ring listener. */
+const val RING_MODE = "ring"
+
+/** The calls going on for [person] now (a ringing DM call, their group DMs' calls), sent to a socket that just connected. */
+private suspend fun DefaultWebSocketServerSession.sendCallsOnConnect(deps: RelayDeps, person: String) {
+    deps.callsOnConnect(person).forEach { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), it))) }
+}
+
+/**
+ * A call-only event socket ([RING_MODE]): the calls going on are replayed, then only call events follow (and heartbeats).
+ * It never counts for presence or last seen and never takes the stored notices.
+ */
+private suspend fun DefaultWebSocketServerSession.ringListener(deps: RelayDeps, me: DevicePrincipal, sink: EventSink) {
+    var heartbeat: Job? = null
+    try {
+        deps.hub.addCallListener(me.deviceId, sink)
+        if (deps.store.device(me.deviceId)?.signedOut != false) {
+            close(CloseReason(CloseReason.Codes.NORMAL, "signed_out"))
+            return
+        }
+        sendCallsOnConnect(deps, me.personId)
+        heartbeat = launch {
+            while (true) {
+                delay(deps.heartbeatMs)
+                send(Frame.Text(HEARTBEAT_FRAME))
+            }
+        }
+        for (frame in incoming) { /* ignored, as on the app's socket */ }
+    } finally {
+        heartbeat?.cancel()
+        deps.hub.removeCallListener(me.deviceId, sink)
     }
 }
 

@@ -11,8 +11,11 @@ import kotlin.test.assertTrue
 
 class RecordingPush(var fail: Boolean = false) : PushSender {
     val pinged = CopyOnWriteArrayList<String>()
-    override suspend fun ping(pushToken: String) {
+    /** Each ping's token and kind. */
+    val kinds = CopyOnWriteArrayList<Pair<String, PushKind>>()
+    override suspend fun ping(pushToken: String, kind: PushKind) {
         pinged += pushToken
+        kinds += pushToken to kind
         if (fail) error("fcm down")
     }
 }

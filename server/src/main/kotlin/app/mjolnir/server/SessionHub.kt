@@ -55,10 +55,17 @@ class WebSocketSink(private val session: WebSocketServerSession) : EventSink {
     override suspend fun close(reason: String) = session.close(CloseReason(CloseReason.Codes.NORMAL, reason))
 }
 
+/** The events a call-only stream ([SessionHub.addCallListener]) hears. */
+internal fun RelayEvent.isCallEvent(): Boolean =
+    this is RelayEvent.CallRinging || this is RelayEvent.CallAnswered || this is RelayEvent.CallEnded || this is RelayEvent.CallInProgress
+
 /**
  * Tracks each device's open event streams and pushes [RelayEvent]s to them. [emit] never waits: events are queued
  * per device and delivered in order on [scope], each send bounded by [sendTimeoutMs]; a stream that does not take
  * its frame in time (half-open link with a full buffer) is aborted and dropped, so it can never stall a request.
+ *
+ * A device may also hold call-only streams ([addCallListener]: the phone's background ring listener). They hear the
+ * call events only and never count as the device being connected ([isConnected]), so presence never sees them.
  */
 class SessionHub(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -66,7 +73,10 @@ class SessionHub(
     private val idleMs: Long = 60_000,
 ) {
     private val registry = Registry<EventSink>()
-    private val queues = ConcurrentHashMap<String, Channel<String>>()
+    private val callListeners = Registry<EventSink>()
+    private val queues = ConcurrentHashMap<String, Channel<Outgoing>>()
+
+    private class Outgoing(val text: String, val call: Boolean)
 
     /** Registers [sink]; true when it is the device's only open stream (the device just came online). */
     fun add(deviceId: String, sink: EventSink): Boolean = registry.add(deviceId, sink)
@@ -75,10 +85,17 @@ class SessionHub(
 
     fun isConnected(deviceId: String): Boolean = registry.has(deviceId)
 
-    /** Closes every open stream of [deviceId] and returns at once; a stream that does not close in time is aborted. */
+    /** Registers a call-only stream of [deviceId]: it hears call events only, and the device does not count as connected. */
+    fun addCallListener(deviceId: String, sink: EventSink) { callListeners.add(deviceId, sink) }
+
+    fun removeCallListener(deviceId: String, sink: EventSink) = callListeners.remove(deviceId, sink)
+
+    fun hasCallListener(deviceId: String): Boolean = callListeners.has(deviceId)
+
+    /** Closes every open stream of [deviceId] (call-only ones too) and returns at once; a stream that does not close in time is aborted. */
     fun disconnect(deviceId: String, reason: String) {
-        for (s in registry.all(deviceId)) {
-            remove(deviceId, s)
+        val all = registry.all(deviceId).onEach { remove(deviceId, it) } + callListeners.all(deviceId).onEach { removeCallListener(deviceId, it) }
+        for (s in all) {
             scope.launch {
                 val closed = try {
                     withTimeoutOrNull(sendTimeoutMs) { s.close(reason); true } ?: false
@@ -92,22 +109,23 @@ class SessionHub(
         }
     }
 
-    /** Queues [event] for every open stream of [deviceId] and returns at once. */
+    /** Queues [event] for every open stream of [deviceId] (a call event also for its call-only streams) and returns at once. */
     fun emit(deviceId: String, event: RelayEvent) {
-        if (!registry.has(deviceId)) return
-        val text = MjolnirJson.encodeToString(RelayEvent.serializer(), event)
+        val call = event.isCallEvent()
+        if (!registry.has(deviceId) && !(call && callListeners.has(deviceId))) return
+        val out = Outgoing(MjolnirJson.encodeToString(RelayEvent.serializer(), event), call)
         // Queue creation, enqueue and the drainer's idle exit all run inside compute, so no event is ever orphaned.
         queues.compute(deviceId) { _, existing ->
-            val queue = existing ?: Channel<String>(Channel.UNLIMITED).also { scope.launch { drain(deviceId, it) } }
-            queue.trySend(text)
+            val queue = existing ?: Channel<Outgoing>(Channel.UNLIMITED).also { scope.launch { drain(deviceId, it) } }
+            queue.trySend(out)
             queue
         }
     }
 
-    private suspend fun drain(deviceId: String, queue: Channel<String>) {
+    private suspend fun drain(deviceId: String, queue: Channel<Outgoing>) {
         while (true) {
-            val text = withTimeoutOrNull(idleMs) { queue.receive() }
-            if (text == null) {
+            val out = withTimeoutOrNull(idleMs) { queue.receive() }
+            if (out == null) {
                 var retired = false
                 queues.computeIfPresent(deviceId) { _, q ->
                     if (q === queue && queue.isEmpty) { retired = true; null } else q
@@ -115,12 +133,13 @@ class SessionHub(
                 if (retired) return
                 continue
             }
-            deliver(deviceId, text)
+            deliver(deviceId, out.text, registry)
+            if (out.call) deliver(deviceId, out.text, callListeners)
         }
     }
 
-    private suspend fun deliver(deviceId: String, text: String) {
-        for (s in registry.all(deviceId)) {
+    private suspend fun deliver(deviceId: String, text: String, sinks: Registry<EventSink>) {
+        for (s in sinks.all(deviceId)) {
             val sent = try {
                 withTimeoutOrNull(sendTimeoutMs) { s.sendText(text); true } ?: false
             } catch (e: CancellationException) {
@@ -129,7 +148,7 @@ class SessionHub(
                 false
             }
             if (!sent) {
-                remove(deviceId, s)
+                sinks.remove(deviceId, s)
                 runCatching { s.abort() }
             }
         }

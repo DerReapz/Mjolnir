@@ -1285,7 +1285,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
     }
 
-    private fun addNotice(deviceId: String, event: RelayEvent, nowMs: Long) {
+    internal fun addNotice(deviceId: String, event: RelayEvent, nowMs: Long) {
         update("INSERT INTO notices(device_id,json,created_at) VALUES(?,?,?)", deviceId, MjolnirJson.encodeToString(RelayEvent.serializer(), event), nowMs)
     }
 

@@ -139,6 +139,10 @@ internal fun isSocketUpgrade(call: ApplicationCall): Boolean =
 internal fun isSocketUpgrade(method: HttpMethod, path: String, upgrade: String?): Boolean =
     method == HttpMethod.Get && (path == "/v1/ws" || path.startsWith("/v1/voice/")) && upgrade.equals("websocket", ignoreCase = true)
 
+/** The phone's background ring listener: the event socket with `?mode=ring` (see [RING_MODE]). */
+internal fun isRingListener(call: ApplicationCall): Boolean =
+    call.request.path() == "/v1/ws" && call.request.queryParameters["mode"] == RING_MODE
+
 /** [accountId] is null for a guest or a device from before accounts; [guest] is a guest-room browser. */
 data class DevicePrincipal(val deviceId: String, val name: String, val kind: DeviceKind, val accountId: String?, val guest: Boolean)
 
@@ -156,8 +160,8 @@ fun RelayDeps.emitToPeople(personIds: Collection<String>, event: RelayEvent, exc
 }
 
 /** Rings the doorbell of every device of each of [personIds] (a guest device id passes through as itself). */
-fun RelayDeps.pingPeople(personIds: Collection<String>) {
-    personIds.toSet().forEach { pingAccount(it) }
+fun RelayDeps.pingPeople(personIds: Collection<String>, kind: PushKind = PushKind.INBOX) {
+    personIds.toSet().forEach { pingAccount(it, kind) }
 }
 
 val RegisterLimit = RateLimitName("register")
@@ -211,7 +215,8 @@ fun Application.relayModule(deps: RelayDeps) {
             authenticate { cred ->
                 deps.store.deviceByTokenHash(sha256Hex(cred.token))
                     ?.takeIf { deps.deviceActive(it) } // a guest token dies with its room
-                    ?.also { deps.store.touchLastSeen(it.id, deps.clock.nowMs()) }
+                    // The phone's background ring listener is not the person being around: it leaves last seen alone.
+                    ?.also { if (!isRingListener(this)) deps.store.touchLastSeen(it.id, deps.clock.nowMs()) }
                     ?.toPrincipal()
             }
         }

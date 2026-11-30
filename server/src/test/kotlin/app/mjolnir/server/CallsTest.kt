@@ -289,7 +289,7 @@ class CallsTest {
         val lb = listen(b); val lc = listen(c)
         val room = roomOf(a, group.id)
         // No ringing: everyone hears a call is in progress (nobody in it yet).
-        for (l in listOf(lb, lc)) assertEquals(RelayEvent.CallInProgress(group.id, room, emptyList()), l.nextCall())
+        for (l in listOf(lb, lc)) assertEquals(RelayEvent.CallInProgress(group.id, room, emptyList(), startedBy = accountOf(a)), l.nextCall())
         assertEquals(10, deps.calls.callOfRoom(room)!!.maxParticipants)
         val sa = voice(a, room); sa.awaitRoster(accountOf(a))
         val withAnn = assertIs<RelayEvent.CallInProgress>(lc.nextCall())
@@ -312,7 +312,7 @@ class CallsTest {
         assertEquals(listOf(accountOf(a) to ChatEvent.Call(CallOutcome.ENDED, 125_000)), callLines(c, group.id))
         // A group call nobody joins goes away after 30 s, with no call line.
         val idle = roomOf(c, group.id)
-        assertEquals(RelayEvent.CallInProgress(group.id, idle, emptyList()), lb.callsWithin().last())
+        assertEquals(RelayEvent.CallInProgress(group.id, idle, emptyList(), startedBy = accountOf(c)), lb.callsWithin().last())
         timer.fireAll()
         assertEquals(listOf<RelayEvent>(RelayEvent.CallEnded(group.id, CallEndReason.ENDED)), lb.callsWithin())
         assertNull(deps.calls.callOfRoom(idle))
