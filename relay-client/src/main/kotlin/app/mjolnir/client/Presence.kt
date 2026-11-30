@@ -48,9 +48,16 @@ class PresenceTracker {
     private val _presence = MutableStateFlow<Map<String, Presence>>(emptyMap())
     val presence: StateFlow<Map<String, Presence>> = _presence.asStateFlow()
 
-    /** Replaces the map with what [spaces] say; a device in several spaces is the same device. */
+    /**
+     * Replaces the map with what [spaces] say; a device in several spaces is the same device. Only the space owning a
+     * voice room reports someone in it, so a room seen in any space is kept.
+     */
     fun seed(spaces: List<Space>) {
-        _presence.value = buildMap { for (s in spaces) for (m in s.members) put(m.deviceId, Presence(m.online, m.lastSeenMs, m.away, m.activeAtMs, m.voiceRoomId)) }
+        _presence.value = buildMap {
+            for (s in spaces) for (m in s.members) {
+                put(m.deviceId, Presence(m.online, m.lastSeenMs, m.away, m.activeAtMs, m.voiceRoomId ?: get(m.deviceId)?.voiceRoomId))
+            }
+        }
     }
 
     fun onEvent(e: RelayEvent) {

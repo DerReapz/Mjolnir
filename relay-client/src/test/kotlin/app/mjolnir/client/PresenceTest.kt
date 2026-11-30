@@ -23,6 +23,16 @@ class PresenceTest {
         assertEquals(2, t.presence.value.size)
     }
 
+    @Test fun seedKeepsInVoiceAcrossSharedSpaces() {
+        // Only the space that owns the room reports it; a later-listed shared space reports none.
+        val t = PresenceTracker()
+        val inVoice = Peer("a", "A", DeviceKind.PC, online = true, voiceRoomId = "r1")
+        t.seed(listOf(space(inVoice), Space("s2", "Other", "a", listOf(inVoice.copy(voiceRoomId = null)))))
+        assertEquals("r1", t.presence.value.getValue("a").voiceRoomId)
+        t.seed(listOf(Space("s2", "Other", "a", listOf(inVoice.copy(voiceRoomId = null))), space(inVoice)))
+        assertEquals("r1", t.presence.value.getValue("a").voiceRoomId, "whatever the order")
+    }
+
     @Test fun seedReplacesWhatWasThere() {
         val t = PresenceTracker()
         t.seed(listOf(space(Peer("a", "A", DeviceKind.PC))))
