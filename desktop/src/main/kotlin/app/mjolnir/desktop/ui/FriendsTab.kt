@@ -359,7 +359,7 @@ fun NewDmDialog(friends: List<Peer>, nicknameOf: (Peer) -> String, onCreate: (Li
 @Composable
 fun AddPeopleDialog(candidates: List<Peer>, nicknameOf: (Peer) -> String, onAdd: (List<Peer>) -> Unit, onClose: () -> Unit, note: String? = null) {
     val picked = remember { mutableStateListOf<String>() }
-    ForgeModal(onDismiss = onClose) {
+    ForgeModal(onDismiss = onClose, scrollable = true) {
         Text(Messages.ADD_PEOPLE, style = MaterialTheme.typography.titleMedium)
         if (note != null) Text(note, style = text(13, Forge.muted))
         if (candidates.isEmpty()) Text(Messages.NO_FRIENDS_TO_MESSAGE, style = text(13, Forge.muted))

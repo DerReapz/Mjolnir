@@ -201,11 +201,54 @@ private fun CategoriesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettings
 
 @Composable
 private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        lock?.let { LockIcon(it) }
+    TitleAndButtons(Modifier.padding(start = 12.dp), title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            lock?.let { LockIcon(it) }
+        }
+    }) {
         SmallButton(Messages.MOVE_TO + "…", onClick = onMove)
         SmallButton(Messages.LOCK, onClick = onLock)
+    }
+}
+
+/** Whether a row's buttons ([buttonsPx] wide) fit beside its title in [rowPx], leaving the title at least [minTitlePx]. */
+internal fun buttonsBesideTitle(rowPx: Int, buttonsPx: Int, minTitlePx: Int): Boolean = rowPx - buttonsPx >= minTitlePx
+
+/**
+ * A title with its buttons: on one line, the title taking what the buttons leave (ending in an ellipsis), unless that
+ * leaves it under 120 dp ([buttonsBesideTitle]); then the buttons go below it, right-aligned, wrapping if they must. A
+ * button is never squeezed or clipped.
+ */
+@Composable
+private fun TitleAndButtons(modifier: Modifier = Modifier, title: @Composable () -> Unit, buttons: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(
+        content = {
+            Box { title() }
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.End) { buttons() }
+        },
+        modifier = modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val (titleM, buttonsM) = measurables
+        val width = constraints.maxWidth
+        val wanted = buttonsM.maxIntrinsicWidth(constraints.maxHeight)
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        if (buttonsBesideTitle(width, wanted, 120.dp.roundToPx())) {
+            val b = buttonsM.measure(loose.copy(maxWidth = wanted))
+            val t = titleM.measure(loose.copy(maxWidth = width - b.width))
+            val h = maxOf(t.height, b.height)
+            layout(width, h) {
+                t.placeRelative(0, (h - t.height) / 2)
+                b.placeRelative(width - b.width, (h - b.height) / 2)
+            }
+        } else {
+            val t = titleM.measure(loose.copy(maxWidth = width))
+            val b = buttonsM.measure(loose.copy(minWidth = width, maxWidth = width))
+            layout(width, t.height + b.height) {
+                t.placeRelative(0, 0)
+                b.placeRelative(0, t.height)
+            }
+        }
     }
 }
 
@@ -356,6 +399,7 @@ private fun SubDialog(sub: Sub, ui: ServerSettingsUi, space: Space, vm: ServerSe
                         val on = c.id == sub.current
                         Text(
                             c.name, color = if (on) Forge.Accent else Forge.Text, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = SemanticsRole.Button) { if (!on) sub.move(c.id); done() }.padding(vertical = 14.dp),
                         )
                     }

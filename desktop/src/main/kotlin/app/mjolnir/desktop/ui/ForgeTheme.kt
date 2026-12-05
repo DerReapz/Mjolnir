@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -300,7 +302,7 @@ fun ForgeInput(
 
 /** A dialog drawn over its tab: dimmed scrim (click dismisses) and a centred card. */
 @Composable
-fun ForgeModal(onDismiss: () -> Unit, maxWidth: Dp = 400.dp, content: @Composable ColumnScope.() -> Unit) {
+fun ForgeModal(onDismiss: () -> Unit, maxWidth: Dp = 400.dp, scrollable: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
@@ -309,6 +311,8 @@ fun ForgeModal(onDismiss: () -> Unit, maxWidth: Dp = 400.dp, content: @Composabl
         Column(
             Modifier.padding(24.dp).widthIn(max = maxWidth).fillMaxWidth().forgeCard(selected = false)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}) // clicks inside do not dismiss
+                // [scrollable]: content taller than the window scrolls instead of being cut off (no lazy lists inside then).
+                .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             content = content,

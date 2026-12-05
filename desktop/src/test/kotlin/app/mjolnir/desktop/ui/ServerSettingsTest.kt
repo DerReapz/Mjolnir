@@ -15,6 +15,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.runComposeUiTest
 import app.mjolnir.client.AccessUpdate
 import app.mjolnir.client.FakeRelayApi
@@ -212,6 +219,78 @@ class ServerSettingsTest {
         onAllNodesWithText(Messages.LOCK)[5].performClick()
         onNodeWithText(Messages.UNLOCK).performClick()
         assertEquals(AccessUpdate.Unlock, saved.last(), "only Unlock opens it")
+    }
+
+    /** A server with many categories, one of them with a long name: Move to… must show every choice, whole. */
+    private fun crowded(): Space {
+        val long = "A category with a very long name that never fits on one line of the dialog"
+        val many = (0 until 14).map { Category("k$it", if (it == 3) long else "Category $it", it + 2) }
+        return server().copy(categories = listOf(general, tabletop) + many)
+    }
+
+    /** [node] is drawn whole: nothing of it is clipped away by the dialog, a row or the window. */
+    private fun assertWhole(node: androidx.compose.ui.semantics.SemanticsNode, what: String) {
+        val shown = node.boundsInRoot
+        assertTrue(shown.width >= node.size.width - 1 && shown.height >= node.size.height - 1, "$what is clipped: shown $shown of ${node.size}")
+    }
+
+    @Test fun moveToChoicesScrollAndShowWhole() = androidx.compose.ui.test.runDesktopComposeUiTest(800, 600) {
+        val moved = mutableListOf<String>()
+        val space = crowded()
+        val long = chats + chat("c9", "a channel whose name is far too long for the row it sits in", "g", 2)
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(
+                    ServerSettingsUi(space, "ann", long, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }),
+                    ServerSettingsActions(onMoveChat = { _, id -> moved += id }), onClose = {},
+                )
+            }
+        }
+        // Every row's Move to… and Lock show whole, beside a long name too.
+        val moves = onAllNodesWithText(Messages.MOVE_TO + "…", useUnmergedTree = true)
+        for (i in moves.fetchSemanticsNodes().indices) assertWhole(moves[i].performScrollTo().fetchSemanticsNode(), "Move to…")
+        onAllNodesWithText(Messages.MOVE_TO + "…")[0].performScrollTo().performClick() // #campaign, first in list order
+        onNodeWithText("${Messages.MOVE_TO}: # campaign").assertExists()
+        // Each choice, down to the last, scrolls into view and shows whole on one line; a long name ends in an ellipsis.
+        for (c in space.categories.sortedBy { it.position }) {
+            val choice = onNodeWithText(c.name)
+            // Scroll the choices (their own list) until this one is inside it.
+            val list = onNodeWithTag(MOVE_TO_CHOICES_TAG, useUnmergedTree = true)
+            val n = choice.fetchSemanticsNode()
+            val box = list.fetchSemanticsNode().boundsInRoot
+            val top = n.positionInRoot.y; val bottom = top + n.size.height
+            val dy = if (bottom > box.bottom) bottom - box.bottom else if (top < box.top) top - box.top else 0f
+            if (dy != 0f) list.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { it(0f, dy) }
+            val node = choice.fetchSemanticsNode()
+            assertWhole(node, c.name)
+            assertTrue(node.boundsInRoot.bottom <= 600 && node.boundsInRoot.top >= 0, "${c.name} on screen: ${node.boundsInRoot}")
+            assertTrue(node.size.height < 50, "${c.name} on one line: ${node.size}")
+        }
+        onNodeWithText(Messages.CANCEL).performScrollTo().assertIsDisplayed()
+        onNodeWithText("Category 13").performClick()
+        assertEquals(listOf("k13"), moved)
+        // The owner's screen: the Move-to state at the smallest window, for checking by eye.
+        onAllNodesWithText(Messages.MOVE_TO + "…")[0].performClick()
+        val shot = File("build/screenshots").apply { mkdirs() }.resolve("server-settings-moveto-800x600.png")
+        val image = org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap())
+        shot.writeBytes(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
+    }
+
+    @Test fun rowButtonsNeverClippedWhenNarrow() = androidx.compose.ui.test.runDesktopComposeUiTest(360, 600) {
+        val long = chats + chat("c9", "a channel whose name is far too long for the row it sits in", "g", 2)
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(ServerSettingsUi(crowded(), "ann", long, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }), ServerSettingsActions(), onClose = {})
+            }
+        }
+        for (label in listOf(Messages.MOVE_TO + "…", Messages.LOCK, Messages.RENAME, Messages.DELETE)) {
+            val all = onAllNodesWithText(label, useUnmergedTree = true)
+            for (i in all.fetchSemanticsNodes().indices) {
+                val n = all[i].performScrollTo().fetchSemanticsNode()
+                assertWhole(n, label)
+                assertTrue(n.size.height < 30, "$label on one line: ${n.size}")
+            }
+        }
     }
 
     @Test fun settingsTabsOnlyWithPermission() = runComposeUiTest {

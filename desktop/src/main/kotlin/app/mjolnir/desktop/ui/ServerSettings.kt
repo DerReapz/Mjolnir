@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role as SemanticsRole
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -139,7 +140,7 @@ fun ServerSettingsDialog(ui: ServerSettingsUi, actions: ServerSettingsActions, i
     var picked by remember { mutableStateOf(initialTab) }
     val tab = picked?.takeIf { it in tabs } ?: tabs.firstOrNull()
     var sub by remember { mutableStateOf<Sub?>(null) }
-    ForgeModal(onDismiss = onClose, maxWidth = 640.dp) {
+    ForgeModal(onDismiss = onClose, maxWidth = 640.dp, scrollable = true) {
         Text("${Messages.SERVER_SETTINGS} · ${ui.space.name}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         // A refusal shows here, over whatever the person was doing, not behind the dialog (as on the phone).
         ui.notice?.let {
@@ -184,9 +185,12 @@ private fun CategoriesTab(ui: ServerSettingsUi, actions: ServerSettingsActions, 
         val c = group.category
         if (c != null) {
             val i = categories.indexOf(c)
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(c.name.uppercase(), Modifier.weight(1f), style = small(12, Forge.muted, ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                c.access?.let { LockIcon(lockedNote(ui.space, it)) }
+            TitleAndButtons(Modifier.padding(top = 6.dp), title = { m ->
+                Row(m, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(c.name.uppercase(), Modifier.weight(1f, fill = false), style = small(12, Forge.muted, ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    c.access?.let { LockIcon(lockedNote(ui.space, it)) }
+                }
+            }) {
                 if (i > 0) ForgeTextButton("↑", onClick = { actions.onMoveCategory(c, -1) }, modifier = Modifier.semantics { contentDescription = Messages.MOVE_UP })
                 if (i < categories.lastIndex) ForgeTextButton("↓", onClick = { actions.onMoveCategory(c, 1) }, modifier = Modifier.semantics { contentDescription = Messages.MOVE_DOWN })
                 ForgeTextButton(Messages.RENAME, onClick = { open(Sub.Rename(c)) })
@@ -210,11 +214,57 @@ private fun CategoriesTab(ui: ServerSettingsUi, actions: ServerSettingsActions, 
 
 @Composable
 private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, Modifier.weight(1f), style = small(14), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        lock?.let { LockIcon(it) }
+    TitleAndButtons(Modifier.padding(start = 12.dp), title = { m ->
+        Row(m, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, Modifier.weight(1f, fill = false), style = small(14), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            lock?.let { LockIcon(it) }
+        }
+    }) {
         ForgeTextButton(Messages.MOVE_TO + "…", onClick = onMove)
         ForgeTextButton(Messages.LOCK, onClick = onLock)
+    }
+}
+
+/** The Move-to choices' list, for tests. */
+internal const val MOVE_TO_CHOICES_TAG = "move-to-choices"
+
+/** The narrowest a row's title gets before its buttons go to a line of their own. */
+private val MIN_TITLE_WIDTH = 120.dp
+
+/**
+ * A title with its buttons: on one line, the title taking what the buttons leave (ending in an ellipsis); when that
+ * would leave it under [MIN_TITLE_WIDTH], the buttons go on a line of their own below it, wrapping if they must. A
+ * button is never squeezed or clipped.
+ */
+@Composable
+internal fun TitleAndButtons(modifier: Modifier = Modifier, title: @Composable (Modifier) -> Unit, buttons: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(
+        content = {
+            Box { title(Modifier) }
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), verticalArrangement = Arrangement.Center) { buttons() }
+        },
+        modifier = modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val (titleM, buttonsM) = measurables
+        val width = constraints.maxWidth
+        val wanted = buttonsM.maxIntrinsicWidth(constraints.maxHeight)
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        if (width - wanted >= MIN_TITLE_WIDTH.roundToPx()) {
+            val b = buttonsM.measure(loose.copy(maxWidth = wanted))
+            val t = titleM.measure(loose.copy(maxWidth = width - b.width))
+            val h = maxOf(t.height, b.height)
+            layout(width, h) {
+                t.placeRelative(0, (h - t.height) / 2)
+                b.placeRelative(width - b.width, (h - b.height) / 2)
+            }
+        } else {
+            val t = titleM.measure(loose.copy(maxWidth = width))
+            val b = buttonsM.measure(loose.copy(minWidth = width, maxWidth = width))
+            layout(width, t.height + b.height) {
+                t.placeRelative(0, 0)
+                b.placeRelative(0, t.height)
+            }
+        }
     }
 }
 
@@ -343,13 +393,17 @@ private fun SubScreen(sub: Sub, ui: ServerSettingsUi, actions: ServerSettingsAct
             Buttons(done, sub.label) { sub.action() }
         }
         is Sub.MoveTo -> {
-            Text("${Messages.MOVE_TO}: ${sub.title}", style = small(14, family = ForgeFonts.inter600))
-            for (c in ui.space.categories.sortedBy { it.position }) {
-                val on = c.id == sub.current
-                Text(
-                    c.name, style = small(14, if (on) Forge.accent else Forge.text, if (on) ForgeFonts.inter600 else ForgeFonts.inter400),
-                    modifier = Modifier.fillMaxWidth().clickable(role = SemanticsRole.Button) { if (!on) sub.move(c.id); done() }.padding(8.dp),
-                )
+            Text("${Messages.MOVE_TO}: ${sub.title}", style = small(14, family = ForgeFonts.inter600), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // The choices scroll when there are many; a long name ends in an ellipsis on its one line.
+            Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag(MOVE_TO_CHOICES_TAG).verticalScroll(rememberScrollState())) {
+                for (c in ui.space.categories.sortedBy { it.position }) {
+                    val on = c.id == sub.current
+                    Text(
+                        c.name, style = small(14, if (on) Forge.accent else Forge.text, if (on) ForgeFonts.inter600 else ForgeFonts.inter400),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable(role = SemanticsRole.Button) { if (!on) sub.move(c.id); done() }.padding(8.dp),
+                    )
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { ForgeSecondaryButton(Messages.CANCEL, onClick = done) }
         }
