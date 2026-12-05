@@ -415,6 +415,8 @@ object Messages {
     const val NEW_DM = "New DM"
     const val NEW_GROUP_DM = "New group DM"
     const val ADD_PEOPLE = "Add people"
+    /** Under *Add people* in a DM: adding someone makes it a group DM, keeping its messages. */
+    const val ADD_PEOPLE_TO_DM_NOTE = "This DM becomes a group DM, with its messages and files. A new DM with them starts fresh."
     const val GROUP_NAME_OPTIONAL = "Group name (optional)"
     const val NO_FRIENDS_TO_MESSAGE = "Add friends first: DMs and group DMs are between friends."
     fun unfriendConfirm(name: String) = "Unfriend $name?"

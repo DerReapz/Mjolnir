@@ -33,7 +33,7 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
         val seenRevs: MutableMap<String, Long> = mutableMapOf(),
         val seenAt: MutableMap<String, Long> = mutableMapOf(),
         val readAt: MutableMap<String, Long> = mutableMapOf(),
-        val kind: ChatKind = ChatKind.PRIVATE,
+        var kind: ChatKind = ChatKind.PRIVATE,
         /** Devices that muted the chat. */
         val mutedBy: MutableSet<String> = mutableSetOf(),
         var categoryId: String? = null,
@@ -292,10 +292,12 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
     }
 
     fun addGroupDmMember(chatId: String, personId: String): ChatSummary {
-        val chat = chats[chatId]?.takeIf { it.kind == ChatKind.GROUP_DM && isMember(it, meId) } ?: throw notFound
-        val peer = friend(personId)
+        val chat = chats[chatId]?.takeIf { (it.kind == ChatKind.GROUP_DM || it.kind == ChatKind.DM) && isMember(it, meId) } ?: throw notFound
         if (isMember(chat, personId)) throw err(RelayErrorKind.ALREADY_SENT, "already_member")
+        val peer = friend(personId)
+        if (chat.kind == ChatKind.DM) mayPost(chat) // a read-only DM doesn't grow
         if (chat.members.size >= Limits.MAX_GROUP_DM_PEOPLE) throw err(RelayErrorKind.ALREADY_SENT, "group_full")
+        chat.kind = ChatKind.GROUP_DM // a DM grows into a group DM in place
         chat.members += peer
         record(chat, meId, ChatEvent.MemberJoined(personId)); changed(chat)
         return summary(chat)
@@ -454,7 +456,7 @@ class FakeChats internal constructor(private val api: FakeRelayApi) {
         syncCalls += chatId to sinceRev
         if (syncCalls.size == failSyncOnCall) throw err(RelayErrorKind.NETWORK, "down")
         val rows = a.chat.messages.filter { it.rev > sinceRev }.sortedBy { it.rev }
-        return ChatSync(chatId, a.chat.rev, a.chat.ownerId, membersOf(a.chat).toList(), rows.take(PAGE), rows.size > PAGE, receiptsOf(a.chat))
+        return ChatSync(chatId, a.chat.rev, a.chat.ownerId, membersOf(a.chat).toList(), rows.take(PAGE), rows.size > PAGE, receiptsOf(a.chat), a.chat.kind)
     }
 
     private fun text(raw: String): String {

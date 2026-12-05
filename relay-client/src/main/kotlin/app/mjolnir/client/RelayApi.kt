@@ -216,7 +216,7 @@ interface RelayApi {
     suspend fun openDm(personId: String): ChatSummary
     /** A group DM of the caller and [personIds] (their friends; 3–10 people in all); [name] null leaves it unnamed. */
     suspend fun createGroupDm(personIds: List<String>, name: String? = null): ChatSummary
-    /** Any member adds a friend of theirs to group DM [chatId] (409 `group_full` at 10). */
+    /** Any member adds a friend of theirs to group DM [chatId] (409 `group_full` at 10); a DM becomes a group DM, in place. */
     suspend fun addGroupDmMember(chatId: String, personId: String): ChatSummary
     /** Starts the call of DM or group DM [chatId] (a DM rings the other person), or answers the one going on. */
     suspend fun startCall(chatId: String): CallResponse

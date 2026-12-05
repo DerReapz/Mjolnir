@@ -3,6 +3,7 @@ package app.mjolnir.client
 import app.mjolnir.protocol.Attachment
 import app.mjolnir.protocol.AttachmentKind
 import app.mjolnir.protocol.ChatEvent
+import app.mjolnir.protocol.ChatKind
 import app.mjolnir.protocol.ChatInvite
 import app.mjolnir.protocol.ChatMessage
 import app.mjolnir.protocol.ChatSummary
@@ -261,6 +262,7 @@ class ChatController(
             var since = before.rev
             var latest = before
             var renamed: String? = null
+            var kind: ChatKind? = null
             var synced = false
             try {
                 announce(chatId, before.messages.values.filter(::fresh), before, gen) // fetched earlier, never announced
@@ -280,6 +282,7 @@ class ChatController(
                             listedEmpty = c.listedEmpty && page.messages.isEmpty(), // an empty page is not history yet
                         )
                     }
+                    page.kind?.let { kind = it } // a DM that grew into a group DM says so here
                     (page.messages.filter { it.event is ChatEvent.Renamed }.maxByOrNull { it.rev }?.event as? ChatEvent.Renamed)?.let { renamed = it.name }
                     show(chatId, latest)
                     announce(chatId, page.messages.filter(::fresh).map { latest.messages.getValue(it.id) }, latest, gen)
@@ -296,7 +299,7 @@ class ChatController(
                 if (e.kind == RelayErrorKind.NOT_FOUND) { forget(chatId); return }
             }
             if (gen != generation) return
-            refreshSummary(chatId, latest, renamed)
+            refreshSummary(chatId, latest, renamed, kind)
             if (synced) afterSync(chatId)
         }
     }
@@ -337,13 +340,14 @@ class ChatController(
     }
 
     /** Brings the chat's list entry up to date with what the sync found. */
-    private fun refreshSummary(chatId: String, cached: CachedChat, renamed: String?) {
+    private fun refreshSummary(chatId: String, cached: CachedChat, renamed: String?, kind: ChatKind? = null) {
         val last = cached.messages.values.filter { !it.deleted }.maxByOrNull { it.createdRev ?: it.rev } // an edit keeps its place in the preview
         var name: String? = null
         _chats.update { list ->
             list.map { s ->
                 if (s.id != chatId) s else s.copy(
                     name = (renamed ?: s.name).also { name = it },
+                    kind = kind ?: s.kind,
                     ownerId = cached.ownerId,
                     rev = maxOf(s.rev, cached.rev), // a failed sync must not make a chat with history look empty
                     member = selfId()?.let { id -> cached.members.any { it.deviceId == id } } ?: s.member,
@@ -496,7 +500,7 @@ class ChatController(
     suspend fun createGroupDm(personIds: List<String>, name: String?): ChatSummary =
         requireApi().createGroupDm(personIds, name?.trim()?.takeIf { it.isNotEmpty() }).also { listDirect(it) }
 
-    /** A member adds their friend [personId] to group DM [chatId]. */
+    /** A member adds their friend [personId] to group DM [chatId]; a DM becomes a group DM, in place. */
     suspend fun addGroupDmMember(chatId: String, personId: String): ChatSummary =
         requireApi().addGroupDmMember(chatId, personId).also { upsert(it); sync(chatId) }
 

@@ -46,6 +46,12 @@ fun friendsIn(view: FriendsView, tab: FriendsTab, presence: Map<String, Presence
 /** A DM or a group DM: in no space, between friends. */
 fun isDirect(chat: ChatSummary): Boolean = chat.kind == ChatKind.DM || chat.kind == ChatKind.GROUP_DM
 
+/** Whether [chat] offers *Add people*: any member of a group DM, and either person in a DM (which then becomes a group DM). */
+fun canAddPeople(chat: ChatSummary): Boolean = chat.member && isDirect(chat)
+
+/** The note *Add people* shows for [chat]: a DM says it will become a group DM; null for anything else. */
+fun addPeopleNote(chat: ChatSummary): String? = if (chat.kind == ChatKind.DM) Messages.ADD_PEOPLE_TO_DM_NOTE else null
+
 /**
  * How [chat] is named in lists and headers: a DM by the other person; a group DM by its name, else its other members'
  * names (by name, ", " between them); any other chat by its name. [members] are the chat's (from its sync; empty before one).

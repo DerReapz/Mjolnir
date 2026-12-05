@@ -114,6 +114,49 @@ class FriendsClientTest {
         }
     }
 
+    @Test fun dmGrowsIntoGroupDm() = clientTest {
+        val ann = newDevice("Ann", DeviceKind.PC)
+        val bo = newDevice("Bo", DeviceKind.PHONE)
+        val cy = newDevice("Cy", DeviceKind.PC)
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val annF = FriendsController({ ann.api }, scope, enabled = { true })
+            for (other in listOf(bo, cy)) {
+                annF.sendRequest(other.username)
+                val friendsOfOther = FriendsController({ other.api }, scope, enabled = { true })
+                friendsOfOther.refresh()
+                friendsOfOther.accept(friendsOfOther.view.value.incoming.single().id)
+            }
+            val annChats = ChatController({ ann.api }, ChatStore(File(dir, "ann")), scope, friendFeatures = { true }) { ann.accountId }
+            val boChats = ChatController({ bo.api }, ChatStore(File(dir, "bo")), scope, friendFeatures = { true }) { bo.accountId }
+            val dm = annChats.openDm(bo.accountId)
+            annChats.send(dm.id, "hi Bo")
+            boChats.refresh()
+            val boDm = boChats.chats.value.single { it.id == dm.id }
+            assertEquals(ChatKind.DM, boDm.kind)
+            // Either person in a DM may add people; a channel or a chat one isn't in offers no such thing.
+            assertTrue(canAddPeople(dm))
+            assertTrue(canAddPeople(boDm))
+            assertFalse(canAddPeople(dm.copy(member = false)))
+            assertFalse(canAddPeople(dm.copy(kind = ChatKind.OPEN)))
+            assertFalse(canAddPeople(dm.copy(kind = ChatKind.PRIVATE)))
+            assertEquals(Messages.ADD_PEOPLE_TO_DM_NOTE, addPeopleNote(dm))
+            assertEquals(null, addPeopleNote(dm.copy(kind = ChatKind.GROUP_DM)))
+
+            // Ann adds Cy: the same chat, now a group DM, for Ann at once and for Bo when the relay tells him.
+            val grown = annChats.addGroupDmMember(dm.id, cy.accountId)
+            assertEquals(dm.id, grown.id)
+            assertEquals(ChatKind.GROUP_DM, annChats.chats.value.single { it.id == dm.id }.kind)
+            assertTrue(canAddPeople(grown))
+            boChats.onEvent(RelayEvent.ChatChanged(dm.id, grown.rev))
+            withTimeoutOrFail { boChats.chats.value.single { it.id == dm.id }.kind == ChatKind.GROUP_DM }
+            assertEquals("Ann, Cy", chatDisplayName(boChats.chats.value.single { it.id == dm.id }, boChats.members(dm.id).value, bo.accountId))
+            assertEquals(listOf("hi Bo"), boChats.messages(dm.id).value.mapNotNull { it.text })
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun errorsToCopy() = clientTest {
         val ann = newDevice("Ann", DeviceKind.PC)
         val bo = newDevice("Bo", DeviceKind.PC)
