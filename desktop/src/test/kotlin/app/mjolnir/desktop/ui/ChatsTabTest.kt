@@ -30,6 +30,9 @@ import app.mjolnir.protocol.Space
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
+import androidx.compose.ui.test.onRoot
 
 class ChatsTabTest {
     private val me = Peer("me", "This PC", DeviceKind.PC)
@@ -142,6 +145,47 @@ class ChatsTabTest {
         onNodeWithText("Edit").assertDoesNotExist() // the admin cannot edit other people's text
         onNodeWithText("Delete").performClick()
         assertEquals(listOf("m1"), deleted)
+    }
+
+    // ---- flat rows (DesktopServer, ruling R-L1a) ----
+
+    @Test fun messageTimeIsTheArtboardsWeekdayAndClock() {
+        val zone = java.time.ZoneId.systemDefault()
+        fun ms(d: java.time.LocalDateTime) = d.atZone(zone).toInstant().toEpochMilli()
+        val now = ms(java.time.LocalDateTime.of(2026, 12, 4, 20, 0)) // a Friday
+        val wed = java.time.LocalDateTime.of(2026, 12, 2, 19, 4)
+        assertEquals("19:04", messageTime(ms(java.time.LocalDateTime.of(2026, 12, 4, 19, 4)), now)) // today: the clock
+        assertEquals(java.time.format.DateTimeFormatter.ofPattern("EEE", java.util.Locale.getDefault()).format(wed) + " 19:04", messageTime(ms(wed), now))
+        val old = java.time.LocalDateTime.of(2026, 11, 3, 19, 4)
+        assertEquals(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.getDefault()).format(old) + " 19:04", messageTime(ms(old), now))
+    }
+
+    @Test fun consecutiveMessagesFromOneAuthorShareAHeader() {
+        val a = msg("a", fred, "one", rev = 1)
+        assertTrue(startsGroup(null, a))
+        assertFalse(startsGroup(a, msg("b", fred, "two", rev = 3))) // 2 minutes later
+        assertTrue(startsGroup(a, msg("b", me, "two", rev = 2))) // someone else
+        assertTrue(startsGroup(a, msg("b", fred, "two", rev = 7))) // 6 minutes later
+        assertTrue(startsGroup(msg("e", fred, null, rev = 1, event = ChatEvent.MemberJoined("fred")), msg("b", fred, "hi", rev = 2))) // after a system line
+        val zone = java.time.ZoneId.systemDefault()
+        val late = java.time.LocalDate.of(2026, 12, 2).atTime(23, 59).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(startsGroup(a.copy(sentAtEpochMs = late), a.copy(id = "b", sentAtEpochMs = late + 2 * 60_000))) // past midnight
+    }
+
+    @Test fun messagesAreFlatLeftRowsWithNameAndTime() = runComposeUiTest {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        fun clock(rev: Long) = fmt.format(java.time.Instant.ofEpochMilli(at + rev * 60_000).atZone(java.time.ZoneId.systemDefault()))
+        show(ui(messages = listOf(msg("m1", fred, "one", 1), msg("m2", fred, "two", 2), msg("m3", me, "mine", 3), msg("m4", me, "also mine", 4))))
+        // One header per run of messages: the name (yours too) and the time of its first message.
+        onAllNodesWithText("Fred's phone").assertCountEquals(1)
+        onAllNodesWithText("This PC").assertCountEquals(1)
+        onAllNodesWithText(clock(1)).assertCountEquals(1)
+        onAllNodesWithText(clock(2)).assertCountEquals(0)
+        onAllNodesWithText(clock(3)).assertCountEquals(1)
+        // Your own messages sit on the left like everyone's.
+        val width = onRoot().fetchSemanticsNode().boundsInRoot.width
+        assertTrue(onNodeWithText("mine").fetchSemanticsNode().boundsInRoot.left < width / 2, "own message on the left")
+        assertEquals(onNodeWithText("one").fetchSemanticsNode().boundsInRoot.left, onNodeWithText("mine").fetchSemanticsNode().boundsInRoot.left)
     }
 
     @Test fun editedLabelShown() = runComposeUiTest {

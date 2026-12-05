@@ -71,7 +71,7 @@ object LayoutSamples {
         msg("m1", matt, "this is general chat. everyone in the server sees it", 1),
         msg("m2", bigPc, "Lounge in 5? join voice", 2),
         msg("m3", me, "on my way", 3),
-    )
+    ).map { it.copy(sentAtEpochMs = it.sentAtEpochMs - 2 * 24 * 60 * MIN) } // two days ago, so the rows read `Wed 19:04` as on the artboard
 
     val dmAndrea = ChatSummary("dm-an", "", "", "", "dr", 3, 2, true, msg("d1", andrea, "see you there", 4).copy(chatId = "dm-an"), kind = ChatKind.DM)
     val dmSam = ChatSummary("dm-sa", "", "", "", "dr", 2, 2, true, msg("d2", sam, "gg", 2).copy(chatId = "dm-sa"), kind = ChatKind.DM)

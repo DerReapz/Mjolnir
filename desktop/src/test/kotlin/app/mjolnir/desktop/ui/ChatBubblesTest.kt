@@ -24,6 +24,7 @@ import java.io.File
 import java.nio.file.Files
 import javax.imageio.ImageIO
 import kotlinx.coroutines.CompletableDeferred
+import androidx.compose.ui.test.onRoot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -166,9 +167,16 @@ class ChatBubblesTest {
         // A send still going can be stopped.
         onNodeWithText("Cancel").performClick()
         assertEquals(listOf("p2", "p1"), dismissed)
-        // Its text comes after its files, as in the posted message.
+        // Its text comes before its files, as in the posted message (the artboard puts attachments under the text).
         val textTop = onNodeWithText("look").fetchSemanticsNode().boundsInRoot.top
-        assertTrue(textTop > onNodeWithText("notes.txt").fetchSemanticsNode().boundsInRoot.top, "text below the files")
+        assertTrue(textTop < onNodeWithText("notes.txt").fetchSemanticsNode().boundsInRoot.top, "text above the files")
+    }
+
+    @Test fun pendingSendIsAFlatRowUnderYourName() = runComposeUiTest {
+        show(ui(pending = listOf(PendingSend("p1", "c1", "look", emptyList(), 0, 4))))
+        onNodeWithText("This PC").assertExists() // its header, as a posted message of yours
+        val width = onRoot().fetchSemanticsNode().boundsInRoot.width
+        assertTrue(onNodeWithText("look").fetchSemanticsNode().boundsInRoot.left < width / 2, "on the left")
     }
 
     @Test fun ownMediaOnlyMessageHasInfoButNoEdit() = runComposeUiTest {

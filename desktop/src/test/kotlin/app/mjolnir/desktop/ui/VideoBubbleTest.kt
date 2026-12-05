@@ -362,7 +362,7 @@ class VideoBubbleTest {
     @Test fun partlyOutOfTheListPauses() = runDesktopComposeUiTest(1040, 760) {
         val media = media()
         val video = FakeVideo()
-        val texts = (1..6).map { msg("t$it", text = "line $it") }
+        val texts = (1..12).map { msg("t$it", text = "line $it") } // enough to scroll: flat rows run together under one header
         show(ui(texts + msg("m1", video(w = 1080, h = 1920)), media, video))
         play() // the newest message is scrolled to: wholly in view
         val engine = video.engines.single()

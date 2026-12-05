@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -492,45 +493,45 @@ internal fun sendProgress(done: Long, total: Long): String {
 }
 
 /**
- * A send still uploading: its files and text greyed (text last, as the posted message shows it), with a progress bar and
+ * A send still uploading, as a flat row like your posted messages: under your [name] (unless it continues your run,
+ * [header] false), its text and files greyed (text first, as the posted message shows it), with a progress bar and
  * *Cancel*. One that failed for good shows why and offers *Dismiss*.
  */
 @Composable
-internal fun PendingSendBubbles(send: PendingSend, onDismiss: () -> Unit) {
+internal fun PendingSendBubbles(send: PendingSend, onDismiss: () -> Unit, selfId: String = "", name: String = Messages.YOU, header: Boolean = true) {
     val failed = send.failure != null
-    Column(
-        Modifier.fillMaxWidth().testTag("pending-${send.id}"), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Column(
-            Modifier.alpha(0.5f).semantics { contentDescription = if (failed) "Not sent" else "Sending" },
-            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for (group in remember(send.files) { groupPendingFiles(send.files) }) {
-                when (group) {
-                    is AttachmentGroup.Folder -> FolderBubble(group.name, group.count, group.totalBytes, mine = true, onDownload = null)
-                    is AttachmentGroup.Single -> PendingFileBubble(group.item)
+    Row(Modifier.fillMaxWidth().testTag("pending-${send.id}").padding(start = 8.dp, top = if (header) 14.dp else 2.dp, bottom = 2.dp), verticalAlignment = Alignment.Top) {
+        Box(Modifier.width(38.dp)) { if (header) app.mjolnir.desktop.ui.shell.Avatar(selfId, name, 38.dp) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (header) Text(name, style = body(14, family = ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(
+                Modifier.alpha(0.5f).semantics { contentDescription = if (failed) "Not sent" else "Sending" },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                send.text?.takeIf { it.isNotBlank() }?.let { text -> Text(text, style = body(14).copy(lineHeight = 20.sp)) }
+                for (group in remember(send.files) { groupPendingFiles(send.files) }) {
+                    when (group) {
+                        is AttachmentGroup.Folder -> FolderBubble(group.name, group.count, group.totalBytes, mine = true, onDownload = null)
+                        is AttachmentGroup.Single -> PendingFileBubble(group.item)
+                    }
                 }
             }
-            send.text?.takeIf { it.isNotBlank() }?.let { text ->
-                val shape = RoundedCornerShape(12.dp, 12.dp, 4.dp, 12.dp)
-                Text(text, style = body(14).copy(lineHeight = 20.sp), modifier = Modifier.widthIn(max = 480.dp)
-                    .background(MINE_FILL, shape).border(1.dp, MINE_BORDER, shape).padding(horizontal = 12.dp, vertical = 9.dp))
-            }
-        }
-        if (failed) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(send.failure!!, style = body(12, color = Forge.error))
-                ForgeTextButton(Messages.DISMISS, onClick = onDismiss, muted = true)
-            }
-        } else {
-            val fraction = if (send.totalBytes > 0) send.sentBytes.coerceIn(0, send.totalBytes).toFloat() / send.totalBytes else 0f
-            Box(
-                Modifier.width(160.dp).height(4.dp).background(Forge.border, RoundedCornerShape(2.dp))
-                    .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) },
-            ) { Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Forge.accent, RoundedCornerShape(2.dp))) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(sendProgress(send.sentBytes, send.totalBytes), style = body(11, color = Forge.muted))
-                ForgeTextButton(Messages.CANCEL, onClick = onDismiss, muted = true)
+            if (failed) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(send.failure!!, style = body(12, color = Forge.error))
+                    ForgeTextButton(Messages.DISMISS, onClick = onDismiss, muted = true)
+                }
+            } else {
+                val fraction = if (send.totalBytes > 0) send.sentBytes.coerceIn(0, send.totalBytes).toFloat() / send.totalBytes else 0f
+                Box(
+                    Modifier.width(160.dp).height(4.dp).background(Forge.border, RoundedCornerShape(2.dp))
+                        .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) },
+                ) { Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Forge.accent, RoundedCornerShape(2.dp))) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(sendProgress(send.sentBytes, send.totalBytes), style = body(11, color = Forge.muted))
+                    ForgeTextButton(Messages.CANCEL, onClick = onDismiss, muted = true)
+                }
             }
         }
     }

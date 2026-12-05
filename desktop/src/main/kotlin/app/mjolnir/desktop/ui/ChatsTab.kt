@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -275,6 +276,33 @@ private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 private fun clockTime(ms: Long): String = timeFormat.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
+/** How close (and on the same day) a message must follow the last one from its author to share its header. */
+private const val GROUP_GAP_MS = 5 * 60_000L
+
+private fun dayOf(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
+
+/** A message header's time, as on the DesktopServer artboard: `19:04` today, `Wed 19:04` within a week, else `3 Nov 19:04`. */
+internal fun messageTime(ms: Long, now: Long): String {
+    val day = dayOf(ms)
+    val today = dayOf(now)
+    return when {
+        day == today -> clockTime(ms)
+        day.isAfter(today.minusDays(7)) -> DateTimeFormatter.ofPattern("EEE", Locale.getDefault()).format(day) + " " + clockTime(ms)
+        else -> DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()).format(day) + " " + clockTime(ms)
+    }
+}
+
+/** Whether [m] opens a new run with its own avatar, name and time: not when it follows [prev] by the same author within a few minutes. */
+internal fun startsGroup(prev: ChatMessage?, m: ChatMessage): Boolean {
+    if (prev == null || prev.event != null || m.event != null || prev.author.deviceId != m.author.deviceId) return true
+    if (m.sentAtEpochMs - prev.sentAtEpochMs !in 0..GROUP_GAP_MS) return true
+    return dayOf(prev.sentAtEpochMs) != dayOf(m.sentAtEpochMs)
+}
+
+/** Whether your first send still going continues your last message's run (yours, a few minutes ago). */
+internal fun pendingContinues(last: ChatMessage?, selfId: String?, now: Long): Boolean =
+    last != null && last.event == null && last.author.deviceId == selfId && now - last.sentAtEpochMs in 0..GROUP_GAP_MS
+
 /** The list's timestamp: the time today, the weekday within a week, else the date. */
 private fun listTime(ms: Long, now: Long): String {
     val zone = ZoneId.systemDefault()
@@ -372,11 +400,11 @@ fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System
     Box(Modifier.fillMaxSize()) {
         val server = ui.server?.let { app.mjolnir.desktop.ui.shell.serverOf(ui, it) }
         if (server != null) {
-            app.mjolnir.desktop.ui.shell.ServerView(server, ui, actions, open, clock) { ConversationPane(ui, actions, membersToggle = true, covered = covered) }
+            app.mjolnir.desktop.ui.shell.ServerView(server, ui, actions, open, clock) { ConversationPane(ui, actions, membersToggle = true, covered = covered, now = now) }
         } else {
             app.mjolnir.desktop.ui.shell.HomeView(
                 ui, actions, onFind = { finding = true },
-                conversation = { ConversationPane(ui, actions, membersToggle = false, covered = covered) },
+                conversation = { ConversationPane(ui, actions, membersToggle = false, covered = covered, now = now) },
                 friendsPage = { ui.home?.let { FriendsTabContent(it.friends, actions.home.friends) } },
             )
         }
@@ -453,7 +481,7 @@ internal fun InvitationCard(invite: ChatInvite, actions: ChatsActions) {
 /** The conversation pane: the header, the messages, and the composer (or the admin's *Join*). [membersToggle] shows the member pane's toggle. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-internal fun ConversationPane(ui: ChatsUi, actions: ChatsActions, membersToggle: Boolean, covered: Boolean = false) {
+internal fun ConversationPane(ui: ChatsUi, actions: ChatsActions, membersToggle: Boolean, covered: Boolean = false, now: () -> Long = System::currentTimeMillis) {
     val chat = ui.selected
     if (chat == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -505,20 +533,26 @@ internal fun ConversationPane(ui: ChatsUi, actions: ChatsActions, membersToggle:
             LaunchedEffect(chat.id, count) { if (count > 0) listState.scrollToItem(count - 1) } // the newest message
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { listBounds.value = it.boundsInWindow() }, state = listState,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                // Rows carry 8 dp of their own on the left, for a mention's amber edge (the artboard's 18 dp margin in all).
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 10.dp, end = 18.dp, top = 6.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                hint?.let { item(key = "channel-hint") { SystemLine(it) } }
-                items(ui.messages, key = { it.id }) { m ->
+                hint?.let { item(key = "channel-hint") { Box(Modifier.padding(top = 10.dp)) { SystemLine(it) } } }
+                itemsIndexed(ui.messages, key = { _, m -> m.id }) { i, m ->
                     val event = m.event
-                    if (event != null) SystemLine(Messages.systemLine(m, ui.selfId, nameOf))
+                    if (event != null) Box(Modifier.padding(top = 10.dp)) { SystemLine(Messages.systemLine(m, ui.selfId, nameOf)) }
                     else MessageRow(
                         m, mine = m.author.deviceId == ui.selfId, byAdmin = moderator, ui, actions, onEdit = { editing = it }, onInfo = { info = it },
                         receiptLine = if (m.id == latestOwn?.id) receiptLineOf(m, ui) else "",
                         onOpen = { a -> viewing = m to a },
+                        header = startsGroup(ui.messages.getOrNull(i - 1), m), now = now(),
                     )
                 }
-                items(pending, key = { "pending-${it.id}" }) { p -> PendingSendBubbles(p, onDismiss = { actions.onDismissSend(p.id) }) }
+                val selfName = ui.members.firstOrNull { it.deviceId == ui.selfId }?.let(ui.nicknameOf) ?: Messages.YOU
+                val continues = pendingContinues(ui.messages.lastOrNull(), ui.selfId, now())
+                itemsIndexed(pending, key = { _, p -> "pending-${p.id}" }) { i, p ->
+                    PendingSendBubbles(p, onDismiss = { actions.onDismissSend(p.id) }, selfId = ui.selfId.orEmpty(), name = selfName, header = i == 0 && !continues)
+                }
             }
             if (chat.member) {
                 Composer(chat, editing, ui, actions, onDone = { editing = null })
@@ -638,11 +672,15 @@ private fun SystemLine(text: String) {
 
 private class MenuItem(val label: String, val danger: Boolean, val onClick: () -> Unit)
 
-/** One message: the bubble with its author and time, and the ⋯ menu beside it. */
+/**
+ * One message as a flat row (the DesktopServer artboard, ruling R-L1a): the avatar, then the name and time on one line,
+ * the text, its attachments and (under your latest) the receipt line; the ⋯ menu at the end. A row that continues its
+ * author's run ([header] false) keeps only the text and what follows. A message that mentions you gets an amber edge.
+ */
 @Composable
 private fun MessageRow(
     m: ChatMessage, mine: Boolean, byAdmin: Boolean, ui: ChatsUi, actions: ChatsActions, onEdit: (ChatMessage) -> Unit,
-    onInfo: (ChatMessage) -> Unit, receiptLine: String, onOpen: (Attachment) -> Unit,
+    onInfo: (ChatMessage) -> Unit, receiptLine: String, onOpen: (Attachment) -> Unit, header: Boolean = true, now: Long = System.currentTimeMillis(),
 ) {
     var menuOpen by remember(m.id) { mutableStateOf(false) }
     val firstLink = remember(m.text) { m.text?.let { t -> linkify(t).filterIsInstance<TextPart.Link>().firstOrNull()?.url } }
@@ -655,7 +693,32 @@ private fun MessageRow(
             if (mine || byAdmin) add(MenuItem(Messages.DELETE, true) { actions.onDeleteMessage(m) })
         }
     }
-    val menu: @Composable () -> Unit = {
+    val edited = m.editedAtEpochMs != null && !m.deleted
+    val mentionsMe = !m.deleted && ui.selfId != null && ui.selfId in m.mentions && !mine
+    val edge = if (mentionsMe) {
+        Modifier.background(Forge.accentGlow, RoundedCornerShape(4.dp)).drawBehind { drawRect(Forge.accent, size = Size(3.dp.toPx(), size.height)) }
+    } else Modifier
+    Row(
+        Modifier.fillMaxWidth().padding(top = if (header) 12.dp else 0.dp).then(edge).padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        val name = ui.nicknameOf(m.author)
+        Box(Modifier.width(38.dp)) { if (header) app.mjolnir.desktop.ui.shell.Avatar(m.author.deviceId, name, 38.dp) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (header) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(name, Modifier.alignByBaseline(), style = body(14, ForgeFonts.inter600), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(messageTime(m.sentAtEpochMs, now) + if (edited) " · ${Messages.EDITED}" else "", Modifier.alignByBaseline(), style = body(12, color = Forge.muted), maxLines = 1)
+                }
+            }
+            if (m.deleted || m.attachments.isEmpty() || !m.text.isNullOrBlank()) MessageText(m, ui, actions)
+            if (!m.deleted && m.attachments.isNotEmpty()) {
+                MessageAttachments(m, mine, ui.media, ui.animate, onOpen = onOpen, onDownload = { actions.onDownload(m, it) }, video = ui.video)
+            }
+            if (edited && !header) Text(Messages.EDITED, style = body(11, color = Forge.muted))
+            if (receiptLine.isNotEmpty()) Text(receiptLine, style = body(11, color = Forge.muted))
+        }
         if (items.isNotEmpty()) {
             Row(verticalAlignment = Alignment.Top) {
                 Box(
@@ -680,48 +743,16 @@ private fun MessageRow(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val maxBubble = maxWidth * 0.7f
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-            if (mine) menu()
-            // Others' messages carry their avatar, as on the DesktopServer artboard.
-            if (!mine) Box(Modifier.padding(end = 12.dp)) { app.mjolnir.desktop.ui.shell.Avatar(m.author.deviceId, ui.nicknameOf(m.author), 38.dp) }
-            Column(Modifier.widthIn(max = maxBubble), horizontalAlignment = if (mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (!mine) Text(ui.nicknameOf(m.author), style = body(12, color = Forge.muted))
-                if (!m.deleted && m.attachments.isNotEmpty()) {
-                    MessageAttachments(m, mine, ui.media, ui.animate, onOpen = onOpen, onDownload = { actions.onDownload(m, it) }, video = ui.video)
-                }
-                if (m.deleted || m.attachments.isEmpty() || !m.text.isNullOrBlank()) Bubble(m, mine, ui, actions)
-                val meta = clockTime(m.sentAtEpochMs) + if (m.editedAtEpochMs != null && !m.deleted) " · ${Messages.EDITED}" else ""
-                Text(meta, style = body(11, color = Forge.muted))
-                if (receiptLine.isNotEmpty()) Text(receiptLine, style = body(11, color = Forge.muted), textAlign = TextAlign.End)
-            }
-            if (!mine) menu()
-        }
-    }
 }
 
+/** A message's plain text with links and mention chips, or the italic deleted label. */
 @Composable
-private fun Bubble(m: ChatMessage, mine: Boolean, ui: ChatsUi, actions: ChatsActions) {
-    val shape = if (mine) RoundedCornerShape(12.dp, 12.dp, 4.dp, 12.dp) else RoundedCornerShape(12.dp, 12.dp, 12.dp, 4.dp)
-    val mentionsMe = !m.deleted && ui.selfId != null && ui.selfId in m.mentions && !mine
-    val base = when {
-        m.deleted -> Modifier.border(1.dp, Forge.border, shape)
-        mine -> Modifier.background(MINE_FILL, shape).border(1.dp, MINE_BORDER, shape)
-        else -> Modifier.background(Forge.surface, shape)
-    }
-    // A message that mentions you gets an amber left edge.
-    val modifier = if (mentionsMe) base.clip(shape).drawBehind { drawRect(Forge.accent, size = Size(3.dp.toPx(), size.height)) } else base
-    Box(modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-        if (m.deleted) {
-            Text(
-                Messages.deletedLabel(m),
-                style = body(14, color = Forge.muted).copy(fontStyle = FontStyle.Italic),
-            )
-        } else {
-            val segments = remember(m.text, m.mentions, ui.members, ui.nicknameOf) { messageSegments(m.text.orEmpty(), m.mentions, ui.members, ui.nicknameOf) }
-            Text(linked(segments, actions.onOpenLink), style = body(14).copy(lineHeight = 20.sp))
-        }
+private fun MessageText(m: ChatMessage, ui: ChatsUi, actions: ChatsActions) {
+    if (m.deleted) {
+        Text(Messages.deletedLabel(m), style = body(14, color = Forge.muted).copy(fontStyle = FontStyle.Italic))
+    } else {
+        val segments = remember(m.text, m.mentions, ui.members, ui.nicknameOf) { messageSegments(m.text.orEmpty(), m.mentions, ui.members, ui.nicknameOf) }
+        Text(linked(segments, actions.onOpenLink), style = body(14).copy(lineHeight = 20.sp))
     }
 }
 
