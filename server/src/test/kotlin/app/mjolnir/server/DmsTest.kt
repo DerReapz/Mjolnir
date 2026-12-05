@@ -95,9 +95,8 @@ class DmsTest {
         befriend(b, c)
         assertError(addToGroup(b, group.id, accountOf(c)), HttpStatusCode.NotFound, "not_found", "outsider adds")
         assertError(syncIn(b, group.id), HttpStatusCode.NotFound, "not_found", "outsider syncs")
-        // Nobody reaches a DM through the group-DM route.
-        befriend(a, b)
-        assertError(addToGroup(a, dm.id, accountOf(c)), HttpStatusCode.NotFound, "not_found", "grow a DM")
+        // An unfriended DM doesn't grow into a group DM (DmGrowTest has the rest).
+        assertError(addToGroup(a, dm.id, accountOf(c)), HttpStatusCode.Forbidden, "not_friends", "grow an unfriended DM")
         assertEquals(2, syncIn(a, dm.id).body<ChatSync>().members.size)
     }
 

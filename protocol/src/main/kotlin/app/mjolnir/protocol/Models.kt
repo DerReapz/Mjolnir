@@ -404,6 +404,8 @@ object ChatKindSerializer : KSerializer<ChatKind> {
     val hasMore: Boolean,
     /** One per current member, never for a space admin who isn't in the chat. */
     val receipts: List<Receipt> = emptyList(),
+    /** What the chat is now (null from an older relay): a DM becomes a group DM, in place, when someone is added. */
+    val kind: ChatKind? = null,
 )
 /** When [deviceId] first saw and first read one message: the first mark at or above its rev. Null while it has not. */
 @Serializable data class MessageReceipt(val deviceId: String, val seenAtEpochMs: Long? = null, val readAtEpochMs: Long? = null)

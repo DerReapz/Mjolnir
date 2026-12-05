@@ -3204,12 +3204,17 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
 
     enum class GroupAdd { ADDED, NOT_FOUND, ALREADY_MEMBER, FULL }
 
-    /** Adds [personId] to group DM [chatId] (recorded as their joining) while it has fewer than [max] members. */
+    /**
+     * Adds [personId] to group DM [chatId] (recorded as their joining) while it has fewer than [max] members. A DM grows
+     * the same way: it becomes a group DM in place (same id, messages, receipts and files) and leaves its pair's slot,
+     * so their next DM is a new one.
+     */
     @Synchronized
     fun addGroupDmMember(chatId: String, personId: String, nowMs: Long, max: Int): GroupAdd = transaction {
-        val chat = chat(chatId)?.takeIf { it.kind == ChatKind.GROUP_DM } ?: return@transaction GroupAdd.NOT_FOUND
+        val chat = chat(chatId)?.takeIf { it.kind == ChatKind.GROUP_DM || it.kind == ChatKind.DM } ?: return@transaction GroupAdd.NOT_FOUND
         if (isChatMember(chat.id, personId)) return@transaction GroupAdd.ALREADY_MEMBER
         if (count("SELECT COUNT(*) FROM chat_members WHERE chat_id=?", chat.id) >= max) return@transaction GroupAdd.FULL
+        if (chat.kind == ChatKind.DM) update("UPDATE chats SET kind=?, dm_key=NULL WHERE id=?", ChatKind.GROUP_DM.name, chat.id)
         update("INSERT INTO chat_members(chat_id,device_id,joined_at) VALUES(?,?,?)", chat.id, personId, nowMs)
         recordEvent(chat.id, personId, ChatEvent.MemberJoined(personId), nowMs)
         GroupAdd.ADDED

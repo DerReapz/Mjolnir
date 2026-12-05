@@ -22,7 +22,7 @@ private suspend fun ApplicationCall.error(status: HttpStatusCode, code: String) 
 
 /**
  * DMs and group DMs: chats in no space, run by the chat engine ([chatRoutes]) like any other. Only friends start them
- * or add to them; no space role, lock, admin or kick reaches them. Leaving and renaming a group DM go through the chat
+ * or add to them; adding someone to a DM makes it a group DM in place; no space role, lock, admin or kick reaches them. Leaving and renaming a group DM go through the chat
  * routes. Every id is a person (account) id.
  */
 fun Route.dmRoutes(deps: RelayDeps) {
@@ -73,12 +73,16 @@ fun Route.dmRoutes(deps: RelayDeps) {
         put("/v1/group-dms/{id}/members") {
             val me = me(call)
             val chat = store.chat(call.parameters["id"]!!)
-            if (chat == null || chat.kind != ChatKind.GROUP_DM || !store.isChatMember(chat.id, me)) {
+            if (chat == null || !chat.isDirect || !store.isChatMember(chat.id, me)) {
                 return@put call.error(HttpStatusCode.NotFound, "not_found")
             }
             val target = call.receive<AddGroupDmMemberRequest>().personId
-            if (target == me) return@put call.error(HttpStatusCode.Conflict, "already_member")
+            if (store.isChatMember(chat.id, target)) return@put call.error(HttpStatusCode.Conflict, "already_member")
             if (!store.mayMessage(me, target)) return@put call.error(HttpStatusCode.Forbidden, "not_friends")
+            // A DM grows only while its two may message each other: growing must not reopen a DM that is read-only.
+            if (chat.kind == ChatKind.DM && store.chatMembers(chat.id).any { it.id != me && !store.mayMessage(me, it.id) }) {
+                return@put call.error(HttpStatusCode.Forbidden, "not_friends")
+            }
             when (store.addGroupDmMember(chat.id, target, deps.clock.nowMs(), Limits.MAX_GROUP_DM_PEOPLE)) {
                 Store.GroupAdd.NOT_FOUND -> return@put call.error(HttpStatusCode.NotFound, "not_found")
                 Store.GroupAdd.ALREADY_MEMBER -> return@put call.error(HttpStatusCode.Conflict, "already_member")

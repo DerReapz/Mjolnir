@@ -455,7 +455,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
             val audience = audience(chat)
             call.respond(ChatSync(
                 chat.id, page.chatRev, chat.ownerId, store.chatMembers(chat.id).filter { it.id in audience }.map { it.toPeer() },
-                page.rows.map { it.toWire() }, page.hasMore, store.receipts(chat.id).filter { it.deviceId in audience },
+                page.rows.map { it.toWire() }, page.hasMore, store.receipts(chat.id).filter { it.deviceId in audience }, chat.kind,
             ))
         }
 
