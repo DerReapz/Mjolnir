@@ -273,7 +273,7 @@ class SpacesViewModelTest {
         val zed = space.members.first { it.deviceId == "zed" }
 
         vm.askLeave(space)
-        assertEquals(SpaceConfirm("Leave Friends?", "Leave space", SpaceAction.Leave("s1")), vm.state.value.confirm)
+        assertEquals(SpaceConfirm("Leave Friends?", "Leave server", SpaceAction.Leave("s1")), vm.state.value.confirm)
         vm.dismissConfirm(); assertNull(vm.state.value.confirm)
         vm.askDelete(space)
         assertEquals("Delete Friends?", vm.state.value.confirm?.title)

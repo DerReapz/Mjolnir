@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mjolnir.android.session.PhoneSession
-import app.mjolnir.client.GuestRoomUi
 import app.mjolnir.client.Messages
 import app.mjolnir.client.isPaired
 import app.mjolnir.client.Nicknames
@@ -95,13 +94,15 @@ class DevicesViewModel(private val api: RelayApi, private val session: PhoneSess
     }
 }
 
+/**
+ * The Send tab's Devices: the paired devices (Rename, Unpair) and *Pair a device*; on an accounts relay My devices instead.
+ * Servers (the old Spaces card) live on the Servers tab, the Guest room beside this in the Send tab.
+ */
 @Composable
 fun DevicesScreen(
-    vm: DevicesViewModel, pairing: PairingViewModel, spaces: SpacesViewModel, guestRoom: GuestRoomViewModel, modifier: Modifier = Modifier,
+    vm: DevicesViewModel, pairing: PairingViewModel, modifier: Modifier = Modifier,
     /** On an accounts relay: device pairing is hidden, and My devices shows instead. */
     account: AccountViewModel? = null,
-    /** Server settings (a relay with servers), opened from the Spaces screen. */
-    serverSettings: ServerSettingsViewModel? = null,
 ) {
     val state by vm.state.collectAsState()
     val accountState = account?.state?.collectAsState()?.value
@@ -109,23 +110,12 @@ fun DevicesScreen(
     val myDevices = account?.devices?.collectAsState()?.value.orEmpty()
     LaunchedEffect(accountMode) { if (accountMode) account?.loadDevices() }
     val pairingState by pairing.state.collectAsState()
-    val spacesState by spaces.state.collectAsState()
     var showPairing by rememberSaveable { mutableStateOf(false) }
-    var spacesStart by rememberSaveable { mutableStateOf<SpacesStart?>(null) } // non-null: the Spaces screen is open
-    var showGuestRoom by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Peer?>(null) }
     var renaming by remember { mutableStateOf<Peer?>(null) }
-    LaunchedEffect(Unit) { vm.refresh(); spaces.refresh() }
+    LaunchedEffect(Unit) { vm.refresh() }
     LaunchedEffect(pairingState) { if (pairingState is PairingUi.Paired) vm.refresh() }
 
-    spacesStart?.let { start ->
-        SpacesScreen(spaces, start, onBack = { spacesStart = null; vm.refresh() }, modifier, settings = serverSettings)
-        return
-    }
-    if (showGuestRoom) {
-        GuestRoomScreen(guestRoom, onBack = { showGuestRoom = false }, modifier)
-        return
-    }
     Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showPairing && !accountMode) {
             PairingFlow(pairing, pairingState) { pairing.restart(); showPairing = false }
@@ -135,6 +125,7 @@ fun DevicesScreen(
                 item { SectionLabel(Messages.MY_DEVICES) }
                 item { MyDevicesList(myDevices, onSignOutDevice = { account?.signOutDevice(it) }) }
             } else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.peers.isEmpty()) item { Text("No paired devices yet.", color = Forge.Muted) }
                 items(state.peers, key = { it.deviceId }) { peer ->
                     ForgeCard {
                         Column(Modifier.weight(1f)) {
@@ -148,25 +139,7 @@ fun DevicesScreen(
                     }
                 }
             }
-            ForgeCard(onClick = { spacesStart = SpacesStart.NONE }) {
-                Column(Modifier.weight(1f)) {
-                    Text("Spaces", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                    val n = spacesState.spaces.size
-                    Text(if (n == 0) "Share with a group of devices" else "$n ${if (n == 1) "space" else "spaces"}", style = MaterialTheme.typography.bodySmall, color = Forge.Muted)
-                }
-            }
-            val room by guestRoom.state.collectAsState()
-            ForgeCard(onClick = { showGuestRoom = true }) {
-                Column(Modifier.weight(1f)) {
-                    Text("Guest room", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                    Text(if (room is GuestRoomUi.Open) "Open" else "Share files with anyone, in their browser", style = MaterialTheme.typography.bodySmall, color = Forge.Muted)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!accountMode) Button(onClick = { pairing.restart(); showPairing = true }, shape = ButtonShape) { Text("Pair a device") }
-                Button(onClick = { spacesStart = SpacesStart.NEW }, shape = ButtonShape) { Text("New space") }
-                Button(onClick = { spacesStart = SpacesStart.JOIN }, shape = ButtonShape) { Text(if (spacesState.serverFeatures) app.mjolnir.client.Messages.JOIN_A_SERVER else "Join a space") }
-            }
+            if (!accountMode) Button(onClick = { pairing.restart(); showPairing = true }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("Pair a device") }
         }
     }
 

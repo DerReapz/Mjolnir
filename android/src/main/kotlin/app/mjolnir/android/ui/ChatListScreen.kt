@@ -46,6 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mjolnir.client.Messages
+import app.mjolnir.client.FriendsTab
+import app.mjolnir.android.ui.shell.MessagesScreen
+import app.mjolnir.android.ui.shell.ServersScreen
 import app.mjolnir.client.Presence
 import app.mjolnir.client.presenceDisplay
 import app.mjolnir.protocol.ChatKind
@@ -61,26 +64,29 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val AvatarUnread = androidx.compose.ui.graphics.Color(0xFF3B2A0E)
-private val MutedBadge = androidx.compose.ui.graphics.Color(0xFF4A4A4A)
 private val OnlineDot = androidx.compose.ui.graphics.Color(0xFF3FB950)
 private val OfflineDot = androidx.compose.ui.graphics.Color(0xFF6E7681)
-private val AvatarIdle = androidx.compose.ui.graphics.Color(0xFF262626)
 private val AwayDot = androidx.compose.ui.graphics.Color(0xFFEAB308)
 
-/** The Chats tab: the list (or Friends), and over it the open chat or its settings. Back steps out one level. */
+/**
+ * The Servers and Messages tabs' chat side: the tab itself ([home]: Messages, else Servers), and over it the open chat or
+ * its settings, or (from Messages) the Friends screen. Back steps out one level.
+ */
 @Composable
 fun ChatsScreen(
-    vm: ChatViewModel, modifier: Modifier = Modifier, voice: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {},
-    friends: FriendsViewModel? = null,
+    vm: ChatViewModel, home: Boolean, spaces: SpacesViewModel, modifier: Modifier = Modifier, voice: VoiceViewModel? = null,
+    onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {}, friends: FriendsViewModel? = null,
+    serverSettings: ServerSettingsViewModel? = null, onHome: () -> Unit = {}, onOpenVoice: () -> Unit = {},
+    inviteRequest: String? = null, onInviteHandled: () -> Unit = {},
 ) {
     val selected by vm.selectedId.collectAsState()
     var settings by rememberSaveable { mutableStateOf(false) }
     var friendsOpen by rememberSaveable { mutableStateOf(false) }
+    var newDirect by rememberSaveable { mutableStateOf(false) }
     val friendFeatures by vm.friendFeatures.collectAsState()
-    LaunchedEffect(Unit) { vm.refresh() }
     LaunchedEffect(selected) { if (selected == null) settings = false }
     LaunchedEffect(friendFeatures) { if (!friendFeatures) friendsOpen = false }
+    LaunchedEffect(home) { if (!home) friendsOpen = false }
     BackHandler(enabled = selected != null || friendsOpen) {
         when {
             settings -> settings = false
@@ -101,189 +107,21 @@ fun ChatsScreen(
                 modifier = modifier,
             )
         }
-        else -> ChatListScreen(vm, modifier, voice, onOpenSettings, onVoiceSettings, friends, onFriends = { friendsOpen = true })
-    }
-}
-
-@Composable
-fun ChatListScreen(
-    vm: ChatViewModel, modifier: Modifier = Modifier, voiceVm: VoiceViewModel? = null, onOpenSettings: () -> Unit = {}, onVoiceSettings: () -> Unit = {},
-    friendsVm: FriendsViewModel? = null, onFriends: () -> Unit = {},
-) {
-    val ui by vm.list.collectAsState()
-    val friends = friendsVm?.ui?.collectAsState()?.value ?: FriendsUi()
-    var newDirect by rememberSaveable { mutableStateOf(false) }
-    val spaces by vm.spaces.collectAsState()
-    val notice by vm.notice.collectAsState()
-    val names by vm.nicknameMap.collectAsState()
-    var creating by rememberSaveable { mutableStateOf(false) }
-    val voice = voiceVm?.ui?.collectAsState()?.value ?: PhoneVoiceUi()
-    var newRoomIn by rememberSaveable { mutableStateOf<String?>(null) }
-    var managing by rememberSaveable { mutableStateOf<String?>(null) }
-    val voiceActions = voiceVm?.let { v ->
-        PhoneVoiceActions(
-            onJoin = v::join, onLeave = v::leave, onMute = v::setMuted, onTalking = v::setTalking, onOpenMic = v::setOpenMic,
-            onNewRoom = { newRoomIn = it }, onManage = { managing = it.id }, onDismissNotice = v::dismissNotice,
-            onDismissMicPrompt = v::dismissMicPrompt, onOpenSettings = { v.dismissMicPrompt(); onOpenSettings() }, onVoiceSettings = onVoiceSettings,
+        home && friends != null -> MessagesScreen(
+            vm, friends, modifier,
+            onRequests = { friends.selectTab(FriendsTab.PENDING); friendsOpen = true },
+            onAddFriend = { friends.selectTab(FriendsTab.ADD_FRIEND); friendsOpen = true },
+            onNewMessage = { newDirect = true },
         )
-    } ?: PhoneVoiceActions()
-    ChatListContent(
-        ui, nameOf = { p -> names[p.deviceId] ?: p.name }, notice = notice, modifier = modifier,
-        onOpen = vm::open, onNewChat = { creating = true },
-        onApprove = vm::approve, onDeny = vm::deny, onJoin = vm::join, onDecline = vm::decline, onDismissNotice = vm::dismissNotice,
-        voice = voice, voiceActions = voiceActions, onToggleCategory = vm::toggleCategory,
-        pendingFriends = friends.pendingCount, onFriends = onFriends, onNewDirect = { newDirect = true },
-    )
-    if (newDirect) NewDirectDialog(friends.allFriends, onStart = { ids, name -> vm.startDirect(ids, name); newDirect = false }, onClose = { newDirect = false })
-    if (creating) NewChatDialog(
-        spaces, onCreate = { space, name, channel -> if (channel) vm.createChannel(space, name) else vm.createChat(space, name); creating = false },
-        canMakeChannel = { vm.canCreateChannels(it.id) }, onClose = { creating = false },
-    )
-    newRoomIn?.let { spaceId ->
-        val spaceName = voice.spaces.firstOrNull { it.id == spaceId }?.name ?: ui.groups.firstOrNull { it.spaceId == spaceId }?.spaceName.orEmpty()
-        NewVoiceRoomDialog(spaceName, onCreate = { name -> voiceVm?.createRoom(spaceId, name); newRoomIn = null }, onClose = { newRoomIn = null })
-    }
-    managing?.let { id ->
-        val room = voice.rooms.values.firstNotNullOfOrNull { list -> list.find { it.id == id } }
-        if (room == null) LaunchedEffect(id) { managing = null } // deleted meanwhile
-        else VoiceRoomDialog(room, onRename = { voiceVm?.renameRoom(room, it) }, onDelete = { voiceVm?.deleteRoom(room) }, onClose = { managing = null })
-    }
-}
-
-/** The list per the `PhoneChatList` mockup: approvals and invitations as cards, the chats grouped by space in 56 dp rows. */
-@Composable
-fun ChatListContent(
-    ui: ChatListUi, nameOf: (Peer) -> String, notice: String?, modifier: Modifier = Modifier,
-    now: () -> Long = System::currentTimeMillis,
-    onOpen: (String) -> Unit = {}, onNewChat: () -> Unit = {},
-    onApprove: (ChatInvite) -> Unit = {}, onDeny: (ChatInvite) -> Unit = {},
-    onJoin: (ChatInvite) -> Unit = {}, onDecline: (ChatInvite) -> Unit = {}, onDismissNotice: () -> Unit = {},
-    voice: PhoneVoiceUi = PhoneVoiceUi(), voiceActions: PhoneVoiceActions = PhoneVoiceActions(),
-    /** A category heading was tapped: collapse or expand it (a relay with servers). */
-    onToggleCategory: (String) -> Unit = {},
-    /** On a relay with friends ([ChatListUi.friends]): the Friends button's badge (requests waiting), and its tap. */
-    pendingFriends: Int = 0, onFriends: () -> Unit = {},
-    /** The Direct messages section's "+": New DM / New group DM. */
-    onNewDirect: () -> Unit = {},
-) {
-    Column(modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("Chats", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-            if (ui.friends) {
-                OutlinedButton(
-                    onClick = onFriends, shape = ButtonShape,
-                    modifier = Modifier.heightIn(min = 44.dp).then(if (pendingFriends > 0) Modifier.semantics { contentDescription = "${Messages.FRIENDS}, $pendingFriends pending" } else Modifier),
-                ) {
-                    Text(Messages.FRIENDS)
-                    if (pendingFriends > 0) {
-                        Text(
-                            pendingFriends.toString(), color = Forge.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(start = 6.dp).background(Forge.Accent, RoundedCornerShape(10.dp)).padding(horizontal = 7.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-            }
-            OutlinedButton(onClick = onNewChat, shape = ButtonShape, modifier = Modifier.heightIn(min = 44.dp)) { Text(Messages.NEW_CHAT_PHONE) }
-        }
-        notice?.let { NoticeBar(it, onDismissNotice) }
-        voice.micPrompt?.let { MicPromptBar(it, voiceActions.onOpenSettings, voiceActions.onDismissMicPrompt) }
-        // Each space once, by name: its chats, then (on a relay with voice) its voice rooms, even with no chat yet.
-        val byId = ui.groups.associateBy { it.spaceId }
-        val spaceIds = if (!voice.supported) ui.groups.map { it.spaceId } else {
-            (ui.groups.map { it.spaceId to it.spaceName } + voice.spaces.map { it.id to it.name })
-                .distinctBy { it.first }.sortedBy { it.second.lowercase() }.map { it.first }
-        }
-        val spaceNames = voice.spaces.associate { it.id to it.name } + ui.groups.associate { it.spaceId to it.spaceName }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            for (invite in ui.approvals) item(key = "approve-${invite.id}") { ApprovalCard(invite, nameOf, onApprove, onDeny) }
-            for (invite in ui.invitations) item(key = "invite-${invite.id}") { InvitationCard(invite, onJoin, onDecline) }
-            if (showNoChatsHint(ui, voice)) {
-                item(key = "empty") {
-                    Text(
-                        "No chats yet. Start one with ${Messages.NEW_CHAT_PHONE}.", color = Forge.Muted, style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                    )
-                }
-            }
-            // DMs and group DMs first, in no space (old private chats moved here too).
-            if (ui.friends) {
-                item(key = "direct-heading") {
-                    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            Messages.DIRECT_MESSAGES.uppercase(), Modifier.weight(1f), color = Forge.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.sp,
-                        )
-                        Box(
-                            Modifier.size(44.dp).clickable(role = Role.Button, onClick = onNewDirect)
-                                .semantics { contentDescription = "${Messages.NEW_DM} or ${Messages.NEW_GROUP_DM.replaceFirstChar(Char::lowercaseChar)}" },
-                            contentAlignment = Alignment.Center,
-                        ) { Text("+", fontSize = 20.sp, color = Forge.Accent) }
-                    }
-                }
-                for (row in ui.direct) item(key = row.chat.id) { ChatRowItem(row, now, onClick = { onOpen(row.chat.id) }) }
-            }
-            for (spaceId in spaceIds) {
-                val group = byId[spaceId] ?: ChatGroup(spaceNames[spaceId].orEmpty(), emptyList(), emptyList(), spaceId)
-                item(key = "space-$spaceId") {
-                    Text(
-                        group.spaceName.uppercase(), color = Forge.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
-                    )
-                }
-                val server = ui.servers[spaceId]
-                if (server != null) {
-                    // A server: its categories (collapsible, remembered on this phone) with their channels and voice rooms.
-                    val rooms = if (voice.supported) voice.rooms[spaceId].orEmpty() else emptyList()
-                    for (entry in serverItems(server, group.channels + group.privateChats, rooms, ui.collapsed)) {
-                        when (entry) {
-                            is ServerItem.Heading -> item(key = "category-${entry.category.id}") { CategoryHeading(entry, onToggleCategory) }
-                            is ServerItem.Chat -> item(key = entry.row.chat.id) { ChatRowItem(entry.row, now, onClick = { onOpen(entry.row.chat.id) }, lockNote = entry.lockNote) }
-                            is ServerItem.Room -> item(key = "room-${entry.room.id}") { VoiceRoomRow(entry.room, voice, nameOf, voiceActions, entry.lockNote) }
-                        }
-                    }
-                    if (voice.supported && spaceId in ui.canCreateIn) item(key = "new-room-$spaceId") { NewVoiceRoomButton(spaceId, voiceActions) }
-                    continue
-                }
-                if (group.channels.isNotEmpty()) {
-                    item(key = "channels-$spaceId") { SectionLabel(Messages.CHANNELS) }
-                    for (row in group.channels) item(key = row.chat.id) { ChatRowItem(row, now, onClick = { onOpen(row.chat.id) }) }
-                }
-                if (group.privateChats.isNotEmpty()) {
-                    item(key = "private-$spaceId") { SectionLabel(Messages.PRIVATE_CHATS) }
-                    for (row in group.privateChats) item(key = row.chat.id) { ChatRowItem(row, now, onClick = { onOpen(row.chat.id) }) }
-                }
-                if (voice.supported) item(key = "voice-$spaceId") { VoiceRoomsSection(spaceId, voice, nameOf, voiceActions) }
-            }
-        }
-        voice.notice?.let { NoticeBar(it, voiceActions.onDismissNotice) }
-        VoicePanel(voice, nameOf, voiceActions)
-    }
-}
-
-/** A server's category heading: `▾ NAME` expanded, `› NAME` collapsed; a tap toggles it. A 🔒 shows the category's own lock. */
-@Composable
-private fun CategoryHeading(heading: ServerItem.Heading, onToggle: (String) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(role = Role.Button) { onToggle(heading.category.id) }
-            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            (if (heading.collapsed) "› " else "▾ ") + heading.category.name.uppercase(), color = Forge.Muted, fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+        else -> ServersScreen(
+            vm, spaces, modifier, voice, friends, serverSettings, onHome = onHome, onOpenVoice = onOpenVoice,
+            onOpenAppSettings = onOpenSettings, onVoiceSettings = onVoiceSettings, inviteRequest = inviteRequest, onInviteHandled = onInviteHandled,
         )
-        heading.lockNote?.let { LockIcon(it) }
     }
-}
-
-/** A space's "Channels" / "Private chats" subsection label; an empty subsection shows none. */
-@Composable
-private fun SectionLabel(text: String) {
-    Text(text, color = Forge.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp))
+    if (newDirect && friends != null) {
+        val all = friends.ui.collectAsState().value.allFriends
+        NewDirectDialog(all, onStart = { ids, name -> vm.startDirect(ids, name); newDirect = false }, onClose = { newDirect = false })
+    }
 }
 
 /** The title a chat row and header show: `# name` for an open channel, the name for a private chat. */
@@ -297,52 +135,9 @@ internal fun NoticeBar(text: String, onDismiss: () -> Unit) {
     }
 }
 
-@Composable
-private fun ChatRowItem(row: ChatRow, now: () -> Long, onClick: () -> Unit, lockNote: String? = null) {
-    val unread = row.unread > 0
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            Modifier.size(40.dp).background(if (unread) AvatarUnread else AvatarIdle, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                row.title.removePrefix("# ").take(1).uppercase(), fontFamily = SpaceGrotesk, fontWeight = FontWeight.Bold,
-                color = if (unread) Forge.Accent else Forge.Text,
-            )
-        }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(row.title, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (lockNote != null) LockIcon(lockNote)
-                if (!row.chat.member) {
-                    Text(
-                        Messages.ADMIN_VIEW, color = Forge.Muted, fontSize = 11.sp, maxLines = 1,
-                        modifier = Modifier.border(1.dp, Forge.Border, RoundedCornerShape(6.dp)).padding(horizontal = 5.dp),
-                    )
-                }
-                Box(Modifier.weight(1f))
-                if (row.mention) Text("@", color = Forge.Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { contentDescription = "Unread mention" })
-                if (row.chat.muted) Text(Messages.MUTED, color = Forge.Muted, fontSize = 11.sp, maxLines = 1)
-                if (unread) {
-                    Text(
-                        row.unread.toString(), color = if (row.chat.muted) Forge.Text else Forge.OnAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.background(if (row.chat.muted) MutedBadge else Forge.Accent, RoundedCornerShape(10.dp)).padding(horizontal = 7.dp, vertical = 1.dp),
-                    )
-                } else row.lastAtEpochMs?.let { Text(listTime(it, now()), color = Forge.Muted, fontSize = 12.sp) }
-            }
-            Text(
-                row.preview, color = if (unread) Forge.Text else Forge.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
 /** `{inviter} wants to add {name} to {chat}` for the owner, with *Approve* / *Deny*. */
 @Composable
-private fun ApprovalCard(invite: ChatInvite, nameOf: (Peer) -> String, onApprove: (ChatInvite) -> Unit, onDeny: (ChatInvite) -> Unit) {
+internal fun ApprovalCard(invite: ChatInvite, nameOf: (Peer) -> String, onApprove: (ChatInvite) -> Unit, onDeny: (ChatInvite) -> Unit) {
     val inviter = nameOf(invite.inviter)
     val invitee = nameOf(invite.invitee)
     val text = buildAnnotatedString {
@@ -357,7 +152,7 @@ private fun ApprovalCard(invite: ChatInvite, nameOf: (Peer) -> String, onApprove
 
 /** `You're invited to {chat}` and its space, with *Join* / *Decline*. */
 @Composable
-private fun InvitationCard(invite: ChatInvite, onJoin: (ChatInvite) -> Unit, onDecline: (ChatInvite) -> Unit) {
+internal fun InvitationCard(invite: ChatInvite, onJoin: (ChatInvite) -> Unit, onDecline: (ChatInvite) -> Unit) {
     val text = buildAnnotatedString {
         val head = Messages.invitedTo(invite.chatName)
         append(head)
@@ -382,7 +177,7 @@ private fun InviteCard(text: androidx.compose.ui.text.AnnotatedString, yes: Stri
     }
 }
 
-/** *New chat*: choose Chat or Channel, pick the space (when there are several) and name it (a channel has just a name). */
+/** *New chat*: choose Chat or Channel, pick the server (when there are several) and name it (a channel has just a name). */
 @Composable
 fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Unit, onClose: () -> Unit, canMakeChannel: (Space) -> Boolean = { true }) {
     var chosenChannel by rememberSaveable { mutableStateOf(false) }
@@ -399,7 +194,7 @@ fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Uni
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (spaces.isEmpty()) {
-                    Text("Chats live in a space. Join or create a space on the Devices tab first.", color = Forge.Muted)
+                    Text(Messages.NO_SERVER_FOR_CHAT, color = Forge.Muted)
                 } else {
                     if (channelAllowed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         for ((label, isChannel) in listOf("Chat" to false, "Channel" to true)) {
@@ -413,7 +208,7 @@ fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Uni
                         }
                     }
                     if (spaces.size > 1) {
-                        Text("Space", color = Forge.Muted, style = MaterialTheme.typography.labelMedium)
+                        Text(Messages.SERVER, color = Forge.Muted, style = MaterialTheme.typography.labelMedium)
                         for (space in spaces) {
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(space.id == picked?.id, role = Role.RadioButton) { pickedId = space.id },

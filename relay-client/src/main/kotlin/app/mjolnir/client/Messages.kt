@@ -730,6 +730,51 @@ object Messages {
     fun waitingForAdmin(name: String) = "Waiting for $name to accept…"
     /** A private chat's line in its settings. */
     fun privateChatNote(server: String) = "$server · private chat · only members and the server admin can see it"
+
+    // ---- The phone's layout (stage 3): bottom navigation, Servers, Messages, Send, You, the voice screen ----
+    const val SERVERS = "Servers"
+    const val MESSAGES = "Messages"
+    const val SEND = "Send"
+    const val YOU = "You"
+    const val RECEIVED = "Received"
+    const val DEVICES = "Devices"
+    const val GUEST_ROOM = "Guest room"
+    const val ABOUT = "About"
+    /** You's row with flick sensitivity and large files. */
+    const val SEND_SETTINGS = "Send settings"
+    const val FRIEND_REQUESTS = "Friend requests"
+    const val ADD_A_FRIEND = "Add a friend"
+    const val BACK = "Back"
+    const val NO_MESSAGES_YET = "No messages yet"
+    /** The Friend requests card's line: who asks (the first, and how many more). */
+    fun friendRequestsLine(first: String, more: Int) = if (more <= 0) wantsToBeFriends(first) else "$first and $more more want to be friends"
+    /** A DM's last line when it is this person's own message. */
+    fun youSaid(text: String) = "You: $text"
+    /** A DM row's corner after a missed call: "Missed call · 18:40". */
+    fun missedCallAt(time: String) = "$MISSED_CALL · $time"
+    /** The voice screen's back button: leaving the screen keeps the call. */
+    fun backKeepsVoice(place: String) = "Back to $place, voice keeps going"
+    /** The voice screen's invite button. */
+    fun inviteTo(room: String) = "Invite to $room"
+    /** Under the room's name on the voice screen: "Home Test · 3 of 8". */
+    fun roomOccupancy(place: String, n: Int, max: Int) = "$place · $n of ${if (max > 0) max else 8}"
+    const val SOUND = "Sound"
+    const val CHANGE = "Change"
+    const val HEADSET = "Headset"
+    const val PHONE_EARPIECE = "Phone"
+    /** Under the voice screen's buttons. */
+    fun voiceModeHint(openMic: Boolean) = "${if (openMic) OPEN_MIC else PUSH_TO_TALK} · voice keeps going with the screen off"
+    /** The open chat's tile on the voice screen ("Lounge chat"). */
+    fun roomChat(room: String) = "$room chat"
+    const val OPEN_CHAT = "Open chat"
+    /** An invite code panel's countdown and its end. */
+    fun expiresIn(time: String) = "Expires in $time"
+    const val CODE_EXPIRED = "The code expired."
+    const val GET_A_NEW_CODE = "Get a new code"
+    /** A server member's row on an old relay: what the device is, and the admin mark. */
+    fun deviceKindLine(kind: String, admin: Boolean) = if (admin) "$kind · admin" else kind
+    /** Joined with the old code flow (device mode, or a relay below protocol 3). */
+    const val JOINED_SEND_HINT = "You can now send to the devices in it."
 }
 
 /**

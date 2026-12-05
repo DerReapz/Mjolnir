@@ -281,7 +281,7 @@ class SpacesViewModel(
             when (outcome) {
                 is ClaimOutcome.Paired -> {
                     quietly { fetch() }
-                    val name = claimed?.name ?: _state.value.spaces.find { it.adminId == outcome.peer.deviceId }?.name ?: "the space"
+                    val name = claimed?.name ?: _state.value.spaces.find { it.adminId == outcome.peer.deviceId }?.name ?: "the server"
                     _state.update { it.copy(join = JoinUi.Joined(name)) }
                     afterChange()
                 }
@@ -309,15 +309,15 @@ class SpacesViewModel(
 
     fun dismissJoin() { if (joinJob?.isActive != true) _state.update { it.copy(join = JoinUi.Idle) } }
 
-    fun askDelete(space: Space) = ask("Delete ${space.name}?", "Delete space", SpaceAction.Delete(space.id))
-    fun askLeave(space: Space) = ask("Leave ${space.name}?", "Leave space", SpaceAction.Leave(space.id))
-    fun askTakeOver(space: Space) = ask("Take over ${space.name}?", "Take over as admin", SpaceAction.TakeOver(space.id))
+    fun askDelete(space: Space) = ask(Messages.deleteServerConfirm(space.name), Messages.DELETE_SERVER, SpaceAction.Delete(space.id))
+    fun askLeave(space: Space) = ask(Messages.leaveServerConfirm(space.name), Messages.LEAVE_SERVER, SpaceAction.Leave(space.id))
+    fun askTakeOver(space: Space) = ask(Messages.takeOverConfirm(space.name), Messages.TAKE_OVER_AS_ADMIN, SpaceAction.TakeOver(space.id))
     fun askRemove(space: Space, member: Peer) =
-        ask("Remove ${_state.value.nameOf(member)} from ${space.name}?", "Remove", SpaceAction.Remove(space.id, member.deviceId))
+        ask(Messages.removeConfirm(_state.value.nameOf(member), space.name), Messages.REMOVE, SpaceAction.Remove(space.id, member.deviceId))
     fun askKick(space: Space, member: Peer) =
         ask(Messages.kickConfirm(_state.value.nameOf(member), space.name), Messages.KICK, SpaceAction.Remove(space.id, member.deviceId))
     fun askMakeAdmin(space: Space, member: Peer) =
-        ask("Make ${_state.value.nameOf(member)} admin of ${space.name}?", "Make admin", SpaceAction.MakeAdmin(space.id, member.deviceId))
+        ask(Messages.makeAdminConfirm(_state.value.nameOf(member), space.name), Messages.MAKE_ADMIN, SpaceAction.MakeAdmin(space.id, member.deviceId))
 
     fun dismissConfirm() = _state.update { it.copy(confirm = null) }
 

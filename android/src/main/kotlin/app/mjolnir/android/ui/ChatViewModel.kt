@@ -180,6 +180,7 @@ private const val DOWNLOADS = "Downloads"
 private const val SHARE_KEEP_MS = 60 * 60 * 1000L
 private const val KEY_CHAT = "chat"
 private const val KEY_EDITING = "editing"
+private const val KEY_SERVER = "server"
 private fun draftKey(chatId: String) = "draft/$chatId"
 private fun stashKey(chatId: String) = "stash/$chatId"
 private fun picksKey(chatId: String) = "picks/$chatId"
@@ -244,6 +245,21 @@ class ChatViewModel(
 
     val selectedId: StateFlow<String?> = savedState.getStateFlow<String?>(KEY_CHAT, null)
 
+    /** The server the Servers tab shows (null: the first); kept across a rotation. */
+    val selectedServer: StateFlow<String?> = savedState.getStateFlow<String?>(KEY_SERVER, null)
+
+    /** Shows [spaceId]'s channels on the Servers tab. */
+    fun selectServer(spaceId: String) { savedState[KEY_SERVER] = spaceId }
+
+    /** The members of [chatId] as last synced (a DM's other person, a group DM's count); empty before a sync. */
+    fun membersOf(chatId: String): List<Peer> = controller.members(chatId).value
+
+    /** Whether [chatId] is a DM or group DM (Messages), as last listed; false when unknown. */
+    fun isDirectChat(chatId: String): Boolean = controller.chats.value.firstOrNull { it.id == chatId }?.let(::isDirect) == true
+
+    /** The server of [chatId], as last listed. */
+    fun spaceIdOf(chatId: String): String? = controller.chats.value.firstOrNull { it.id == chatId }?.spaceId?.ifEmpty { null }
+
     /** The id of the message being edited, if any. */
     val editingId: StateFlow<String?> = savedState.getStateFlow<String?>(KEY_EDITING, null)
 
@@ -256,7 +272,7 @@ class ChatViewModel(
         val rows = chats.map { chat ->
             val last = chat.lastMessage
             val preview = when {
-                last == null -> "No messages yet"
+                last == null -> Messages.NO_MESSAGES_YET
                 last.event != null -> Messages.systemLine(last, self) { id -> peerName(id, chat, names) }
                 else -> "${nameOf(last.author)}: ${Messages.messagePreview(last)}"
             }

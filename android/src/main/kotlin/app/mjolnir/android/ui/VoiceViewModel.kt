@@ -184,6 +184,8 @@ class VoiceViewModel(
 
     fun leave() = controller.leave()
     fun setMuted(muted: Boolean) = controller.setMuted(muted)
+    /** Deafen on the voice screen: hears nothing and the mic mutes; undeafening puts the mic back as it was. */
+    fun setDeafened(deafened: Boolean) = controller.setDeafened(deafened)
     fun setTalking(talking: Boolean) = controller.setTalking(talking)
     fun setOpenMic(openMic: Boolean) = controller.setOpenMic(openMic)
 

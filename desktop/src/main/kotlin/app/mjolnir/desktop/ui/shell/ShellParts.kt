@@ -71,16 +71,7 @@ internal fun shellText(size: Int, color: Color = Forge.text, family: FontFamily 
  * "Home Test" → "HT", "Devilz Reapz" → "DR", "Office-PC" → "OP": the first letters of the first two words. A one-word name gives
  * [oneWord] letters: a server's icon "W" (Work), a person's avatar "AN" (Andrea), as on the artboards.
  */
-internal fun initials(name: String, oneWord: Int = 2): String {
-    val words = name.trim().split(Regex("[\\s_-]+")).filter { w -> w.any { it.isLetterOrDigit() } }
-    if (words.size == 1) {
-        val word = words[0].filter { it.isLetterOrDigit() }
-        // "BigPc" → "BP": a capital inside one word starts its second part.
-        val inner = word.drop(1).firstOrNull { it.isUpperCase() }
-        return (if (inner != null && oneWord > 1) "${word.first()}$inner" else word.take(oneWord)).uppercase().ifEmpty { "?" }
-    }
-    return words.take(2).mapNotNull { w -> w.firstOrNull { it.isLetterOrDigit() } }.joinToString("").uppercase().ifEmpty { "?" }
-}
+internal fun initials(name: String, oneWord: Int = 2): String = app.mjolnir.client.initials(name, oneWord)
 
 /** The avatar colours of [id]: the same person or server always gets the same pair ([Forge.avatars]). */
 internal fun avatarColors(id: String): Pair<Color, Color> = Forge.avatars[Math.floorMod(id.hashCode(), Forge.avatars.size)]

@@ -45,6 +45,7 @@ import app.mjolnir.client.RelayApi
 import app.mjolnir.client.RelayErrorKind
 import app.mjolnir.client.RelayException
 import app.mjolnir.client.RelayUrls
+import app.mjolnir.android.ui.shell.SettingsPart
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -153,6 +154,13 @@ fun SettingsScreen(
     onCheckUpdates: () -> Unit = {},
     /** Privacy → Blocked, with Unblock (a relay with friends). */
     friends: FriendsViewModel? = null,
+    /** The parts shown: one of You's pages ([YouItem.parts]); everything by default. */
+    parts: Set<SettingsPart> = SettingsPart.entries.toSet(),
+    /** The page's title and its back button (You's pages); none by default. */
+    title: String? = null,
+    onBack: (() -> Unit)? = null,
+    /** The app's version (About). */
+    version: String? = null,
 ) {
     var licences by rememberSaveable { mutableStateOf(false) }
     if (licences) {
@@ -173,9 +181,11 @@ fun SettingsScreen(
     LaunchedEffect(focusVoice, voiceTop) { if (focusVoice && voiceTop >= 0) scroll.scrollTo(voiceTop) }
 
     Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (title != null || onBack != null) PageHeader(title.orEmpty(), onBack)
         state.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-        account?.let { AccountSection(it) }
+        if (SettingsPart.ACCOUNT in parts) account?.let { AccountSection(it) }
+        if (SettingsPart.RELAY in parts) {
 
         OutlinedTextField(
             shape = FieldShape,
@@ -188,6 +198,8 @@ fun SettingsScreen(
             singleLine = true,
         )
         if (urlChanged) Button(onClick = { vm.changeRelayUrl(url) }, shape = ButtonShape) { Text("Change relay") }
+        }
+        if (SettingsPart.DEVICE_NAME in parts) {
 
         OutlinedTextField(
             shape = FieldShape,
@@ -200,14 +212,18 @@ fun SettingsScreen(
             singleLine = true,
         )
         if (nameValid && name.trim() != config.deviceName) Button(onClick = { vm.rename(name) }, shape = ButtonShape) { Text("Save name") }
+        }
 
+        if (SettingsPart.FLICK in parts) {
         SectionLabel("Flick sensitivity")
         Choices(
             options = listOf(Sensitivity.LOW to "Low", Sensitivity.MEDIUM to "Medium", Sensitivity.HIGH to "High"),
             selected = config.sensitivity,
             onSelect = vm::setSensitivity,
         )
+        }
 
+        if (SettingsPart.LARGE_FILES in parts) {
         SectionLabel("Large files (over ${config.largeFileThresholdMb} MB)")
         Choices(
             options = listOf(LargeFilePolicy.WAIT_FOR_WIFI to "Wait for Wi-Fi", LargeFilePolicy.USE_MOBILE_DATA to "Use mobile data"),
@@ -215,20 +231,24 @@ fun SettingsScreen(
             onSelect = vm::setPolicy,
         )
         Choices(options = THRESHOLDS.map { it to "$it" }, selected = config.largeFileThresholdMb, onSelect = vm::setThreshold)
+        }
 
-        VoiceSettingsSection(voiceVm, Modifier.onGloballyPositioned { voiceTop = it.positionInParent().y.roundToInt() })
+        if (SettingsPart.VOICE in parts) VoiceSettingsSection(voiceVm, Modifier.onGloballyPositioned { voiceTop = it.positionInParent().y.roundToInt() })
 
-        friends?.let { f ->
+        if (SettingsPart.BLOCKED in parts) friends?.let { f ->
             val friendsUi by f.ui.collectAsState()
             LaunchedEffect(friendsUi.enabled) { if (friendsUi.enabled) f.refresh() }
             BlockedSection(friendsUi, onUnblock = f::unblock)
         }
 
-        SectionLabel("About")
-        val checking = updateCheck == Messages.CHECKING_FOR_UPDATES
-        OutlinedButton(onClick = onCheckUpdates, enabled = !checking, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CHECK_FOR_UPDATES) }
-        updateCheck?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        OutlinedButton(onClick = { licences = true }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(OPEN_SOURCE_LICENCES) }
+        if (SettingsPart.UPDATES in parts || SettingsPart.LICENCES in parts) SectionLabel(Messages.ABOUT)
+        version?.let { if (SettingsPart.LICENCES in parts) Text("Mjolnir $it", color = Forge.Muted) }
+        if (SettingsPart.UPDATES in parts || SettingsPart.LICENCES in parts) {
+            val checking = updateCheck == Messages.CHECKING_FOR_UPDATES
+            OutlinedButton(onClick = onCheckUpdates, enabled = !checking, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CHECK_FOR_UPDATES) }
+            updateCheck?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        if (SettingsPart.LICENCES in parts) OutlinedButton(onClick = { licences = true }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(OPEN_SOURCE_LICENCES) }
     }
 }
 
@@ -244,5 +264,14 @@ internal fun <T> Choices(options: List<Pair<T, String>>, selected: T, onSelect: 
                 Text(label, Modifier.padding(start = 8.dp))
             }
         }
+    }
+}
+
+/** A You page's header: Back and the page's title. */
+@Composable
+internal fun PageHeader(title: String, onBack: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (onBack != null) app.mjolnir.android.ui.shell.RoundIconButton(app.mjolnir.android.ui.shell.ShellIcons.back, Messages.BACK, onBack)
+        Text(title, style = MaterialTheme.typography.titleLarge)
     }
 }

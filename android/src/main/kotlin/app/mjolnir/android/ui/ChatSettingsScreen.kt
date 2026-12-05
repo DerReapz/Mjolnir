@@ -102,7 +102,7 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
                 current.kind == ChatKind.DM -> Messages.DIRECT_MESSAGE
                 current.kind == ChatKind.GROUP_DM -> "Group DM · ${members.size} ${if (members.size == 1) "member" else "members"}"
                 channel -> Messages.channelHint(current.spaceName)
-                else -> "${current.spaceName} · private chat · only members and the space admin can see it"
+                else -> Messages.privateChatNote(current.spaceName)
             },
             color = Forge.Muted, fontSize = 12.sp,
         )

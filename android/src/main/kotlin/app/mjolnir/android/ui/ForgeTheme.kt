@@ -41,6 +41,31 @@ object Forge {
     val OnAccent = Color(0xFF141414)
     val AccentGlow = Color(0x21F5A524) // 13% alpha
     val Error = Color(0xFFFF8A80)
+
+    // The layout (PhoneServer / PhoneHome / PhoneVoice artboards; the same values as the PC's tokens).
+    /** The server rail and the voice screen, darkest. */
+    val Rail = Color(0xFF0F0F0F)
+    /** The channel column and the bottom navigation. */
+    val Column = Color(0xFF171717)
+    /** Round icon buttons and a selected row. */
+    val Selected = Color(0xFF262626)
+    /** The dashed outline of "+" and *Members · n online*. */
+    val Dashed = Color(0xFF4A4A4A)
+    /** Presence: online (and the speaking ring, Add a friend), away. */
+    val Online = Color(0xFF4ADE80)
+    val Away = Color(0xFFFBBF24)
+    /** Unread counts on the rail, the tabs and DMs. */
+    val Unread = Color(0xFFEF4444)
+    val OnUnread = Color(0xFFFFFFFF)
+    /** Danger ink (muted, decline) and the Leave voice button's fill. */
+    val Danger = Color(0xFFF87171)
+    val DangerFill = Color(0xFFDC2626)
+    /** Avatar and server-icon pairs (fill, ink), picked per id so a person or server keeps theirs. */
+    val Avatars = listOf(
+        Color(0xFF3B2A0E) to Accent,
+        Color(0xFF2A2133) to Color(0xFFE9D5FF),
+        Color(0xFF12263A) to Color(0xFFBAE6FD),
+    )
 }
 
 @OptIn(ExperimentalTextApi::class)

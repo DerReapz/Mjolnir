@@ -49,7 +49,7 @@ fun shareLinkIntent(link: String): Intent =
 
 /** The Guest room screen, opened from Devices. */
 @Composable
-fun GuestRoomScreen(vm: GuestRoomViewModel, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun GuestRoomScreen(vm: GuestRoomViewModel, onBack: (() -> Unit)?, modifier: Modifier = Modifier) {
     val ui by vm.state.collectAsState()
     val exchanged by vm.exchanged.collectAsState()
     LaunchedEffect(Unit) { vm.restore() }
@@ -58,13 +58,13 @@ fun GuestRoomScreen(vm: GuestRoomViewModel, onBack: () -> Unit, modifier: Modifi
 
 @Composable
 fun GuestRoomContent(
-    ui: GuestRoomUi, exchanged: List<Exchanged>, onOpen: () -> Unit, onEnd: () -> Unit, onBack: () -> Unit,
+    ui: GuestRoomUi, exchanged: List<Exchanged>, onOpen: () -> Unit, onEnd: () -> Unit, onBack: (() -> Unit)?,
     modifier: Modifier = Modifier, clock: () -> Long = System::currentTimeMillis,
 ) {
     Column(modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Guest room", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back") }
+            if (onBack != null) TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back") }
         }
         val open = ui as? GuestRoomUi.Open
         if (open == null) {

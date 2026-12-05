@@ -522,7 +522,7 @@ private fun AdminBanner(onJoin: () -> Unit) {
         Modifier.fillMaxWidth().background(Forge.SurfaceAlt).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("You see this chat as the space admin. Join to write in it.", Modifier.weight(1f), color = Forge.Muted, fontSize = 13.sp)
+        Text(Messages.ADMIN_VIEW_JOIN, Modifier.weight(1f), color = Forge.Muted, fontSize = 13.sp)
         Button(onClick = onJoin, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.JOIN, fontWeight = FontWeight.SemiBold) }
     }
 }
