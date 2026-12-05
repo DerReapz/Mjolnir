@@ -126,6 +126,7 @@ fun ServersScreen(
     var joining by rememberSaveable { mutableStateOf(false) }
     var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
     var newChatIn by rememberSaveable { mutableStateOf<String?>(null) }
+    var newChannelVoice by rememberSaveable { mutableStateOf(false) } // the New channel dialog opens on Voice channel
     var newRoomIn by rememberSaveable { mutableStateOf<String?>(null) }
     var managing by rememberSaveable { mutableStateOf<String?>(null) }
     var membersOpen by rememberSaveable { mutableStateOf(false) }
@@ -173,8 +174,8 @@ fun ServersScreen(
                     when (action) {
                         ServerAction.SETTINGS -> { settingsTab = null; settingsFor = space.id }
                         ServerAction.INVITE -> invite(space)
-                        ServerAction.NEW_CHAT -> newChatIn = space.id
-                        ServerAction.NEW_VOICE_ROOM -> newRoomIn = space.id
+                        ServerAction.NEW_CHAT, ServerAction.NEW_TEXT_CHANNEL -> { newChannelVoice = false; newChatIn = space.id }
+                        ServerAction.NEW_VOICE_CHANNEL -> if (spacesUi.serverFeatures) { newChannelVoice = true; newChatIn = space.id } else newRoomIn = space.id
                         ServerAction.RENAME -> renamingId = space.id
                         ServerAction.DELETE -> spacesVm.askDelete(space)
                         ServerAction.LEAVE -> spacesVm.askLeave(space)
@@ -191,7 +192,7 @@ fun ServersScreen(
                 space, list, spacesUi.pinResetNotices(space), voice, voiceActions, nameOf, chatVm,
                 knownNames = spaces.mapTo(HashSet()) { it.name },
                 membersTitle = spacesUi.membersTitle(space), onMembers = { membersOpen = true },
-                onNewRoom = { newRoomIn = space.id },
+                onNewRoom = { if (spacesUi.serverFeatures) { newChannelVoice = true; newChatIn = space.id } else newRoomIn = space.id },
             )
         }
     }
@@ -212,6 +213,8 @@ fun ServersScreen(
         NewChatDialog(
             s, onCreate = { sp, name, channel -> if (channel) chatVm.createChannel(sp, name) else chatVm.createChat(sp, name); newChatIn = null },
             canMakeChannel = { chatVm.canCreateChannels(it.id) }, onClose = { newChatIn = null },
+            channelsOnly = spacesUi.serverFeatures, voiceFirst = newChannelVoice,
+            onCreateVoice = if (voice.supported && voiceVm != null) ({ sp, name -> voiceVm.createRoom(sp.id, name); newChatIn = null }) else null,
         )
     }
     newRoomIn?.let { id ->
@@ -358,11 +361,11 @@ private fun ChannelList(
             }
         }
         if (rows.isEmpty() && rooms.isEmpty()) item(key = "empty") {
-            Text(Messages.noChatsYet(Messages.NEW_CHAT_PHONE), color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+            Text(if (server != null) Messages.noChannelsYet(space.id in list.canCreateIn) else Messages.noChatsYet(Messages.NEW_CHAT_PHONE), color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
         }
         if (voice.supported && (server == null || space.id in list.canCreateIn)) item(key = "new-room") {
             Text(
-                Messages.NEW_VOICE_ROOM, color = Forge.Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                Messages.NEW_VOICE_CHANNEL, color = Forge.Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onNewRoom).padding(horizontal = 10.dp, vertical = 12.dp),
             )
         }

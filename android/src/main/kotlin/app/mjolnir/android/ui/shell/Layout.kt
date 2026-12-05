@@ -83,8 +83,10 @@ fun pickServer(spaces: List<Space>, chosen: String?): String? =
 enum class ServerAction(val label: String) {
     SETTINGS(Messages.SERVER_SETTINGS),
     INVITE(Messages.INVITE_PEOPLE),
-    NEW_CHAT(Messages.NEW_CHAT_IN_SERVER),
-    NEW_VOICE_ROOM(Messages.NEW_VOICE_ROOM),
+    /** An older relay's space only: a server holds no private chats. */
+    NEW_CHAT(Messages.NEW_CHAT_PHONE),
+    NEW_TEXT_CHANNEL(Messages.NEW_TEXT_CHANNEL),
+    NEW_VOICE_CHANNEL(Messages.NEW_VOICE_CHANNEL),
     RENAME(Messages.RENAME_SERVER),
     DELETE(Messages.DELETE_SERVER),
     LEAVE(Messages.LEAVE_SERVER),
@@ -93,16 +95,16 @@ enum class ServerAction(val label: String) {
 
 /**
  * The server menu, by right: Server settings (a relay with servers, with a tab to show), Invite people (an invite link
- * with Create invites; below protocol 3 the admin's code), New chat, New voice room (a relay with voice; on a server with
- * Manage channels), then Rename and Delete for the admin, Leave (and Take over once the admin is silent) for a member.
+ * with Create invites; below protocol 3 the admin's code), New text channel (with Manage channels; New chat below
+ * protocol 3, whose spaces still have private chats), New voice channel (a relay with voice; on a server with Manage channels), then Rename and Delete for the admin, Leave (and Take over once the admin is silent) for a member.
  */
 fun serverActions(space: Space, ui: SpacesUi, canCreateChannels: Boolean, voiceSupported: Boolean): List<ServerAction> {
     val admin = space.adminId == ui.selfId
     return buildList {
         if (ui.canOpenSettings(space)) add(ServerAction.SETTINGS)
         if (ui.canInviteByLink(space) || (!ui.serverFeatures && admin)) add(ServerAction.INVITE)
-        add(ServerAction.NEW_CHAT)
-        if (voiceSupported && (!ui.serverFeatures || canCreateChannels)) add(ServerAction.NEW_VOICE_ROOM)
+        if (!ui.serverFeatures) add(ServerAction.NEW_CHAT) else if (canCreateChannels) add(ServerAction.NEW_TEXT_CHANNEL)
+        if (voiceSupported && (!ui.serverFeatures || canCreateChannels)) add(ServerAction.NEW_VOICE_CHANNEL)
         if (admin) {
             add(ServerAction.RENAME)
             add(ServerAction.DELETE)

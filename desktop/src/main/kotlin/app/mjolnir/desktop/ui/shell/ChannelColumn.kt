@@ -91,8 +91,10 @@ internal fun serverMenu(server: Space, ui: ChatsUi, actions: ChatsActions, open:
     return buildList {
         if (ui.servers && serverSettingsTabs(server, self).isNotEmpty()) add(MenuEntry(Messages.SERVER_SETTINGS) { open.onSpaceDialog(SpaceDialog.Settings(server)) })
         if (canInviteTo(server, self, ui.servers)) add(MenuEntry(Messages.INVITE_PEOPLE) { invite(server, ui, actions, open) })
-        add(MenuEntry(Messages.NEW_CHAT_PC) { open.onNewChat(server, null) })
-        if (ui.voice.supported && (!ui.servers || Permissions.canCreateChannels(server, self))) add(MenuEntry(Messages.NEW_VOICE_ROOM) { open.onNewRoom(server) })
+        // A server holds text and voice channels only, made with Manage channels; an older relay's space still has New chat….
+        if (!ui.servers) add(MenuEntry(Messages.NEW_CHAT_PC) { open.onNewChat(server, null) })
+        else if (Permissions.canCreateChannels(server, self)) add(MenuEntry(Messages.NEW_TEXT_CHANNEL) { open.onNewChat(server, null) })
+        if (ui.voice.supported && (!ui.servers || Permissions.canCreateChannels(server, self))) add(MenuEntry(Messages.NEW_VOICE_CHANNEL) { open.onNewRoom(server) })
         if (isAdmin) {
             add(MenuEntry(Messages.RENAME_SERVER) { open.onSpaceDialog(SpaceDialog.Rename(server)) })
             add(MenuEntry(Messages.DELETE_SERVER, danger = true) { confirm(Messages.deleteServerConfirm(server.name), Messages.DELETE_SERVER) { actions.spaces.onDelete(server) } })

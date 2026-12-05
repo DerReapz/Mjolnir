@@ -63,7 +63,6 @@ sealed interface SpaceDialog {
     data class Rename(val space: Space) : SpaceDialog
     /** Before servers: the admin's invite code for [space], with its countdown. */
     data class InviteCode(val space: Space) : SpaceDialog
-    data class NewChat(val space: Space) : SpaceDialog
     /** The admin's *Reset PIN…* for [member]: the confirmation, with the temporary PIN to give them. */
     data class ResetPin(val space: Space, val member: Peer, val name: String) : SpaceDialog
     /** A destructive or far-reaching action waits for a yes: [title] asks, [confirmLabel] is the button that does it. */
@@ -124,7 +123,6 @@ fun SpaceDialogHost(
         )
         SpaceDialog.JoinServer -> JoinServerDialog(join, actions, onClose)
         is SpaceDialog.Settings -> settings(dialog, onClose)
-        is SpaceDialog.NewChat -> NameDialog("New chat in ${dialog.space.name}", "", "Create", onClose, placeholder = "Holiday planning") { actions.onCreateChat(dialog.space, it); onClose() }
         SpaceDialog.New -> NameDialog(Messages.NEW_SERVER, "", "Create", onClose) { actions.onCreate(it); onClose() }
         is SpaceDialog.Rename -> NameDialog(Messages.RENAME_SERVER, dialog.space.name, "Save", onClose) { actions.onRename(dialog.space, it); onClose() }
         is SpaceDialog.InviteCode -> ForgeModal(onDismiss = { actions.onDismissInvite(); onClose() }) {

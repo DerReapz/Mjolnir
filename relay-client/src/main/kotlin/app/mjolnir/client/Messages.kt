@@ -139,8 +139,18 @@ object Messages {
     const val DELETE_CHAT = "Delete chat"
     const val CHANNELS = "Channels"
     const val PRIVATE_CHATS = "Private chats"
+    // A server holds text channels and voice channels only (no private chats): its menus and settings name them so.
+    const val TEXT_CHANNEL = "Text channel"
+    const val VOICE_CHANNEL = "Voice channel"
+    const val NEW_TEXT_CHANNEL = "New text channel"
+    /** The server's *New channel* dialog: [TEXT_CHANNEL] or [VOICE_CHANNEL], and a name. */
     const val NEW_CHANNEL = "New channel"
     const val CHANNEL_NAME = "Channel name"
+    const val TEXT_CHANNEL_NAME = "Text channel name"
+    /** A server with no channels yet; [canCreate]: this person has *New text channel* in its menu. */
+    fun noChannelsYet(canCreate: Boolean) = if (canCreate) "No channels yet. Start one with $NEW_TEXT_CHANNEL in the server menu." else "No channels yet."
+    /** An older relay's space (no servers yet): *Chat* (private) or [TEXT_CHANNEL] in its *New chat* dialog. */
+    const val CHAT_CHOICE = "Chat"
     const val MUTE = "Mute"
     const val UNMUTE = "Unmute"
     const val MUTED = "Muted"
@@ -467,8 +477,8 @@ object Messages {
     const val PUSH_TO_TALK = "Push to talk"
     const val OPEN_MIC = "Open mic"
     const val HOLD_TO_TALK = "Hold ` to talk"
-    const val NEW_VOICE_ROOM = "New voice room"
-    const val VOICE_ROOM_NAME = "Voice room name"
+    const val NEW_VOICE_CHANNEL = "New voice channel"
+    const val VOICE_CHANNEL_NAME = "Voice channel name"
     const val RECONNECTING = "Reconnecting…"
     const val USE_HEADPHONES = "Use headphones to avoid echo"
     const val MIC_PERMISSION = "Mjolnir needs the microphone for voice rooms."
@@ -602,7 +612,7 @@ object Messages {
         }
     }
 
-    const val CATEGORY_NOT_EMPTY = "Move or delete this category's channels and voice rooms first."
+    const val CATEGORY_NOT_EMPTY = "Move or delete this category's text and voice channels first."
     const val TOO_MANY_ROLES = "A server can have at most 25 roles."
     const val TOO_MANY_INVITES = "A server can have at most 50 active invite links. Revoke one first."
     const val MISSING_PERMISSION = "You don't have permission to do that."
@@ -688,14 +698,13 @@ object Messages {
     const val REMOVE = "Remove"
     const val INVITE_PEOPLE = "Invite people"
     const val SERVER_MENU = "Server menu"
-    const val NEW_CHAT_IN_SERVER = "New chat"
     fun deleteServerConfirm(server: String) = "Delete $server?"
     fun leaveServerConfirm(server: String) = "Leave $server?"
     fun takeOverConfirm(server: String) = "Take over $server?"
     fun makeAdminConfirm(name: String, server: String) = "Make $name admin of $server?"
     fun removeConfirm(name: String, server: String) = "Remove $name from $server?"
     /** The "+" by a category heading. */
-    fun addChannelTo(category: String) = "Add a channel to $category"
+    fun addChannelTo(category: String) = "Add a text channel to $category"
     /** A voice room's count beside its name, "3/8". */
     fun voiceCount(n: Int, max: Int) = "$n/${if (max > 0) max else 8}"
     /** "Lounge · Home Test": a voice room and its server. */

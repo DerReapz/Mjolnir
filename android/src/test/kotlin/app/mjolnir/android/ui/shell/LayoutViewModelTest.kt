@@ -88,12 +88,13 @@ class LayoutViewModelTest {
         val ui = SpacesUi(spaces = listOf(home, dnd), selfId = me.deviceId, serverFeatures = true)
         val mine = serverActions(home, ui, canCreateChannels = true, voiceSupported = true)
         assertEquals(
-            listOf(ServerAction.SETTINGS, ServerAction.INVITE, ServerAction.NEW_CHAT, ServerAction.NEW_VOICE_ROOM, ServerAction.RENAME, ServerAction.DELETE),
+            listOf(ServerAction.SETTINGS, ServerAction.INVITE, ServerAction.NEW_TEXT_CHANNEL, ServerAction.NEW_VOICE_CHANNEL, ServerAction.RENAME, ServerAction.DELETE),
             mine,
         )
-        assertEquals(listOf("Server settings", "Invite people", "New chat", "New voice room", "Rename server", "Delete server"), mine.map { it.label })
+        assertEquals(listOf("Server settings", "Invite people", "New text channel", "New voice channel", "Rename server", "Delete server"), mine.map { it.label })
+        // Servers have no private chats: without Manage channels there is nothing to create, and never a New chat.
         val theirs = serverActions(dnd.copy(adminSilent = true), ui, canCreateChannels = false, voiceSupported = true)
-        assertEquals(listOf(ServerAction.NEW_CHAT, ServerAction.LEAVE, ServerAction.TAKE_OVER), theirs)
+        assertEquals(listOf(ServerAction.LEAVE, ServerAction.TAKE_OVER), theirs)
         assertEquals("Leave server", ServerAction.LEAVE.label)
     }
 
@@ -114,7 +115,8 @@ class LayoutViewModelTest {
         // The voice screen's header and sound line.
         assertEquals("Home Test · 3 of 8", voiceScreenSubtitle("Home Test", 3, 8))
         // The empty states' copy (shared Messages), saying where to start one.
-        assertEquals("No chats yet. Start one with New chat in the server menu.", Messages.noChatsYet(Messages.NEW_CHAT_PHONE))
+        assertEquals("No chats yet. Start one with New chat in the server menu.", Messages.noChatsYet(Messages.NEW_CHAT_PHONE)) // an older relay's server
+        assertEquals("No channels yet. Start one with New text channel in the server menu.", Messages.noChannelsYet(canCreate = true))
         assertEquals("No messages yet. Start one with New message.", Messages.NO_DMS_YET)
         assertEquals("Back to Home Test, voice keeps going", Messages.backKeepsVoice("Home Test"))
         assertEquals("Speaker", soundLabel("2:Pixel"))
@@ -229,7 +231,7 @@ class LayoutViewModelTest {
         assertEquals(listOf(ServerAction.INVITE, ServerAction.NEW_CHAT, ServerAction.RENAME, ServerAction.DELETE), actions)
         assertFalse(ServerAction.SETTINGS in actions)
         // A relay without voice: no voice rooms to make.
-        assertFalse(ServerAction.NEW_VOICE_ROOM in actions)
+        assertFalse(ServerAction.NEW_VOICE_CHANNEL in actions)
         // Messages with friends off: nothing to show.
         val ui = messagesUi(FriendsUi(), ChatListUi(), emptyMap(), me.deviceId, { emptyList() }, { it.name }, now)
         assertEquals(0, ui.requests)

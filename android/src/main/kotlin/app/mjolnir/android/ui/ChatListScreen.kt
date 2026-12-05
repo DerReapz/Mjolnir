@@ -177,9 +177,17 @@ private fun InviteCard(text: androidx.compose.ui.text.AnnotatedString, yes: Stri
     }
 }
 
-/** *New chat*: choose Chat or Channel, pick the server (when there are several) and name it (a channel has just a name). */
+/**
+ * *New channel* on a relay with servers ([channelsOnly]: a server holds no private chats): Text channel or Voice channel
+ * ([onCreateVoice] null: text only), who will see it, and a name. Otherwise (an older relay's space) *New chat*: choose
+ * Chat or Text channel, pick the server (when there are several) and name it (a channel has just a name).
+ */
 @Composable
-fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Unit, onClose: () -> Unit, canMakeChannel: (Space) -> Boolean = { true }) {
+fun NewChatDialog(
+    spaces: List<Space>, onCreate: (Space, String, Boolean) -> Unit, onClose: () -> Unit, canMakeChannel: (Space) -> Boolean = { true },
+    channelsOnly: Boolean = false, onCreateVoice: ((Space, String) -> Unit)? = null, voiceFirst: Boolean = false,
+) {
+    if (channelsOnly) return NewChannelDialog(spaces.firstOrNull(), onCreateText = { s, n -> onCreate(s, n, true) }, onCreateVoice, voiceFirst, onClose)
     var chosenChannel by rememberSaveable { mutableStateOf(false) }
     var pickedId by rememberSaveable { mutableStateOf(spaces.firstOrNull()?.id) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -190,14 +198,14 @@ fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Uni
     val valid = picked != null && name.isNotBlank()
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(if (channel) Messages.NEW_CHANNEL else Messages.NEW_CHAT_PHONE) },
+        title = { Text(if (channel) Messages.NEW_TEXT_CHANNEL else Messages.NEW_CHAT_PHONE) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (spaces.isEmpty()) {
                     Text(Messages.NO_SERVER_FOR_CHAT, color = Forge.Muted)
                 } else {
                     if (channelAllowed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        for ((label, isChannel) in listOf("Chat" to false, "Channel" to true)) {
+                        for ((label, isChannel) in listOf(Messages.CHAT_CHOICE to false, Messages.TEXT_CHANNEL to true)) {
                             Row(
                                 Modifier.heightIn(min = 48.dp).selectable(channel == isChannel, role = Role.RadioButton) { chosenChannel = isChannel },
                                 verticalAlignment = Alignment.CenterVertically,
@@ -221,7 +229,7 @@ fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Uni
                     }
                     OutlinedTextField(
                         name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
-                        label = if (channel) ({ Text(Messages.CHANNEL_NAME) }) else null,
+                        label = if (channel) ({ Text(Messages.TEXT_CHANNEL_NAME) }) else null,
                         placeholder = { Text(if (channel) "games" else "Holiday planning", color = Forge.Muted) }, modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -229,6 +237,48 @@ fun NewChatDialog(spaces: List<Space>, onCreate: (Space, String, Boolean) -> Uni
         },
         confirmButton = { TextButton(onClick = { picked?.let { onCreate(it, name.trim(), channel) } }, enabled = valid, modifier = Modifier.heightIn(min = 48.dp)) { Text("Create") } },
         dismissButton = { TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
+    )
+}
+
+/** A server's *New channel*: Text channel or Voice channel, who will see it ([newChannelHint]), and its name. */
+@Composable
+private fun NewChannelDialog(space: Space?, onCreateText: (Space, String) -> Unit, onCreateVoice: ((Space, String) -> Unit)?, voiceFirst: Boolean, onClose: () -> Unit) {
+    val kinds = app.mjolnir.client.newChannelKinds(onCreateVoice != null)
+    var voice by rememberSaveable { mutableStateOf(voiceFirst && onCreateVoice != null) }
+    var name by rememberSaveable { mutableStateOf("") }
+    val valid = space != null && name.isNotBlank()
+    fun create() { if (valid) { if (voice) onCreateVoice?.invoke(space!!, name.trim()) else onCreateText(space!!, name.trim()) } }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(Messages.NEW_CHANNEL) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (space == null) {
+                    Text(Messages.NO_SERVER_FOR_CHAT, color = Forge.Muted)
+                } else {
+                    if (kinds.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        for (k in kinds) {
+                            val isVoice = k == app.mjolnir.client.NewChannelKind.VOICE
+                            Row(
+                                Modifier.heightIn(min = 48.dp).selectable(voice == isVoice, role = Role.RadioButton) { voice = isVoice },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(voice == isVoice, onClick = null)
+                                Text(k.label, Modifier.padding(start = 8.dp))
+                            }
+                        }
+                    }
+                    Text(app.mjolnir.client.newChannelHint(space, null), color = Forge.Muted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
+                        label = { Text(Messages.CHANNEL_NAME) },
+                        placeholder = { Text(if (voice) "Lounge" else "games", color = Forge.Muted) }, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = ::create, enabled = valid, modifier = Modifier.heightIn(min = 48.dp)) { Text("Create") } },
+        dismissButton = { TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CANCEL) } },
     )
 }
 

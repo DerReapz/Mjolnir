@@ -182,7 +182,7 @@ internal fun NewVoiceRoomDialog(spaceName: String, onCreate: (String) -> Unit, o
     var name by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(Messages.NEW_VOICE_ROOM) },
+        title = { Text(Messages.NEW_VOICE_CHANNEL) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(spaceName, color = Forge.Muted)
@@ -225,7 +225,7 @@ internal fun VoiceRoomDialog(room: VoiceRoom, onRename: (String) -> Unit, onDele
 private fun VoiceRoomNameField(name: String, onChange: (String) -> Unit) {
     OutlinedTextField(
         name, { onChange(it.take(Limits.MAX_SPACE_NAME_LENGTH)) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
-        label = { Text(Messages.VOICE_ROOM_NAME) }, modifier = Modifier.fillMaxWidth(),
+        label = { Text(Messages.VOICE_CHANNEL_NAME) }, modifier = Modifier.fillMaxWidth(),
     )
 }
 

@@ -217,7 +217,7 @@ class VoiceUiTest {
     @Test fun newVoiceRoomCreates() = runComposeUiTest {
         val log = mutableListOf<String>()
         show(voice(), log)
-        onNodeWithText("New voice room").performClick()
+        onNodeWithText("New voice channel").performClick()
         onNode(hasSetTextAction()).performTextInput("Games")
         onNodeWithText("Create").performClick()
         assertEquals(listOf("create s1 Games"), log)

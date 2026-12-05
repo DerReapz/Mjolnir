@@ -121,7 +121,7 @@ internal fun VoiceRoomsSection(
 
 @Composable
 internal fun NewVoiceRoomButton(onNewRoom: () -> Unit) = Text(
-    Messages.NEW_VOICE_ROOM, style = voiceBody(13, ForgeFonts.inter600, Forge.accent),
+    Messages.NEW_VOICE_CHANNEL, style = voiceBody(13, ForgeFonts.inter600, Forge.accent),
     modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp).clip(Forge.rowShape).clickable(role = Role.Button, onClick = onNewRoom).padding(horizontal = 10.dp, vertical = 8.dp),
 )
 
@@ -272,7 +272,7 @@ internal fun VoiceRoomDialog(room: VoiceRoom, actions: VoiceActions, onClose: ()
         Text("🔊 ${room.name}", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
         when (mode) {
             "rename" -> {
-                ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, modifier = Modifier.trackTextFocus(), placeholder = Messages.VOICE_ROOM_NAME, onEnter = { if (valid) { actions.onRename(room, name.trim()); onClose() } })
+                ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, modifier = Modifier.trackTextFocus(), placeholder = Messages.VOICE_CHANNEL_NAME, onEnter = { if (valid) { actions.onRename(room, name.trim()); onClose() } })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
                     ForgeSecondaryButton("Cancel", onClick = onClose)
                     ForgePrimaryButton("Save", enabled = valid, onClick = { actions.onRename(room, name.trim()); onClose() })
@@ -309,9 +309,9 @@ internal fun NewVoiceRoomDialog(spaceName: String, onCreate: (String) -> Unit, o
     var name by remember { mutableStateOf("") }
     val valid = name.isNotBlank()
     ForgeModal(onDismiss = onClose) {
-        Text(Messages.NEW_VOICE_ROOM, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+        Text(Messages.NEW_VOICE_CHANNEL, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
         Text(spaceName, style = voiceBody(12, color = Forge.muted))
-        ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, modifier = Modifier.trackTextFocus(), placeholder = Messages.VOICE_ROOM_NAME, onEnter = { if (valid) onCreate(name.trim()) })
+        ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, modifier = Modifier.trackTextFocus(), placeholder = Messages.VOICE_CHANNEL_NAME, onEnter = { if (valid) onCreate(name.trim()) })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
             ForgeSecondaryButton("Cancel", onClick = onClose)
             ForgePrimaryButton("Create", enabled = valid, onClick = { onCreate(name.trim()) })

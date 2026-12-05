@@ -388,13 +388,16 @@ private fun Modifier.dashedBorder(color: Color, radius: Float = 10f): Modifier =
 fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System::currentTimeMillis) {
     var managedRoom by remember { mutableStateOf<VoiceRoom?>(null) } // the room whose options are open
     var newRoomIn by remember { mutableStateOf<Space?>(null) } // the server a *New voice room* dialog is open for
-    var newChatIn by remember { mutableStateOf<Pair<Space, String?>?>(null) } // *New chat…*, and the category of a "+"
+    var newChatIn by remember { mutableStateOf<Pair<Space, String?>?>(null) } // *New chat…* / *New channel*, and the category of a "+"
+    var newChannelVoice by remember { mutableStateOf(false) } // *New voice channel*: the dialog opens on Voice channel
     var spaceDialog by remember { mutableStateOf<SpaceDialog?>(null) }
     var finding by remember { mutableStateOf(false) } // Home's *Find a conversation*
     val covered = managedRoom != null || newRoomIn != null || newChatIn != null || spaceDialog != null || finding
     val openDialog = { d: SpaceDialog -> actions.onSpaceDialog(d); spaceDialog = d }
     val open = app.mjolnir.desktop.ui.shell.ServerOpeners(
-        onSpaceDialog = openDialog, onNewChat = { s, cat -> newChatIn = s to cat }, onNewRoom = { newRoomIn = it }, onManageRoom = { managedRoom = it },
+        onSpaceDialog = openDialog, onNewChat = { s, cat -> newChannelVoice = false; newChatIn = s to cat },
+        // On a relay with servers, a voice channel is made in the same New channel dialog.
+        onNewRoom = { if (ui.servers) { newChannelVoice = true; newChatIn = it to null } else newRoomIn = it }, onManageRoom = { managedRoom = it },
     )
     val clock = rememberMinuteClock(now)
     Box(Modifier.fillMaxSize()) {
@@ -418,6 +421,8 @@ fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System
                 listOf(space), onCreate = { s, name -> actions.onCreateChat(s, name); newChatIn = null },
                 onCreateChannel = { s, name -> actions.onCreateChannel(s, name, category); newChatIn = null },
                 canMakeChannel = { !ui.servers || Permissions.canCreateChannels(it, ui.selfId) }, channelFirst = category != null,
+                channelsOnly = ui.servers, category = category, voiceFirst = newChannelVoice,
+                onCreateVoice = if (ui.voice.supported) ({ s, name -> actions.voice.onCreateRoom(s.id, name); newChatIn = null }) else null,
                 onClose = { newChatIn = null },
             )
         }
@@ -485,7 +490,16 @@ internal fun ConversationPane(ui: ChatsUi, actions: ChatsActions, membersToggle:
     val chat = ui.selected
     if (chat == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(if (ui.chats.isEmpty()) Messages.noChatsYet(Messages.NEW_CHAT_PC) else Messages.CHOOSE_A_CHAT, style = body(14, color = Forge.muted))
+            val serverId = ui.server
+            val text = when {
+                // A server on a relay with servers: its text channels (no private chats), made with Manage channels.
+                ui.servers && serverId != null -> if (ui.chats.none { it.spaceId == serverId }) {
+                    Messages.noChannelsYet(ui.spaces.firstOrNull { it.id == serverId }?.let { Permissions.canCreateChannels(it, ui.selfId) } == true)
+                } else Messages.CHOOSE_A_CHAT
+                ui.chats.isEmpty() -> Messages.noChatsYet(Messages.NEW_CHAT_PC)
+                else -> Messages.CHOOSE_A_CHAT
+            }
+            Text(text, style = body(14, color = Forge.muted))
         }
         return
     }
@@ -1142,7 +1156,12 @@ internal fun serverSettingsActions(c: AppController, space: Space): ServerSettin
     )
 }
 
-/** *New chat…* (the server's ▾ menu, a category's "+"): pick the server (when there are several), choose *Chat* or *Channel*, and name it. */
+/**
+ * *New channel* (the server's ▾ menu, a category's "+"): with [channelsOnly] (a relay with servers, which hold no private
+ * chats) choose *Text channel* or *Voice channel* ([onCreateVoice] null: text only), see who will see it, and name it.
+ * Otherwise (an older relay's space, which still has private chats) it is *New chat…*: pick the server (when there are
+ * several), choose *Chat* or *Text channel*, and name it.
+ */
 @Composable
 internal fun NewChatDialog(
     spaces: List<Space>, onCreate: (Space, String) -> Unit, onCreateChannel: (Space, String) -> Unit = { _, _ -> },
@@ -1150,22 +1169,31 @@ internal fun NewChatDialog(
     canMakeChannel: (Space) -> Boolean = { true },
     /** Opens on *Channel* (a category's "+"). */
     channelFirst: Boolean = false,
+    /** A relay with servers: a server holds no private chats, so this makes a text channel and offers no *Chat*. */
+    channelsOnly: Boolean = false,
+    /** The category of a "+" (null: the server menu's, the relay's first). */
+    category: String? = null,
+    /** With [channelsOnly]: makes a voice channel; null hides the choice (no voice on this relay). */
+    onCreateVoice: ((Space, String) -> Unit)? = null,
+    /** Opens on *Voice channel* (*New voice channel*). */
+    voiceFirst: Boolean = false,
     onClose: () -> Unit,
 ) {
+    if (channelsOnly) return NewChannelDialog(spaces.firstOrNull(), category, onCreateChannel, onCreateVoice, voiceFirst, onClose)
     var picked by remember { mutableStateOf(spaces.firstOrNull()) }
     var name by remember { mutableStateOf("") }
-    var chosenChannel by remember { mutableStateOf(channelFirst) }
+    var chosenChannel by remember { mutableStateOf(channelFirst || channelsOnly) }
     val channelAllowed = picked?.let(canMakeChannel) == true
     val channel = chosenChannel && channelAllowed
     val valid = picked != null && name.isNotBlank()
     fun create() { if (channel) onCreateChannel(picked!!, name.trim()) else onCreate(picked!!, name.trim()) }
     ForgeModal(onDismiss = onClose) {
-        Text(if (channel) Messages.NEW_CHANNEL else "New chat", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+        Text(if (channel || channelsOnly) Messages.NEW_TEXT_CHANNEL else Messages.NEW_CHAT_PHONE, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
         if (spaces.isEmpty()) {
             Text(Messages.NO_SERVER_FOR_CHAT, style = body(13, color = Forge.muted))
         } else {
-            if (channelAllowed) Row(Modifier.fillMaxWidth().border(1.dp, Forge.border, Forge.buttonShape).clip(Forge.buttonShape), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                for ((label, isChannel) in listOf("Chat" to false, "Channel" to true)) {
+            if (channelAllowed && !channelsOnly) Row(Modifier.fillMaxWidth().border(1.dp, Forge.border, Forge.buttonShape).clip(Forge.buttonShape), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                for ((label, isChannel) in listOf(Messages.CHAT_CHOICE to false, Messages.TEXT_CHANNEL to true)) {
                     val on = channel == isChannel
                     Text(
                         label, style = body(13, if (on) ForgeFonts.inter600 else ForgeFonts.inter400, if (on) Forge.onAccent else Forge.text), textAlign = TextAlign.Center,
@@ -1186,13 +1214,52 @@ internal fun NewChatDialog(
                 }
             }
             if (channel) {
-                Text(Messages.CHANNEL_NAME, style = body(12, color = Forge.muted))
+                Text(Messages.TEXT_CHANNEL_NAME, style = body(12, color = Forge.muted))
                 picked?.let { Text(Messages.channelHint(it.name), style = body(12, color = Forge.muted)) }
             }
             ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, placeholder = if (channel) "general" else "Holiday planning", onEnter = { if (valid) create() })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
             ForgeSecondaryButton("Cancel", onClick = onClose)
+            ForgePrimaryButton("Create", enabled = valid, onClick = ::create)
+        }
+    }
+}
+
+/** A server's *New channel*: Text channel or Voice channel, who will see it, and its name. No private chat. */
+@Composable
+private fun NewChannelDialog(
+    space: Space?, category: String?, onCreateText: (Space, String) -> Unit, onCreateVoice: ((Space, String) -> Unit)?, voiceFirst: Boolean, onClose: () -> Unit,
+) {
+    val kinds = app.mjolnir.client.newChannelKinds(onCreateVoice != null)
+    var kind by remember { mutableStateOf(if (voiceFirst && app.mjolnir.client.NewChannelKind.VOICE in kinds) app.mjolnir.client.NewChannelKind.VOICE else app.mjolnir.client.NewChannelKind.TEXT) }
+    var name by remember { mutableStateOf("") }
+    val valid = space != null && name.isNotBlank()
+    fun create() {
+        if (!valid) return
+        if (kind == app.mjolnir.client.NewChannelKind.VOICE) onCreateVoice?.invoke(space!!, name.trim()) else onCreateText(space!!, name.trim())
+    }
+    ForgeModal(onDismiss = onClose) {
+        Text(Messages.NEW_CHANNEL, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+        if (space == null) {
+            Text(Messages.NO_SERVER_FOR_CHAT, style = body(13, color = Forge.muted))
+        } else {
+            if (kinds.size > 1) Row(Modifier.fillMaxWidth().border(1.dp, Forge.border, Forge.buttonShape).clip(Forge.buttonShape)) {
+                for (k in kinds) {
+                    val on = k == kind
+                    Text(
+                        k.label, style = body(13, if (on) ForgeFonts.inter600 else ForgeFonts.inter400, if (on) Forge.onAccent else Forge.text), textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f).background(if (on) Forge.accent else Color.Transparent)
+                            .clickable(role = Role.RadioButton) { kind = k }.padding(vertical = 8.dp),
+                    )
+                }
+            }
+            Text(Messages.CHANNEL_NAME, style = body(12, color = Forge.muted))
+            Text(app.mjolnir.client.newChannelHint(space, category), style = body(12, color = Forge.muted))
+            ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, placeholder = if (kind == app.mjolnir.client.NewChannelKind.VOICE) "Lounge" else "general", onEnter = ::create)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+            ForgeSecondaryButton(Messages.CANCEL, onClick = onClose)
             ForgePrimaryButton("Create", enabled = valid, onClick = ::create)
         }
     }

@@ -253,6 +253,22 @@ class ServersClientTest {
         assertEquals(listOf("v1", "v2"), roomsByCategory(rooms)["g"]?.map { it.id })
     }
 
+    @Test fun newChannelDialogChoicesAndHint() {
+        val general = Category("g", "General", 1)
+        val tabletop = Category("t", "Tabletop", 0, Access(roleIds = listOf("r-dnd")))
+        val space = asAdmin.copy(categories = listOf(general, tabletop))
+        // Text channel | Voice channel (voice only where the relay has it); never a private chat in a server.
+        assertEquals(listOf(NewChannelKind.TEXT, NewChannelKind.VOICE), newChannelKinds(voiceSupported = true))
+        assertEquals(listOf(NewChannelKind.TEXT), newChannelKinds(voiceSupported = false))
+        assertEquals(listOf("Text channel", "Voice channel"), NewChannelKind.entries.map { it.label })
+        assertEquals("New channel", Messages.NEW_CHANNEL); assertEquals("Channel name", Messages.CHANNEL_NAME)
+        // Who will see it: everyone, or the lock of the category it goes in (the first one when none is picked).
+        assertEquals("Everyone in Friends can see this channel.", newChannelHint(space, "g"))
+        assertEquals("Only D&D can see this channel.", newChannelHint(space, "t"))
+        assertEquals("Only D&D can see this channel.", newChannelHint(space, null))
+        assertEquals("Everyone in Friends can see this channel.", newChannelHint(space.copy(categories = emptyList()), null))
+    }
+
     @Test fun memberGroupsFollowRoles() {
         val presence = mapOf("zed" to Presence(online = false, lastSeenMs = 9))
         val groups = memberGroups(asAdmin, presence)

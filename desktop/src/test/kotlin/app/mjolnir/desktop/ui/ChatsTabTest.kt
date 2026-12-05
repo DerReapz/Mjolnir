@@ -426,8 +426,8 @@ class ChatsTabTest {
         val made = mutableListOf<String>()
         val space = Space("s1", "Friends", "me", listOf(me, fred))
         setContent { MjolnirTheme { NewChatDialog(listOf(space), onCreate = { _, n -> made += "chat $n" }, onCreateChannel = { sp, n -> made += "channel ${sp.id} $n" }, onClose = {}) } }
-        onNodeWithText("Channel").performClick()
-        onNodeWithText("Channel name").assertExists()
+        onNodeWithText(Messages.TEXT_CHANNEL).performClick()
+        onNodeWithText(Messages.TEXT_CHANNEL_NAME).assertExists()
         onNode(hasSetTextAction()).performTextInput("games")
         onNodeWithText("Create").performClick()
         assertEquals(listOf("channel s1 games"), made)

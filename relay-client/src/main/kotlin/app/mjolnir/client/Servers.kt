@@ -195,6 +195,30 @@ fun lockedNote(space: Space, access: Access): String {
     return Messages.lockedTo((roles + people).joinToString(", "))
 }
 
+/** What a server's *New channel* dialog makes: a text channel or a voice channel (a server has no private chats). */
+enum class NewChannelKind {
+    TEXT, VOICE;
+
+    val label: String get() = when (this) {
+        TEXT -> Messages.TEXT_CHANNEL
+        VOICE -> Messages.VOICE_CHANNEL
+    }
+}
+
+/** The *New channel* dialog's choices: Text channel, and Voice channel where the relay has voice. */
+fun newChannelKinds(voiceSupported: Boolean): List<NewChannelKind> =
+    if (voiceSupported) NewChannelKind.entries.toList() else listOf(NewChannelKind.TEXT)
+
+/**
+ * Who will see a new channel of [space] made in [categoryId] (null: the first category, as the relay picks for its
+ * maker): the category's lock note, else `Everyone in {server} can see this channel.`
+ */
+fun newChannelHint(space: Space, categoryId: String?): String {
+    val sorted = space.categories.sortedBy { it.position }
+    val category = if (categoryId != null) sorted.firstOrNull { it.id == categoryId } else sorted.firstOrNull()
+    return category?.access?.let { lockedNote(space, it) } ?: Messages.channelHint(space.name)
+}
+
 // ---- The member list ----
 
 /** One heading of the member list (`ADMIN — 1`, `ONLINE — 3`, `OFFLINE — 2`) and its people in order. */

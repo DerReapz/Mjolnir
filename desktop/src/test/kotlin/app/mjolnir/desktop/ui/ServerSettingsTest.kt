@@ -84,8 +84,8 @@ class ServerSettingsTest {
     private val chats = listOf(chat("c1", "general", "g"), chat("c2", "campaign", "t"), chat("c3", "staff", "g", 1, Access(personIds = listOf("ann"))))
     private val rooms = mapOf("s1" to listOf(VoiceRoom("v1", "s1", "Lounge", "ann", categoryId = "g"), VoiceRoom("v2", "s1", "Table", "ann", categoryId = "t")))
 
-    private fun ui(collapsed: Set<String> = emptySet(), space: Space = server(), self: String = "ann") = ChatsUi(
-        chats, emptyList(), emptyMap(), self, if (self == space.adminId) setOf("s1") else emptySet(), null, emptyList(), emptyList(), { it.name }, notice = null,
+    private fun ui(collapsed: Set<String> = emptySet(), space: Space = server(), self: String = "ann", list: List<ChatSummary> = chats) = ChatsUi(
+        list, emptyList(), emptyMap(), self, if (self == space.adminId) setOf("s1") else emptySet(), null, emptyList(), emptyList(), { it.name }, notice = null,
         voice = VoiceUi(true, listOf(space), rooms), servers = true, spaces = listOf(space), collapsedCategories = collapsed, server = "s1",
     )
 
@@ -132,24 +132,69 @@ class ServerSettingsTest {
 
     @Test fun createActionsOnlyWithManageChannels() = runComposeUiTest {
         var space by mutableStateOf(server(setOf(Permission.CREATE_INVITES)))
-        var dialog by mutableStateOf(false)
+        val made = mutableListOf<String>()
         setContent {
             MjolnirTheme {
-                ChatsTabContent(ui(space = space, self = "dee"), ChatsActions(), now = { now })
-                if (dialog) NewChatDialog(listOf(space), onCreate = { _, _ -> }, canMakeChannel = { Permissions.canCreateChannels(it, "dee") }, onClose = {})
+                ChatsTabContent(
+                    ui(space = space, self = "dee"),
+                    ChatsActions(
+                        onCreateChat = { _, n -> made += "private $n" }, onCreateChannel = { _, n, _ -> made += "text $n" },
+                        voice = VoiceActions(onCreateRoom = { s, n -> made += "voice $s $n" }),
+                    ),
+                    now = { now },
+                )
             }
         }
-        // Dee (Ruling R-SR1): no Manage channels, so no New voice room and no Channel choice.
-        onNodeWithText(Messages.NEW_VOICE_ROOM).assertDoesNotExist()
-        dialog = true
-        onNodeWithText("Chat").assertDoesNotExist()
-        onNodeWithText("Channel").assertDoesNotExist()
-        onNodeWithText("New chat").assertExists()
-        dialog = false
+        // Dee (Ruling R-SR1): no Manage channels, so nothing to create: no New text channel, no New voice channel, and
+        // never a private chat (servers hold only text and voice channels).
+        onNodeWithContentDescription(Messages.SERVER_MENU).performClick()
+        onNodeWithText(Messages.NEW_TEXT_CHANNEL).assertDoesNotExist()
+        onNodeWithText(Messages.NEW_VOICE_CHANNEL).assertDoesNotExist()
+        onNodeWithText(Messages.NEW_CHAT_PC).assertDoesNotExist()
+        onNodeWithText(Messages.LEAVE_SERVER).assertExists() // the menu is open
         space = server(setOf(Permission.CREATE_INVITES, Permission.MANAGE_CHANNELS))
-        onNodeWithText(Messages.NEW_VOICE_ROOM).assertExists()
-        dialog = true
-        onNodeWithText("Channel").assertExists()
+        onAllNodesWithText(Messages.NEW_VOICE_CHANNEL).assertCountEquals(2) // the menu's, and the list's link
+        onNodeWithText(Messages.NEW_CHAT_PC).assertDoesNotExist()
+        onNodeWithText(Messages.NEW_TEXT_CHANNEL).performClick()
+        // New channel: Text channel | Voice channel, who will see it, a name. No Chat choice.
+        onNodeWithText(Messages.NEW_CHANNEL).assertExists()
+        onNodeWithText(Messages.CHANNEL_NAME).assertExists()
+        onNodeWithText(Messages.TEXT_CHANNEL).assertExists()
+        onNodeWithText("Chat").assertDoesNotExist()
+        onNodeWithText("Only D&D can see this channel.").assertExists() // it goes in Tabletop, the first category, locked
+        onNode(hasSetTextAction()).performTextInput("games")
+        onNodeWithText("Create").performClick()
+        assertEquals(listOf("text games"), made)
+        // The menu's New voice channel opens the same dialog on Voice channel.
+        onNodeWithContentDescription(Messages.SERVER_MENU).performClick()
+        onAllNodesWithText(Messages.NEW_VOICE_CHANNEL).onLast().performClick()
+        onNodeWithText(Messages.NEW_CHANNEL).assertExists()
+        onNode(hasSetTextAction()).performTextInput("Lounge 2")
+        onNodeWithText("Create").performClick()
+        assertEquals(listOf("text games", "voice s1 Lounge 2"), made)
+    }
+
+    @Test fun newChannelDialogSwitchesToVoice() = runComposeUiTest {
+        val made = mutableListOf<String>()
+        setContent {
+            MjolnirTheme {
+                NewChatDialog(
+                    listOf(server()), onCreate = { _, n -> made += "private $n" }, onCreateChannel = { _, n -> made += "text $n" },
+                    channelsOnly = true, category = "g", onCreateVoice = { _, n -> made += "voice $n" }, onClose = {},
+                )
+            }
+        }
+        onNodeWithText("Everyone in Friends can see this channel.").assertExists() // General has no lock
+        onNodeWithText(Messages.VOICE_CHANNEL).performClick()
+        onNode(hasSetTextAction()).performTextInput("Table 2")
+        onNodeWithText("Create").performClick()
+        assertEquals(listOf("voice Table 2"), made)
+    }
+
+    @Test fun emptyServerSaysNoChannelsYet() = runComposeUiTest {
+        setContent { MjolnirTheme { ChatsTabContent(ui(list = emptyList()), ChatsActions(), now = { now }) } }
+        onNodeWithText(Messages.noChannelsYet(canCreate = true)).assertExists()
+        onNodeWithText(Messages.noChatsYet(Messages.NEW_CHAT_PC)).assertDoesNotExist()
     }
 
     @Test fun lockEditorDropsPeopleWhoLeft() = runComposeUiTest {
