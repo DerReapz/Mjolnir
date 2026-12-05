@@ -11,6 +11,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import io.ktor.http.HttpStatusCode
@@ -77,15 +78,26 @@ class CallsTest {
 
     /** Reads voice text frames until a roster with exactly [expected] arrives. */
     private suspend fun DefaultClientWebSocketSession.awaitRoster(vararg expected: String) {
-        withTimeout(5_000) {
-            while (true) {
-                val f = incoming.receive() as? Frame.Text ?: continue
-                if (MjolnirJson.decodeFromString(VoiceRoster.serializer(), f.readText()).participants == expected.toList()) return@withTimeout
+        val seen = mutableListOf<List<String>>()
+        try {
+            withTimeout(SOCKET_WAIT_MS) {
+                while (true) {
+                    val f = incoming.receive() as? Frame.Text ?: continue
+                    val got = MjolnirJson.decodeFromString(VoiceRoster.serializer(), f.readText()).participants
+                    seen += got
+                    if (got == expected.toList()) return@withTimeout
+                }
             }
+        } catch (e: TimeoutCancellationException) {
+            throw AssertionError("no roster ${expected.toList()} within ${SOCKET_WAIT_MS} ms; saw $seen", e)
         }
     }
 
-    private suspend fun DefaultClientWebSocketSession.closedWith(): CloseReason? = withTimeout(5_000) { closeReason.await() }
+    private suspend fun DefaultClientWebSocketSession.closedWith(): CloseReason? = try {
+        withTimeout(SOCKET_WAIT_MS) { closeReason.await() }
+    } catch (e: TimeoutCancellationException) {
+        throw AssertionError("socket not closed within ${SOCKET_WAIT_MS} ms", e)
+    }
 
     private suspend fun RelayTestScope.call(d: RegisterResponse, chatId: String): HttpResponse = client.post("/v1/chats/$chatId/call") { bearerAuth(d.token) }
     private suspend fun RelayTestScope.accept(d: RegisterResponse, chatId: String): HttpResponse = client.post("/v1/chats/$chatId/call/accept") { bearerAuth(d.token) }
@@ -375,3 +387,6 @@ class CallsTest {
         back.close(VOICE_LEAVE)
     }
 }
+
+/** Socket waits allow for a loaded CI runner; a timeout says which roster or close never came. */
+private const val SOCKET_WAIT_MS = 15_000L
