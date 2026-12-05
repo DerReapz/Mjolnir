@@ -63,21 +63,21 @@ sealed interface RailEntry {
     data object Add : RailEntry
 }
 
-/** The rail: Home (with friends), then each server by name with its unread count, then "+". */
+/** The rail: Home (with friends), then each server in the relay's order (as on the PC) with its unread count, then "+". */
 fun serverRail(spaces: List<Space>, list: ChatListUi, selectedId: String?, friendFeatures: Boolean, pendingRequests: Int): List<RailEntry> {
     val unreadBySpace = list.groups.associate { g -> g.spaceId to (g.channels + g.privateChats).sumOf { it.unread } }
     return buildList {
         if (friendFeatures) add(RailEntry.Home(list.direct.sumOf { it.unread } + pendingRequests))
-        for (space in spaces.sortedBy { it.name.lowercase() }) {
+        for (space in spaces) {
             add(RailEntry.Server(space.id, space.name, initials(space.name, oneWord = 1), unreadBySpace[space.id] ?: 0, space.id == selectedId))
         }
         add(RailEntry.Add)
     }
 }
 
-/** The server whose channels show: the one chosen if this phone is still in it, else the first by name; null with none. */
+/** The server whose channels show: the one chosen if this phone is still in it, else the rail's first; null with none. */
 fun pickServer(spaces: List<Space>, chosen: String?): String? =
-    spaces.firstOrNull { it.id == chosen }?.id ?: spaces.minByOrNull { it.name.lowercase() }?.id
+    spaces.firstOrNull { it.id == chosen }?.id ?: spaces.firstOrNull()?.id
 
 /** What the server header's menu (the name with its chevron) offers. */
 enum class ServerAction(val label: String) {

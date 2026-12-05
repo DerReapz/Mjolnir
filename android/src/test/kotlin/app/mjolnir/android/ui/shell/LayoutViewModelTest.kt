@@ -70,19 +70,19 @@ class LayoutViewModelTest {
             direct = listOf(row(dm, unread = 1)), friends = true,
         )
         val rail = serverRail(listOf(work, home, dnd), list, selectedId = "s1", friendFeatures = true, pendingRequests = 1)
-        // Home (DMs) on top with unread DMs + requests, then the servers by name, then "+".
+        // Home (DMs) on top with unread DMs + requests, then the servers in the relay's order (as on the PC), then "+".
         assertEquals(RailEntry.Home(badge = 2), rail.first())
         assertEquals(RailEntry.Add, rail.last())
         val servers = rail.filterIsInstance<RailEntry.Server>()
-        assertEquals(listOf("Dungeon Crew", "Home Test", "Work"), servers.map { it.name })
-        assertEquals(listOf("DC", "HT", "W"), servers.map { it.initials })
-        assertEquals(listOf(4, 0, 0), servers.map { it.unread })
+        assertEquals(listOf("Work", "Home Test", "Dungeon Crew"), servers.map { it.name })
+        assertEquals(listOf("W", "HT", "DC"), servers.map { it.initials })
+        assertEquals(listOf(0, 0, 4), servers.map { it.unread })
         assertEquals(listOf(false, true, false), servers.map { it.selected })
-        assertEquals("Dungeon Crew, 4 unread", servers[0].description)
+        assertEquals("Dungeon Crew, 4 unread", servers[2].description)
         assertEquals("Home Test", servers[1].description)
-        // The chosen server, else the first one; none without servers.
+        // The chosen server, else the first one in the relay's order; none without servers.
         assertEquals("s3", pickServer(listOf(home, work), "s3"))
-        assertEquals("s1", pickServer(listOf(home, work), "gone"))
+        assertEquals("s3", pickServer(listOf(work, home), "gone"))
         assertEquals(null, pickServer(emptyList(), "s1"))
         // The header menu: everything the old Spaces card offered, by right.
         val ui = SpacesUi(spaces = listOf(home, dnd), selfId = me.deviceId, serverFeatures = true)
