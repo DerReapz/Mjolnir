@@ -1142,6 +1142,8 @@ internal fun serverSettingsActions(c: AppController, space: Space): ServerSettin
         onLockChat = { chat, access -> s.placeChat(chat.id, access = access) },
         onMoveRoom = { room, cat -> s.placeRoom(room.id, categoryId = cat) },
         onLockRoom = { room, access -> s.placeRoom(room.id, access = access) },
+        onDeleteChat = { chat -> c.scope.launch { c.chatCall { deleteChat(chat.id) } } },
+        onDeleteRoom = { room -> c.deleteVoiceRoom(room.id) },
         onCreateRole = { s.createRole(space.id, it) },
         onUpdateRole = { role, req -> s.updateRole(space.id, role.id, req) },
         onDeleteRole = { s.deleteRole(space.id, it.id) },

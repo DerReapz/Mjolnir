@@ -11,6 +11,8 @@ import app.mjolnir.client.IdleReporter
 import app.mjolnir.client.JsonFileStore
 import app.mjolnir.client.Messages
 import app.mjolnir.client.lockEditorSave
+import app.mjolnir.client.canDeleteChannel
+import app.mjolnir.client.canDeleteVoiceChannel
 import app.mjolnir.client.Nicknames
 import app.mjolnir.client.Presence
 import app.mjolnir.client.ServerSettingsTab
@@ -197,6 +199,28 @@ class ServerSettingsViewModelTest {
         assertEquals(AccessUpdate.Lock(Access()), api.placements.last().access)
         vm.lockRoom(table, AccessUpdate.Lock(Access(personIds = listOf("gone")))); advanceUntilIdle()
         assertEquals(AccessUpdate.Lock(Access()), api.placements.last().access, "never unlocked by the filter")
+    }
+
+    @Test fun deleteChannelsFromCategories() = runTest { // owner addition: Delete beside Move to… and Lock…
+        api.voiceRoomsBySpace["s1"] = mutableListOf(lounge, table)
+        controller.refresh(); advanceUntilIdle()
+        val changed = mutableListOf<Unit>()
+        val vm = settingsVm(controller.chats.value, changed)
+        vm.open("s1"); advanceUntilIdle()
+        val staffChat = controller.chats.value.first { it.id == staff }
+        // The admin (and Manage channels, as the relay allows) may delete; the confirmations are the existing copy.
+        assertTrue(vm.canDelete(staffChat)); assertTrue(vm.canDelete(table))
+        assertEquals("Delete #staff? Everyone in Friends loses its messages.", vm.deleteConfirm(staffChat))
+        assertEquals("Delete Table? Anyone in it is disconnected.", vm.deleteConfirm(table))
+        vm.deleteChat(staffChat); advanceUntilIdle()
+        assertTrue(api.chats("s1").none { it.id == staff }, "the channel is gone on the relay")
+        vm.deleteRoom(table); advanceUntilIdle()
+        assertEquals(listOf("v1"), api.voiceRoomsBySpace.getValue("s1").map { it.id })
+        assertEquals(2, changed.size, "the lists refresh after each")
+        // Someone without Manage channels who didn't make them: no Delete.
+        val bare = Space("s1", "Friends", "ann", listOf(ann, dee), categories = listOf(general), roles = listOf(adminRole, everyone), myPermissions = emptySet())
+        assertFalse(canDeleteChannel(staffChat.copy(ownerId = "ann"), "dee", bare))
+        assertFalse(canDeleteVoiceChannel(lounge, "dee", bare))
     }
 
     @Test fun serverActionsAndTheirErrorsShowInSettings() = runTest {

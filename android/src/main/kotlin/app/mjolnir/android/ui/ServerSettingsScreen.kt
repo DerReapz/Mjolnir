@@ -179,12 +179,14 @@ private fun CategoriesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettings
         for (chat in group.chats) {
             ItemRow(chatTitle(chat), (chat.access ?: c?.access)?.let { lockedNote(space, it) },
                 onMove = { open(Sub.MoveTo(chatTitle(chat), chat.categoryId) { id -> vm.moveChat(chat, id) }) },
-                onLock = { open(Sub.Lock(chatTitle(chat), chat.access) { vm.lockChat(chat, it) }) })
+                onLock = { open(Sub.Lock(chatTitle(chat), chat.access) { vm.lockChat(chat, it) }) },
+                onDelete = if (vm.canDelete(chat)) ({ open(Sub.Confirm(vm.deleteConfirm(chat), Messages.DELETE) { vm.deleteChat(chat) }) }) else null)
         }
         for (room in group.rooms) {
             ItemRow("🔊 ${room.name}", (room.access ?: c?.access)?.let { lockedNote(space, it) },
                 onMove = { open(Sub.MoveTo(room.name, room.categoryId) { id -> vm.moveRoom(room, id) }) },
-                onLock = { open(Sub.Lock(room.name, room.access) { vm.lockRoom(room, it) }) })
+                onLock = { open(Sub.Lock(room.name, room.access) { vm.lockRoom(room, it) }) },
+                onDelete = if (vm.canDelete(room)) ({ open(Sub.Confirm(vm.deleteConfirm(room), Messages.DELETE) { vm.deleteRoom(room) }) }) else null)
         }
     }
     var name by rememberSaveable { mutableStateOf("") }
@@ -200,7 +202,7 @@ private fun CategoriesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettings
 }
 
 @Composable
-private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: () -> Unit) {
+private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: () -> Unit, onDelete: (() -> Unit)? = null) {
     TitleAndButtons(Modifier.padding(start = 12.dp), title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -209,6 +211,7 @@ private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: ()
     }) {
         SmallButton(Messages.MOVE_TO + "…", onClick = onMove)
         SmallButton(Messages.LOCK, onClick = onLock)
+        onDelete?.let { SmallButton(Messages.DELETE, muted = true, onClick = it) }
     }
 }
 

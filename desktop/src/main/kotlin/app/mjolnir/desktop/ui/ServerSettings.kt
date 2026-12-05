@@ -42,6 +42,8 @@ import app.mjolnir.client.BUILT_IN_EVERYONE
 import app.mjolnir.client.Messages
 import app.mjolnir.client.Permissions
 import app.mjolnir.client.ServerSettingsTab
+import app.mjolnir.client.canDeleteChannel
+import app.mjolnir.client.canDeleteVoiceChannel
 import app.mjolnir.client.categoryTree
 import app.mjolnir.client.lockedNote
 import app.mjolnir.client.serverSettingsTabs
@@ -87,6 +89,9 @@ class ServerSettingsActions(
     val onLockChat: (ChatSummary, AccessUpdate) -> Unit = { _, _ -> },
     val onMoveRoom: (VoiceRoom, String) -> Unit = { _, _ -> },
     val onLockRoom: (VoiceRoom, AccessUpdate) -> Unit = { _, _ -> },
+    /** Deletes a text channel / a voice channel (people in it are disconnected by the relay, `room_deleted`). */
+    val onDeleteChat: (ChatSummary) -> Unit = {},
+    val onDeleteRoom: (VoiceRoom) -> Unit = {},
     val onCreateRole: (CreateRoleRequest) -> Unit = {},
     val onUpdateRole: (Role, UpdateRoleRequest) -> Unit = { _, _ -> },
     val onDeleteRole: (Role) -> Unit = {},
@@ -200,10 +205,16 @@ private fun CategoriesTab(ui: ServerSettingsUi, actions: ServerSettingsActions, 
         }
         for (chat in group.chats) ItemRow(chatTitle(chat), (chat.access ?: c?.access)?.let { lockedNote(ui.space, it) }, onMove = {
             open(Sub.MoveTo(chatTitle(chat), chat.categoryId) { id -> actions.onMoveChat(chat, id) })
-        }, onLock = { open(Sub.Lock(chatTitle(chat), chat.access) { actions.onLockChat(chat, it) }) })
+        }, onLock = { open(Sub.Lock(chatTitle(chat), chat.access) { actions.onLockChat(chat, it) }) },
+            onDelete = if (canDeleteChannel(chat, ui.selfId, ui.space)) ({
+                open(Sub.Confirm(Messages.deleteChannelConfirm(chat.name, ui.space.name), Messages.DELETE) { actions.onDeleteChat(chat) })
+            }) else null)
         for (room in group.rooms) ItemRow("🔊 ${room.name}", (room.access ?: c?.access)?.let { lockedNote(ui.space, it) }, onMove = {
             open(Sub.MoveTo(room.name, room.categoryId) { id -> actions.onMoveRoom(room, id) })
-        }, onLock = { open(Sub.Lock(room.name, room.access) { actions.onLockRoom(room, it) }) })
+        }, onLock = { open(Sub.Lock(room.name, room.access) { actions.onLockRoom(room, it) }) },
+            onDelete = if (canDeleteVoiceChannel(room, ui.selfId, ui.space)) ({
+                open(Sub.Confirm(Messages.deleteVoiceRoomConfirm(room.name), Messages.DELETE) { actions.onDeleteRoom(room) })
+            }) else null)
     }
     var name by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,7 +224,7 @@ private fun CategoriesTab(ui: ServerSettingsUi, actions: ServerSettingsActions, 
 }
 
 @Composable
-private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: () -> Unit) {
+private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: () -> Unit, onDelete: (() -> Unit)? = null) {
     TitleAndButtons(Modifier.padding(start = 12.dp), title = { m ->
         Row(m, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, Modifier.weight(1f, fill = false), style = small(14), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -222,6 +233,7 @@ private fun ItemRow(title: String, lock: String?, onMove: () -> Unit, onLock: ()
     }) {
         ForgeTextButton(Messages.MOVE_TO + "…", onClick = onMove)
         ForgeTextButton(Messages.LOCK, onClick = onLock)
+        onDelete?.let { ForgeTextButton(Messages.DELETE, muted = true, onClick = it) }
     }
 }
 

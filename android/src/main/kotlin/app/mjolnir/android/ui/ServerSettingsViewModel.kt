@@ -140,6 +140,16 @@ class ServerSettingsViewModel(
     fun moveRoom(room: VoiceRoom, categoryId: String) = change { api.placeRoom(room.id, categoryId = categoryId) }
     fun lockRoom(room: VoiceRoom, access: AccessUpdate) = change { api.placeRoom(room.id, access = access.forMembersOf(it)) }
 
+    /** *Delete* on a channel's row: shown as the relay allows it ([canDeleteChannel], [canDeleteVoiceChannel]). */
+    fun canDelete(chat: ChatSummary): Boolean = app.mjolnir.client.canDeleteChannel(chat, core.value.selfId, core.value.space)
+    fun canDelete(room: VoiceRoom): Boolean = app.mjolnir.client.canDeleteVoiceChannel(room, core.value.selfId, core.value.space)
+    /** What *Delete* asks first (the existing confirmations). */
+    fun deleteConfirm(chat: ChatSummary): String = Messages.deleteChannelConfirm(chat.name, core.value.space?.name ?: chat.spaceName)
+    fun deleteConfirm(room: VoiceRoom): String = Messages.deleteVoiceRoomConfirm(room.name)
+    /** Deletes the channel; people in a voice channel are disconnected by the relay (`room_deleted`). */
+    fun deleteChat(chat: ChatSummary) = change { api.deleteChat(chat.id) }
+    fun deleteRoom(room: VoiceRoom) = change { api.deleteVoiceRoom(room.id) }
+
     // ---- Roles and members ----
 
     fun createRole(req: CreateRoleRequest) = change { api.createRole(it.id, req) }

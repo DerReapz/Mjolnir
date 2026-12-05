@@ -233,7 +233,7 @@ class ServerSettingsTest {
             }
         }
         // GENERAL still holds #general: the relay refuses, and the refusal shows here, where the delete was asked for.
-        onAllNodesWithText(Messages.DELETE)[1].performClick() // TABLETOP, then GENERAL
+        onAllNodesWithText(Messages.DELETE)[3].performClick() // TABLETOP, #campaign, Table, then GENERAL
         onNodeWithText(Messages.deleteCategoryConfirm("General")).assertExists()
         onAllNodesWithText(Messages.DELETE).onLast().performClick()
         onNodeWithText(Messages.CATEGORY_NOT_EMPTY).assertExists()
@@ -243,6 +243,43 @@ class ServerSettingsTest {
     }
 
     /** Ruling R-SR5: Save keeps a locked item locked even when nobody shows ticked; only Unlock opens it. */
+    @Test fun deleteTextAndVoiceChannelsFromCategories() = runComposeUiTest { // owner addition
+        val deleted = mutableListOf<String>()
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(
+                    ServerSettingsUi(server(), "ann", chats, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }),
+                    ServerSettingsActions(onDeleteChat = { deleted += "chat ${it.id}" }, onDeleteRoom = { deleted += "room ${it.id}" }), onClose = {},
+                )
+            }
+        }
+        // Delete buttons in list order: TABLETOP, #campaign, Table, GENERAL, #general, #staff, Lounge.
+        onAllNodesWithText(Messages.DELETE).assertCountEquals(7)
+        onAllNodesWithText(Messages.DELETE)[5].performScrollTo().performClick() // #staff
+        onNodeWithText(Messages.deleteChannelConfirm("staff", "Friends")).assertExists() // asks first
+        assertEquals(emptyList(), deleted)
+        onAllNodesWithText(Messages.DELETE).onLast().performClick()
+        assertEquals(listOf("chat c3"), deleted)
+        onAllNodesWithText(Messages.DELETE)[6].performScrollTo().performClick() // Lounge
+        onNodeWithText(Messages.deleteVoiceRoomConfirm("Lounge")).assertExists()
+        onAllNodesWithText(Messages.DELETE).onLast().performClick()
+        assertEquals(listOf("chat c3", "room v1"), deleted)
+    }
+
+    @Test fun noDeleteWithoutTheRelaysRight() = runComposeUiTest {
+        // Dee is not the admin and made none of them, but has Manage channels: Delete shows, as the relay allows; without
+        // Manage channels (and not the creator) it would not.
+        val mine = server(setOf(Permission.MANAGE_CHANNELS)).copy(adminId = "zed")
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(ServerSettingsUi(mine, "dee", chats, rooms["s1"].orEmpty(), emptyList(), null, now, { it.name }), ServerSettingsActions(), onClose = {})
+            }
+        }
+        onAllNodesWithText(Messages.DELETE).assertCountEquals(7) // Manage channels: as the relay allows
+        assertTrue(app.mjolnir.client.canDeleteChannel(chats[0], "dee", mine))
+        assertTrue(!app.mjolnir.client.canDeleteVoiceChannel(rooms.getValue("s1")[0], "dee", mine.copy(myPermissions = emptySet())))
+    }
+
     @Test fun lockEditorSaveKeepsItLocked() = runComposeUiTest {
         val saved = mutableListOf<AccessUpdate>()
         var access by mutableStateOf<Access?>(Access(personIds = listOf("gone"))) // the last person on it left

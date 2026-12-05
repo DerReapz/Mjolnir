@@ -153,6 +153,12 @@ fun canDeleteMessage(message: ChatMessage, selfId: String?, space: Space?): Bool
 fun canManageRoom(room: VoiceRoom, selfId: String?, space: Space?): Boolean =
     (selfId != null && room.creatorId == selfId) || (space != null && Permissions.can(space, Permission.MANAGE_CHANNELS, selfId))
 
+/** Server settings' *Delete* on a text channel: as the relay allows (its creator, the admin, Manage channels). */
+fun canDeleteChannel(chat: ChatSummary, selfId: String?, space: Space?): Boolean = canManage(chat, selfId, space)
+
+/** Server settings' *Delete* on a voice channel: as the relay allows (its creator, Manage channels, so the admin). */
+fun canDeleteVoiceChannel(room: VoiceRoom, selfId: String?, space: Space?): Boolean = canManageRoom(room, selfId, space)
+
 // ---- Categories ----
 
 /** One category of a server as listed: its chats and voice rooms in order. [category] null holds items of no known category. */
