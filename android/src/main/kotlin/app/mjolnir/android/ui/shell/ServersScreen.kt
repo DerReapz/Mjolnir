@@ -358,7 +358,7 @@ private fun ChannelList(
             }
         }
         if (rows.isEmpty() && rooms.isEmpty()) item(key = "empty") {
-            Text("No chats yet. Start one with ${Messages.NEW_CHAT_PHONE} in the server menu.", color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
+            Text(Messages.noChatsYet(Messages.NEW_CHAT_PHONE), color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
         }
         if (voice.supported && (server == null || space.id in list.canCreateIn)) item(key = "new-room") {
             Text(

@@ -113,6 +113,9 @@ class LayoutViewModelTest {
         assertEquals("0/8", voiceRoomLine(lounge.copy(participants = emptyList()), null, null) { it.name }.count)
         // The voice screen's header and sound line.
         assertEquals("Home Test · 3 of 8", voiceScreenSubtitle("Home Test", 3, 8))
+        // The empty states' copy (shared Messages), saying where to start one.
+        assertEquals("No chats yet. Start one with New chat in the server menu.", Messages.noChatsYet(Messages.NEW_CHAT_PHONE))
+        assertEquals("No messages yet. Start one with New message.", Messages.NO_DMS_YET)
         assertEquals("Back to Home Test, voice keeps going", Messages.backKeepsVoice("Home Test"))
         assertEquals("Speaker", soundLabel("2:Pixel"))
         assertEquals("Headset", soundLabel("7:Buds"))

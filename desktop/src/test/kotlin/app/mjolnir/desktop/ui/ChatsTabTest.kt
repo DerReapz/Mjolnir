@@ -221,6 +221,15 @@ class ChatsTabTest {
         onNodeWithText("Renamed to Trip").assertExists()
     }
 
+    @Test fun emptyStatesSayWhereNewChatIs() = runComposeUiTest {
+        var state by mutableStateOf(ui(chats = emptyList(), selected = null))
+        setContent { MjolnirTheme { ChatsTabContent(state, ChatsActions(), now = { at }) } }
+        onNodeWithText(app.mjolnir.client.Messages.noChatsYet(app.mjolnir.client.Messages.NEW_CHAT_PC)).assertExists()
+        onNodeWithText("No chats yet. Start one with New chat… in the server menu.").assertExists()
+        state = ui(selected = null)
+        onNodeWithText(app.mjolnir.client.Messages.CHOOSE_A_CHAT).assertExists()
+    }
+
     @Test fun composerPlaceholderNamesChat() = runComposeUiTest {
         show(ui())
         onNodeWithText("Message Holiday planning").assertExists()

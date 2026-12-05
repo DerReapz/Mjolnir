@@ -121,7 +121,7 @@ private fun MessagesContent(
         }
         item(key = "dm-heading") { SectionHeading(Messages.DIRECT_MESSAGES) }
         if (ui.dms.isEmpty()) item(key = "dm-empty") {
-            Text("No messages yet. Start one with ${Messages.NEW_MESSAGE}.", color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            Text(Messages.NO_DMS_YET, color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
         }
         for (dm in ui.dms) item(key = dm.chatId) { DmRowItem(dm, presence, now) { onOpenDm(dm.chatId) } }
     }

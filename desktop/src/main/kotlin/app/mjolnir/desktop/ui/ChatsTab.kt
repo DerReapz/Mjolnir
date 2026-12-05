@@ -485,7 +485,7 @@ internal fun ConversationPane(ui: ChatsUi, actions: ChatsActions, membersToggle:
     val chat = ui.selected
     if (chat == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(if (ui.chats.isEmpty()) "No chats yet. Start one with New chat…" else "Choose a chat", style = body(14, color = Forge.muted))
+            Text(if (ui.chats.isEmpty()) Messages.noChatsYet(Messages.NEW_CHAT_PC) else Messages.CHOOSE_A_CHAT, style = body(14, color = Forge.muted))
         }
         return
     }

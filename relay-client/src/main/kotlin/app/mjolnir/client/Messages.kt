@@ -128,6 +128,10 @@ object Messages {
     const val DECLINE = "Decline"
     const val NEW_CHAT_PC = "New chat…"
     const val NEW_CHAT_PHONE = "New chat"
+    /** A server with no chats yet: where [newChat] (*New chat…* on the PC, *New chat* on the phone) is. */
+    fun noChatsYet(newChat: String) = "No chats yet. Start one with $newChat in the server menu."
+    /** The PC's conversation pane while no chat is open. */
+    const val CHOOSE_A_CHAT = "Choose a chat"
     const val INVITE = "Invite…"
     const val MAKE_OWNER = "Make owner"
     const val RENAME_CHAT = "Rename chat"
@@ -708,6 +712,8 @@ object Messages {
     const val FIND_A_CONVERSATION = "Find a conversation"
     /** The "+" by DIRECT MESSAGES: New DM or New group DM. */
     const val NEW_MESSAGE = "New message"
+    /** Messages with no DMs yet: where *New message* is. */
+    const val NO_DMS_YET = "No messages yet. Start one with $NEW_MESSAGE."
     const val ACTIVE_NOW = "Active now"
     const val ACTIVE_NOW_HINT = "Friends in voice show here, so you can hop in."
     const val ADD_FRIEND_PLACEHOLDER = "e.g. Sam"
