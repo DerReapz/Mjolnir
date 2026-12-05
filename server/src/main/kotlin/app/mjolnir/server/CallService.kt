@@ -120,22 +120,21 @@ private fun RelayDeps.armLocked(call: CallService.Call) {
 fun RelayDeps.startCall(chat: ChatRow, me: String): CallStart {
     val other = if (chat.kind == ChatKind.DM) callMembers(chat.id).firstOrNull { it != me } else null
     if (chat.kind == ChatKind.DM && (other == null || !store.mayMessage(me, other))) return CallStart.NotFriends
+    // The start is told inside the lock, so a socket connecting meanwhile hears it exactly once: either live (it was
+    // added first) or in its connect replay (taken under this lock too, see callsOnConnect's callers).
+    val members = if (other == null) callMembers(chat.id) else emptyList()
     val call = synchronized(calls.lock) {
         calls.callIn(chat.id)?.let { return CallStart.Started(it.roomId) }
         CallService.Call(chat.id, newId(), chat.kind, me, other).also {
             calls.addLocked(it)
             armLocked(it)
+            if (other != null) emitToPeople(listOf(other), RelayEvent.CallRinging(chat.id, it.roomId, callPeer(me)))
+            else emitToPeople(members, RelayEvent.CallInProgress(chat.id, it.roomId, emptyList(), startedBy = me))
         }
     }
-    if (other != null) {
-        emitToPeople(listOf(other), RelayEvent.CallRinging(chat.id, call.roomId, callPeer(me)))
-        pingPeople(listOf(other), PushKind.CALL)
-    } else {
-        val members = callMembers(chat.id)
-        emitToPeople(members, RelayEvent.CallInProgress(chat.id, call.roomId, emptyList(), startedBy = me))
-        // The other members' phones show "Call in progress · Join" (a notification, no ringing).
-        pingPeople(members - me, PushKind.GROUP_CALL)
-    }
+    if (other != null) pingPeople(listOf(other), PushKind.CALL)
+    // The other members' phones show "Call in progress · Join" (a notification, no ringing).
+    else pingPeople(members - me, PushKind.GROUP_CALL)
     return CallStart.Started(call.roomId)
 }
 

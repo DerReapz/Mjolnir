@@ -138,9 +138,14 @@ fun Route.pairingRoutes(deps: RelayDeps) {
             // Everything from the add on runs inside the try, so a failure can never leave the sink registered.
             try {
                 // Added under the person's presence lock, so of two devices connecting at once exactly one reports online.
-                synchronized(deps.presence.lockFor(person)) {
-                    val first = hub.add(me.deviceId, sink)
-                    if (first && tracked) deps.onConnected(person)
+                // The add and the call replay share the calls lock with a call's start, so a call starting meanwhile is
+                // heard once (live or replayed), and the replay is queued ahead of any later call event.
+                synchronized(deps.calls.lock) {
+                    synchronized(deps.presence.lockFor(person)) {
+                        val first = hub.add(me.deviceId, sink)
+                        if (first && tracked) deps.onConnected(person)
+                    }
+                    if (tracked) deps.queueCallsOnConnect(me.deviceId, person)
                 }
                 // A sign-out (or admin PIN reset) that ran after this socket was let in has already closed the device's
                 // sockets; this one, added after that, closes too.
@@ -153,8 +158,6 @@ fun Route.pairingRoutes(deps: RelayDeps) {
                     ?.let { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), RelayEvent.UpdateAvailable(deps.version)))) }
                 // Stored notices (a link that went when devices moved onto accounts) are delivered once, here.
                 store.takeNotices(me.deviceId).forEach { send(Frame.Text(it)) }
-                // A call ringing for this person, or going on in their group DMs, is told to a device that connects late.
-                if (tracked) sendCallsOnConnect(deps, person)
                 heartbeat = launch {
                     while (true) {
                         delay(deps.heartbeatMs)
@@ -182,9 +185,12 @@ fun Route.pairingRoutes(deps: RelayDeps) {
 /** The event socket's query value (`/v1/ws?mode=ring`) of the phone's background ring listener. */
 const val RING_MODE = "ring"
 
-/** The calls going on for [person] now (a ringing DM call, their group DMs' calls), sent to a socket that just connected. */
-private suspend fun DefaultWebSocketServerSession.sendCallsOnConnect(deps: RelayDeps, person: String) {
-    deps.callsOnConnect(person).forEach { send(Frame.Text(MjolnirJson.encodeToString(RelayEvent.serializer(), it))) }
+/**
+ * The calls going on for [person] now (a ringing DM call, their group DMs' calls), queued for [deviceId]'s socket that
+ * just connected (a device that connects late hears them). Callers hold the calls lock, together with the socket's add.
+ */
+private fun RelayDeps.queueCallsOnConnect(deviceId: String, person: String) {
+    callsOnConnect(person).forEach { hub.emit(deviceId, it) }
 }
 
 /**
@@ -194,12 +200,14 @@ private suspend fun DefaultWebSocketServerSession.sendCallsOnConnect(deps: Relay
 private suspend fun DefaultWebSocketServerSession.ringListener(deps: RelayDeps, me: DevicePrincipal, sink: EventSink) {
     var heartbeat: Job? = null
     try {
-        deps.hub.addCallListener(me.deviceId, sink)
+        synchronized(deps.calls.lock) {
+            deps.hub.addCallListener(me.deviceId, sink)
+            deps.queueCallsOnConnect(me.deviceId, me.personId)
+        }
         if (deps.store.device(me.deviceId)?.signedOut != false) {
             close(CloseReason(CloseReason.Codes.NORMAL, "signed_out"))
             return
         }
-        sendCallsOnConnect(deps, me.personId)
         heartbeat = launch {
             while (true) {
                 delay(deps.heartbeatMs)
