@@ -1078,7 +1078,7 @@ fun ChatsTab(
             ChatDialog.NewDm -> NewDmDialog(friendsView.friends, nicknameOf, onCreate = { people, name -> c.startDirect(people, name); onChat(); close() }, onClose = close)
             ChatDialog.AddPeople -> if (selected != null) {
                 val inChat = members.mapTo(HashSet()) { it.deviceId }
-                AddPeopleDialog(friendsView.friends.filter { it.deviceId !in inChat }, nicknameOf, onAdd = { c.addToGroupDm(selected.id, it); close() }, onClose = close)
+                AddPeopleDialog(friendsView.friends.filter { it.deviceId !in inChat }, nicknameOf, onAdd = { c.addToGroupDm(selected.id, it); close() }, onClose = close, note = app.mjolnir.client.addPeopleNote(selected))
             }
             ChatDialog.Invite -> if (selected != null) {
                 val space = spaces.firstOrNull { it.id == selected.spaceId }

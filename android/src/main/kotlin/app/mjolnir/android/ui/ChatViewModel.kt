@@ -697,7 +697,7 @@ class ChatViewModel(
         viewModelScope.launch { call { controller.createGroupDm(personIds, name) }?.let { open(it.id) } }
     }
 
-    /** *Add people* in a group DM: each friend picked joins it. */
+    /** *Add people* in a group DM, or a DM (which becomes a group DM, in place): each friend picked joins it. */
     fun addToGroupDm(chatId: String, personIds: List<String>) {
         viewModelScope.launch { for (id in personIds) if (call { controller.addGroupDmMember(chatId, id) } == null) break }
     }

@@ -355,12 +355,13 @@ fun NewDmDialog(friends: List<Peer>, nicknameOf: (Peer) -> String, onCreate: (Li
     }
 }
 
-/** *Add people* to a group DM: the friends not in it yet, to pick from. */
+/** *Add people* to a group DM or a DM (which then becomes a group DM, as [note] says): the friends not in it yet, to pick from. */
 @Composable
-fun AddPeopleDialog(candidates: List<Peer>, nicknameOf: (Peer) -> String, onAdd: (List<Peer>) -> Unit, onClose: () -> Unit) {
+fun AddPeopleDialog(candidates: List<Peer>, nicknameOf: (Peer) -> String, onAdd: (List<Peer>) -> Unit, onClose: () -> Unit, note: String? = null) {
     val picked = remember { mutableStateListOf<String>() }
     ForgeModal(onDismiss = onClose) {
         Text(Messages.ADD_PEOPLE, style = MaterialTheme.typography.titleMedium)
+        if (note != null) Text(note, style = text(13, Forge.muted))
         if (candidates.isEmpty()) Text(Messages.NO_FRIENDS_TO_MESSAGE, style = text(13, Forge.muted))
         for (peer in candidates.sortedBy { nicknameOf(it).lowercase() }) {
             val on = peer.deviceId in picked

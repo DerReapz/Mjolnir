@@ -77,7 +77,8 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
     val owner = current.ownerId == self
     val isAdmin = vm.isSpaceAdmin(current)
     val channel = current.kind == ChatKind.OPEN
-    // A DM or group DM has no owner and is in no space: nobody deletes it; any member renames a group DM and adds friends.
+    // A DM or group DM has no owner and is in no space: nobody deletes it; any member renames a group DM and adds friends
+    // (adding to a DM makes it a group DM).
     val direct = isDirect(current)
     val groupDm = current.kind == ChatKind.GROUP_DM && current.member
     val title = vm.titleOf(current)
@@ -135,7 +136,7 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
                 onClick = { vm.setMuted(current.id, !current.muted) }, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text(if (current.muted) Messages.UNMUTE else Messages.MUTE) }
         }
-        if (groupDm && friendsUi.enabled) {
+        if (app.mjolnir.client.canAddPeople(current) && friendsUi.enabled) {
             OutlinedButton(onClick = { adding = true }, shape = ButtonShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(Messages.ADD_PEOPLE) }
         }
         if (canManage || groupDm) {
@@ -167,6 +168,7 @@ fun ChatSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, modifier: Modifier
         AddPeopleDialog(
             friendsUi.allFriends.filter { f -> members.none { it.deviceId == f.deviceId } }, room = app.mjolnir.protocol.Limits.MAX_GROUP_DM_PEOPLE - members.size,
             onAdd = { ids -> vm.addToGroupDm(current.id, ids); adding = false }, onClose = { adding = false },
+            note = app.mjolnir.client.addPeopleNote(current),
         )
     }
     if (renaming) RenameDialog(current, onSave = { vm.rename(current.id, it); renaming = false }, onClose = { renaming = false })

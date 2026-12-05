@@ -186,7 +186,7 @@ private fun Main(s: ChatSettings, owner: Boolean, canLeave: Boolean, canDelete: 
     }
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (canDelete || (chat.kind == ChatKind.GROUP_DM && chat.member)) ChatButton(Messages.RENAME_CHAT, { setMode(Mode.Renaming) }, tall = true)
-        if (chat.kind == ChatKind.GROUP_DM && chat.member) ChatButton(Messages.ADD_PEOPLE, { onClose(); s.actions.onAddPeople() }, tall = true)
+        if (app.mjolnir.client.canAddPeople(chat)) ChatButton(Messages.ADD_PEOPLE, { onClose(); s.actions.onAddPeople() }, tall = true)
         if (chat.member) ChatButton(if (chat.muted) Messages.UNMUTE else Messages.MUTE, { s.actions.onMute(!chat.muted) }, tall = true)
         if (canLeave(chat) && !soleOwner) {
             ChatButton(Messages.LEAVE_CHAT, { setMode(Mode.Confirm("Leave ${s.title}?", Messages.LEAVE_CHAT) { s.actions.onLeave() }) }, enabled = !owner, tall = true)

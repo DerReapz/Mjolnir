@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
+import app.mjolnir.client.Messages
 import app.mjolnir.protocol.ChatEvent
 import app.mjolnir.protocol.ChatKind
 import app.mjolnir.protocol.ChatInvite
@@ -376,6 +377,20 @@ class ChatsTabTest {
         val removed = msg("e1", me, null, 1, event = ChatEvent.MemberRemoved("zed", byAdmin = true))
         show(ui(chats = listOf(chat(last = removed)), selected = "c1", messages = listOf(removed), members = listOf(me, fred, zed)))
         onNodeWithText("Zed's laptop · Removed by the server admin").assertExists()
+    }
+
+    @Test fun dmOffersAddPeople() = runComposeUiTest { // owner decision: a DM grows into a group DM
+        var adding = 0
+        val dm = chat(name = "", space = "", spaceId = "", owner = "", kind = ChatKind.DM)
+        setContent { MjolnirTheme { ChatSettingsDialog(ChatSettings(dm, listOf(me, fred), emptyList(), "me", false, { it.name }, ChatSettingsActions(onAddPeople = { adding++ }), title = "Fred's phone"), onClose = {}) } }
+        onNodeWithText(Messages.ADD_PEOPLE).performClick()
+        assertEquals(1, adding)
+    }
+
+    @Test fun addPeopleToDmSaysItBecomesAGroup() = runComposeUiTest {
+        setContent { MjolnirTheme { AddPeopleDialog(listOf(zed), { it.name }, onAdd = {}, onClose = {}, note = Messages.ADD_PEOPLE_TO_DM_NOTE) } }
+        onNodeWithText(Messages.ADD_PEOPLE_TO_DM_NOTE).assertExists()
+        onNodeWithText("Zed's laptop").assertExists()
     }
 
     @Test fun emptyMemberListIsNotASoleOwner() = runComposeUiTest {

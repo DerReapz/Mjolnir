@@ -64,6 +64,24 @@ class ChatViewModelTest {
     private fun msg(id: String, author: Peer, text: String?, deleted: Boolean = false, byAdmin: Boolean = false) =
         app.mjolnir.protocol.ChatMessage(id, "c", author, 1, 1, text = text, deleted = deleted, deletedByAdmin = byAdmin)
 
+    @Test fun addPeopleGrowsADmIntoAGroupDm() = runTest { // owner decision: a DM grows into a group DM in place
+        controller = ChatController({ api }, ChatStore(tmp.newFolder("direct")), CoroutineScope(main.dispatcher), friendFeatures = { true }) { me.deviceId }
+        api.addFriend(sam); api.addFriend(ann)
+        val dm = api.chatState.addDm(sam)
+        val vm = newVm()
+        controller.refresh(); advanceUntilIdle()
+        val listed = controller.chats.value.single { it.id == dm }
+        assertTrue(app.mjolnir.client.canAddPeople(listed)) // the settings screen's *Add people*
+        assertEquals(app.mjolnir.client.Messages.ADD_PEOPLE_TO_DM_NOTE, app.mjolnir.client.addPeopleNote(listed))
+        assertEquals("Sam", vm.titleOf(listed))
+        vm.addToGroupDm(dm, listOf(ann.deviceId)); advanceUntilIdle()
+        val grown = controller.chats.value.single { it.id == dm }
+        assertEquals(app.mjolnir.protocol.ChatKind.GROUP_DM, grown.kind)
+        assertEquals("Ann, Sam", vm.titleOf(grown))
+        assertTrue(vm.isDirectChat(dm)) // still under Messages
+        assertNull(app.mjolnir.client.addPeopleNote(grown))
+    }
+
     @Test fun listGroupsBySpaceWithUnread() = runTest {
         api.asMemberOf("s2", admin, name = "Work")
         val crew = api.addChat("s1", "General", owner = me, members = listOf(me, sam))

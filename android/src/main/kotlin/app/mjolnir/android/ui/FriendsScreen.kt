@@ -248,15 +248,16 @@ fun NewDirectDialog(friends: List<Peer>, onStart: (personIds: List<String>, name
     )
 }
 
-/** *Add people* in a group DM: your friends who aren't in it, up to the group's room (10 people). */
+/** *Add people* in a group DM or a DM ([note] says a DM becomes a group DM): your friends who aren't in it, up to the room (10 people). */
 @Composable
-fun AddPeopleDialog(candidates: List<Peer>, room: Int, onAdd: (List<String>) -> Unit, onClose: () -> Unit) {
+fun AddPeopleDialog(candidates: List<Peer>, room: Int, onAdd: (List<String>) -> Unit, onClose: () -> Unit, note: String? = null) {
     val picked = remember { mutableStateListOf<String>() }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(Messages.ADD_PEOPLE) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (note != null) Text(note, color = Forge.Muted)
                 if (candidates.isEmpty()) Text(Messages.NO_FRIENDS_TO_MESSAGE, color = Forge.Muted)
                 if (room <= 0) Text(Messages.GROUP_FULL, color = Forge.Muted)
                 PickList(candidates, picked, max = room)

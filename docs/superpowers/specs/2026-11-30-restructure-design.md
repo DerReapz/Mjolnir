@@ -124,6 +124,7 @@ Today's spaces are renamed "servers" in everything users see. The relay and prot
   - A DM is a two-person chat. Opening one is allowed only between friends.
   - It uses the existing chat engine: messages, images, GIFs, video, files, mentions, receipts, edit and delete.
   - After an unfriend or a block, the DM stays readable, but sending is refused with `You can only message friends`.
+  - **Growing into a group (owner decision, 2026-12-05):** a DM involves no server and starts between 2 people; more can join when invited. Either person can *Add people* (a friend of theirs, under the same friends and blocks rules as group DMs; not while the DM is read-only after an unfriend or block). The chat then becomes a group DM in place: same chat, history, receipts and files, with a join line, and group DM rules apply from then on. Opening a DM with that person again later starts a new DM.
 - **Group DMs:**
   - Up to 10 people, started by anyone with friends they choose.
   - Members can add their own friends, up to the limit. Anyone can leave.
