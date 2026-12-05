@@ -30,6 +30,10 @@ import app.mjolnir.desktop.ui.VoiceActions
 import app.mjolnir.desktop.ui.VoiceUi
 import app.mjolnir.desktop.ui.shell.LayoutSamples.NOW
 import app.mjolnir.protocol.Space
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.onParent
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -129,6 +133,19 @@ class LayoutTest {
         u.chats, u.invites, u.unread, u.selfId, u.adminSpaceIds, u.selectedId, u.messages, u.members, u.nicknameOf, u.notice,
         presence = u.presence, voice = u.voice, servers = u.servers, spaces = u.spaces, friends = u.friends, server = u.server, profile = p,
     )
+
+    @Test fun hitTargetsAreAtLeast44() = runDesktopComposeUiTest(1280, 800) {
+        var ui by mutableStateOf(LayoutSamples.serverUi())
+        setContent { MjolnirTheme { ChatsTabContent(ui, ChatsActions(), now = { NOW }) } }
+        fun androidx.compose.ui.test.SemanticsNodeInteraction.big() = assertWidthIsAtLeast(44.dp).assertHeightIsAtLeast(44.dp)
+        for (d in listOf(Messages.addChannelTo("General"), Messages.INVITE_PEOPLE, Messages.LEAVE_VOICE_CALL, Messages.HIDE_MEMBER_LIST)) onNodeWithContentDescription(d).big()
+        onNodeWithText("▾ GENERAL").assertHeightIsAtLeast(44.dp)
+        onNodeWithText(Messages.PUSH_TO_TALK).assertHeightIsAtLeast(44.dp)
+        onNodeWithText(Messages.OPEN_MIC).assertHeightIsAtLeast(44.dp)
+        onNodeWithText(Messages.HOLD_TO_TALK).onParent().assertHeightIsAtLeast(44.dp)
+        ui = LayoutSamples.homeUi()
+        onNodeWithContentDescription(Messages.NEW_MESSAGE).big()
+    }
 
     @Test fun conversationHeaderOpenAndLockedCopy() = runComposeUiTest {
         var ui by mutableStateOf(LayoutSamples.serverUi())

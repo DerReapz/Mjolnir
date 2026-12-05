@@ -137,7 +137,7 @@ private fun HomeColumn(ui: ChatsUi, actions: ChatsActions, friendsSelected: Bool
             if (ui.friends) {
                 Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     ColumnHeading(Messages.DIRECT_MESSAGES, Modifier.weight(1f))
-                    IconButton(ShellIcons.plus, Messages.NEW_MESSAGE, onClick = actions.onNewDm, width = 32.dp, height = 32.dp, iconSize = 14.dp)
+                    IconButton(ShellIcons.plus, Messages.NEW_MESSAGE, onClick = actions.onNewDm, iconSize = 14.dp, visual = 32.dp)
                 }
                 for (chat in direct) DmRow(chat, ui, actions)
             }

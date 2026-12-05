@@ -655,7 +655,7 @@ private fun ConversationHeader(chat: ChatSummary, ui: ChatsUi, actions: ChatsAct
             app.mjolnir.desktop.ui.shell.IconButton(
                 app.mjolnir.desktop.ui.shell.ShellIcons.members, if (ui.showMembers) Messages.HIDE_MEMBER_LIST else Messages.SHOW_MEMBER_LIST,
                 onClick = actions.onToggleMembers, tint = if (ui.showMembers) Forge.text else Forge.muted,
-                fill = if (ui.showMembers) Forge.selected else Color.Transparent, width = 40.dp, visual = 34.dp,
+                fill = if (ui.showMembers) Forge.selected else Color.Transparent, visual = 34.dp,
             )
         }
     }

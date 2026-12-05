@@ -166,7 +166,7 @@ private fun ServerHeader(server: Space, ui: ChatsUi, actions: ChatsActions, open
             Text(server.name, Modifier.weight(1f, fill = false), style = shellText(16, family = ForgeFonts.grotesk700), maxLines = 1, overflow = TextOverflow.Ellipsis)
             ForgeIcon(ShellIcons.chevronDown, Forge.text, 14.dp)
         }
-        if (canInviteTo(server, ui.selfId, ui.servers)) IconButton(ShellIcons.invite, Messages.INVITE_PEOPLE, onClick = { invite(server, ui, actions, open) }, width = 40.dp)
+        if (canInviteTo(server, ui.selfId, ui.servers)) IconButton(ShellIcons.invite, Messages.INVITE_PEOPLE, onClick = { invite(server, ui, actions, open) }, width = 44.dp)
     }
 }
 
@@ -198,7 +198,7 @@ private fun ServerMenu(entries: List<MenuEntry>, onClose: () -> Unit) {
 internal fun ColumnNotice(text: String, color: Color, onDismiss: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), style = shellText(12, color))
-        IconButton(ShellIcons.cross, Messages.DISMISS, onClick = onDismiss, width = 36.dp, height = 36.dp, iconSize = 12.dp)
+        IconButton(ShellIcons.cross, Messages.DISMISS, onClick = onDismiss, iconSize = 12.dp, visual = 36.dp)
     }
 }
 
@@ -214,8 +214,8 @@ private fun LazyListScope.channelItems(server: Space, ui: ChatsUi, actions: Chat
             val collapsed = category != null && category.id in ui.collapsedCategories
             if (category != null) item(key = "category-${category.id}") {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 32.dp).clip(Forge.rowShape).clickable(role = Role.Button) { actions.onToggleCategory(category.id) }
-                        .padding(start = 6.dp, top = 6.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Forge.rowShape).clickable(role = Role.Button) { actions.onToggleCategory(category.id) }
+                        .padding(start = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -225,7 +225,7 @@ private fun LazyListScope.channelItems(server: Space, ui: ChatsUi, actions: Chat
                         )
                         category.access?.let { LockIcon(lockedNote(server, it)) }
                     }
-                    if (canCreate) IconButton(ShellIcons.plus, Messages.addChannelTo(category.name), onClick = { open.onNewChat(server, category.id) }, width = 32.dp, height = 32.dp, iconSize = 13.dp)
+                    if (canCreate) IconButton(ShellIcons.plus, Messages.addChannelTo(category.name), onClick = { open.onNewChat(server, category.id) }, iconSize = 13.dp, visual = 32.dp)
                 }
             }
             if (collapsed) continue

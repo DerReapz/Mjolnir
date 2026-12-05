@@ -219,17 +219,19 @@ internal fun VoiceConnectedBar(ui: VoiceUi, serverName: String?, actions: VoiceA
             }
             app.mjolnir.desktop.ui.shell.IconButton(
                 HANG_UP, Messages.LEAVE_VOICE_CALL, onClick = actions.onLeave, tint = Forge.danger, fill = Forge.dangerFill,
-                width = 40.dp, height = 44.dp, visual = 34.dp, iconSize = 16.dp,
+                visual = 34.dp, iconSize = 16.dp,
             )
         }
         Row(Modifier.fillMaxWidth().border(1.dp, Forge.voiceBorder, Forge.buttonShape).clip(Forge.buttonShape)) {
             for ((label, open) in listOf(Messages.PUSH_TO_TALK to false, Messages.OPEN_MIC to true)) {
                 val on = active.openMic == open
-                Text(
-                    label, style = voiceBody(12, if (on) ForgeFonts.inter600 else ForgeFonts.inter400, if (on) Forge.onAccent else Forge.text), textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f).background(if (on) Forge.accent else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable(role = Role.RadioButton) { if (!on) actions.onOpenMic(open) }.padding(vertical = 5.dp),
-                )
+                Box(
+                    Modifier.weight(1f).heightIn(min = 44.dp).background(if (on) Forge.accent else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable(role = Role.RadioButton) { if (!on) actions.onOpenMic(open) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = voiceBody(12, if (on) ForgeFonts.inter600 else ForgeFonts.inter400, if (on) Forge.onAccent else Forge.text), textAlign = TextAlign.Center)
+                }
             }
         }
         if (active.openMic) {
@@ -244,7 +246,7 @@ internal fun VoiceConnectedBar(ui: VoiceUi, serverName: String?, actions: VoiceA
 @Composable
 private fun HoldToTalkButton(talking: Boolean, onTalking: (Boolean) -> Unit) {
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 32.dp).clip(Forge.buttonShape)
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Forge.buttonShape)
             .background(if (talking) Forge.accent else Forge.panel, Forge.buttonShape)
             .border(1.dp, if (talking) Forge.accent else Forge.voiceBorder, Forge.buttonShape)
             .semantics { role = Role.Button }
