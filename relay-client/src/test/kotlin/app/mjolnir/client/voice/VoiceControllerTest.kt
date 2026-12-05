@@ -231,6 +231,18 @@ class VoiceControllerTest {
         assertTrue(c.supported.value)
     }
 
+    @Test fun theRostersParticipantsAreShownEvenForACallRoom() = test { fake, c, _ ->
+        // A DM call's room is in no server's room list: who is in it comes only from the session's roster.
+        c.join(VoiceRoom("call-1", "", "Call", fake.me.deviceId))
+        val link = fake.voiceLinks.single()
+        assertEquals(emptyList(), c.active.value!!.participants, "nobody known before the roster")
+        link.roster(listOf(fake.me.deviceId, "sam"))
+        eventually("both shown") { c.active.value?.participants == listOf(fake.me.deviceId, "sam") }
+        link.roster(listOf(fake.me.deviceId))
+        eventually("Sam left") { c.active.value?.participants == listOf(fake.me.deviceId) }
+        c.leave()
+    }
+
     @Test fun mutesAreSentAndShown() = test { fake, c, _ ->
         val lounge = fake.addVoiceRoom("s1", "Lounge")
         c.refresh(fake.spaces())

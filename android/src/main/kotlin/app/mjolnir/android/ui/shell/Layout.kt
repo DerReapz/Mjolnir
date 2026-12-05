@@ -132,6 +132,42 @@ fun voiceRoomLine(room: VoiceRoom, active: ActiveVoice?, selfId: String?, nameOf
     return VoiceRoomLine(Messages.voiceCount(room.participants.size, room.maxParticipants), people, people.joinToString(", ") { it.name })
 }
 
+/** What the voice screen shows: where the room is, who is in it (id to name), and the line under the room's name. */
+data class VoiceScreenModel(val place: String, val people: List<Pair<String, String>>, val subtitle: String)
+
+/**
+ * The voice screen's model. A server's room: its server as the place and the people its room list has. A DM or group
+ * DM call (a room in no server's list): the person or group it is with (the call's room is named so) as the place, and
+ * the people the session's roster has, named through [names] (nicknames), the group call's people, or for a DM the
+ * person called. Before anyone is known: just you. [nameOf] names a server room's people.
+ */
+fun voiceScreenModel(voice: app.mjolnir.android.ui.PhoneVoiceUi, serverName: String?, names: Map<String, String>, nameOf: (Peer) -> String): VoiceScreenModel {
+    val active = voice.active ?: return VoiceScreenModel(serverName.orEmpty(), emptyList(), "")
+    val self = voice.selfId
+    val room = voice.activeRoom
+    val people: List<Pair<String, String>>
+    val place: String
+    val max: Int
+    if (room != null) {
+        place = serverName.orEmpty()
+        max = room.maxParticipants
+        people = room.participants.map { it.deviceId to (if (it.deviceId == self) Messages.YOU else nameOf(it)) }
+    } else {
+        val group = voice.groupCalls.values.firstOrNull { it.roomId == active.roomId }
+        place = active.roomName
+        max = if (group != null) app.mjolnir.protocol.Limits.MAX_GROUP_DM_PEOPLE else app.mjolnir.protocol.Limits.MAX_DM_CALL_PEOPLE
+        people = active.participants.map { id ->
+            id to when (id) {
+                self -> Messages.YOU
+                else -> names[id] ?: group?.participants?.firstOrNull { it.deviceId == id }?.let(nameOf) ?: if (group == null) active.roomName else Messages.SOMEONE
+            }
+        }
+    }
+    val shown = people.ifEmpty { listOf((self ?: "me") to Messages.YOU) }
+    val subtitle = if (place.isEmpty()) "" else voiceScreenSubtitle(place, people.size.coerceAtLeast(1), max)
+    return VoiceScreenModel(place, shown, subtitle)
+}
+
 /** Under the voice screen's room name: "Home Test · 3 of 8". */
 fun voiceScreenSubtitle(place: String, n: Int, max: Int): String = Messages.roomOccupancy(place, n, max)
 

@@ -346,7 +346,7 @@ class MainActivity : ComponentActivity() {
                                 (spacesUi.canInviteByLink(activeSpace) || (!spacesUi.serverFeatures && activeSpace.adminId == spacesUi.selfId))
                             VoiceScreen(
                                 voiceUi, nameOf = { p -> names[p.deviceId] ?: p.name }, selfName = profile.name,
-                                place = activeSpace?.name ?: Messages.MESSAGES, sound = sound,
+                                serverName = activeSpace?.name, sound = sound, names = names,
                                 onBack = { voiceOpen = false },
                                 onInvite = if (canInvite) ({ voiceOpen = false; chatVm.close(); tab = PhoneTab.SERVERS; inviteRequest = activeSpace?.id }) else null,
                                 actions = PhoneVoiceActions(

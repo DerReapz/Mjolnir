@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import app.mjolnir.android.ui.shell.Avatar
 import app.mjolnir.android.ui.shell.ShellIcons
 import app.mjolnir.android.ui.shell.voiceRoomLine
-import app.mjolnir.android.ui.shell.voiceScreenSubtitle
 import app.mjolnir.android.ui.shell.voiceModeHint
 import app.mjolnir.android.ui.shell.RoundIconButton
 import androidx.compose.foundation.layout.fillMaxSize
@@ -238,36 +237,31 @@ private fun VoiceRoomNameField(name: String, onChange: (String) -> Unit) {
  */
 @Composable
 fun VoiceScreen(
-    voice: PhoneVoiceUi, nameOf: (Peer) -> String, selfName: String, place: String, sound: String,
+    voice: PhoneVoiceUi, nameOf: (Peer) -> String, selfName: String, serverName: String?, sound: String,
     onBack: () -> Unit, onInvite: (() -> Unit)?, actions: PhoneVoiceActions, modifier: Modifier = Modifier,
+    names: Map<String, String> = emptyMap(),
 ) {
     val active = voice.active ?: return
-    val room = voice.activeRoom
-    val people = room?.participants ?: emptyList()
+    // A server's room, or a DM / group call (in no server's list): its place and everyone in it (ruling L2-c).
+    val model = app.mjolnir.android.ui.shell.voiceScreenModel(voice, serverName, names, nameOf)
+    val place = model.place
     Column(modifier.fillMaxSize().background(Forge.Rail)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             RoundIconButton(ShellIcons.back, Messages.backKeepsVoice(place.ifEmpty { Messages.SERVERS }), onBack, fill = Forge.Surface)
             Column(Modifier.weight(1f)) {
                 Text(active.roomName, fontFamily = SpaceGrotesk, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = when {
-                    active.state is VoiceState.Reconnecting -> Messages.RECONNECTING
-                    room != null && place.isNotEmpty() -> voiceScreenSubtitle(place, people.size, room.maxParticipants)
-                    else -> place
-                }
+                val sub = if (active.state is VoiceState.Reconnecting) Messages.RECONNECTING else model.subtitle
                 if (sub.isNotEmpty()) Text(sub, color = Forge.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (onInvite != null) RoundIconButton(ShellIcons.invite, Messages.inviteTo(active.roomName), onInvite, fill = Forge.Surface)
         }
         voice.notice?.let { NoticeBar(it, actions.onDismissNotice) }
         voice.micPrompt?.let { MicPromptBar(it, actions.onOpenSettings, actions.onDismissMicPrompt) }
-        val tiles = people.ifEmpty { null }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val entries: List<Pair<String, String>> = tiles?.map { it.deviceId to (if (it.deviceId == voice.selfId) Messages.YOU else nameOf(it)) }
-                ?: listOf((voice.selfId ?: "me") to Messages.YOU)
-            for (pair in entries.chunked(2)) {
+            for (pair in model.people.chunked(2)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for ((id, label) in pair) {
                         val speaking = id in active.speaking

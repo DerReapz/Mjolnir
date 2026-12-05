@@ -126,6 +126,10 @@ class VoiceSession(
     /** Device ids of the room shown muted (this device's own [selfId] as set here, the others as the relay last said). */
     val mutedIds: StateFlow<Set<String>> = _mutedIds.asStateFlow()
 
+    private val _participants = MutableStateFlow<List<String>>(emptyList())
+    /** Member ids in the room as the relay's roster last said (this device's own included); empty while not connected. */
+    val participants: StateFlow<List<String>> = _participants.asStateFlow()
+
     @Volatile private var muted = false
     @Volatile private var talking = false
     /** Open mic sends only what sounds like speech; otherwise frames are sent while [setTalking] holds the gate. */
@@ -254,6 +258,7 @@ class VoiceSession(
         synchronized(lock) { speakers.clear() }
         _speaking.value = emptySet()
         _mutedIds.value = emptySet()
+        _participants.value = emptyList()
     }
 
     private fun setState(s: VoiceState) = _state.update { if (it is VoiceState.Ended) it else s }
@@ -269,6 +274,7 @@ class VoiceSession(
                     onRoster = { r ->
                         val ids = r.participants
                         roster = ids
+                        if (!ended.get()) _participants.value = ids
                         synchronized(lock) { speakers.keys.retainAll(ids.toSet()) }
                         synchronized(muteLock) {
                             if (!ended.get()) {
@@ -312,7 +318,7 @@ class VoiceSession(
                 if (!link.closeReason.isCompleted) link.close()
                 if (current === link) current = null
             }
-            roster = emptyList()
+            roster = emptyList() // the participants stay shown while it reconnects
             synchronized(lock) { speakers.clear() }
             if (live.isCompleted) { everLive = true; lostSince = nowMs(); attempt = 0 }
             val elapsed = nowMs() - lostSince

@@ -227,4 +227,34 @@ class LayoutViewModelTest {
         assertEquals(0, ui.requests)
         assertTrue(ui.dms.isEmpty() && ui.activeNow.isEmpty())
     }
+
+    @Test fun voiceScreenInACallShowsEveryoneAndTheCallsName() {
+        fun active(room: String, name: String, ids: List<String>) =
+            ActiveVoice(room, name, VoiceState.Live, emptySet(), muted = false, talking = false, openMic = true, participants = ids)
+        // A DM call: its room is in no server's list, so the session's roster says who is there; the place is the person.
+        val dm = app.mjolnir.android.ui.PhoneVoiceUi(supported = true, active = active("call-1", "Sam", listOf("me", "sam")), selfId = "me")
+        val m = voiceScreenModel(dm, serverName = null, names = emptyMap()) { it.name }
+        assertEquals("Sam", m.place)
+        assertEquals(listOf("me" to Messages.YOU, "sam" to "Sam"), m.people)
+        assertEquals("Sam · 2 of 2", m.subtitle)
+        // A group DM's call: names from the call's people (or a nickname), its group's title as the place.
+        val group = dm.copy(
+            active = active("call-2", "Friday crew", listOf("me", "kol", "andrea")),
+            groupCalls = mapOf("g1" to app.mjolnir.client.voice.GroupCall("g1", "call-2", listOf(me, kol, andrea))),
+        )
+        val g = voiceScreenModel(group, serverName = null, names = mapOf("andrea" to "Andy")) { it.name }
+        assertEquals("Friday crew", g.place)
+        assertEquals(listOf("me" to Messages.YOU, "kol" to "Kol", "andrea" to "Andy"), g.people)
+        assertEquals("Friday crew · 3 of 10", g.subtitle)
+        // Before the roster arrives: just you.
+        val early = voiceScreenModel(dm.copy(active = active("call-1", "Sam", emptyList())), null, emptyMap()) { it.name }
+        assertEquals(listOf("me" to Messages.YOU), early.people)
+        // A server's room keeps its room list and server name.
+        val lounge = VoiceRoom("lounge", "ht", "Lounge", "me", listOf(me, matt, big))
+        val server = dm.copy(rooms = mapOf("ht" to listOf(lounge)), active = active("lounge", "Lounge", listOf("me", "matt", "big")))
+        val s = voiceScreenModel(server, serverName = "Home Test", names = emptyMap()) { it.name }
+        assertEquals("Home Test", s.place)
+        assertEquals(listOf("me" to Messages.YOU, "matt" to "Matts mobile", "big" to "BigPc"), s.people)
+        assertEquals("Home Test · 3 of 8", s.subtitle)
+    }
 }

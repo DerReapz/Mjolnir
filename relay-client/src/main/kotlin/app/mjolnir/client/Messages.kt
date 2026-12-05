@@ -736,6 +736,8 @@ object Messages {
     const val MESSAGES = "Messages"
     const val SEND = "Send"
     const val YOU = "You"
+    /** Someone in a call this device has no name for yet. */
+    const val SOMEONE = "Someone"
     const val RECEIVED = "Received"
     const val DEVICES = "Devices"
     const val GUEST_ROOM = "Guest room"

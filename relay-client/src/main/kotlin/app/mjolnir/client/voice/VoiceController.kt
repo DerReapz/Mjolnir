@@ -47,10 +47,18 @@ data class ActiveVoice(
     val mutedIds: Set<String> = emptySet(),
     /** This device hears nothing (and its mic is muted) until undeafened. */
     val deafened: Boolean = false,
+    /**
+     * Member ids in the room as the relay's roster last said (this device's own included), for a room that is in no
+     * server's list too (a DM or group call); empty until the roster arrives.
+     */
+    val participants: List<String> = emptyList(),
 ) {
     /** Whether [deviceId] (a member id) shows 🔇: me ([selfId]) as set here, anyone else as the relay last said. */
     fun showsMuted(deviceId: String, selfId: String?): Boolean = if (deviceId == selfId) muted else deviceId in mutedIds
 }
+
+/** One reading of a session's flows, for [ActiveVoice]. */
+private data class Roster(val state: VoiceState, val speaking: Set<String>, val mutedIds: Set<String>, val participants: List<String>)
 
 /**
  * Voice rooms for the apps: the room list of every space, kept current from relay events, and the one [VoiceSession]
@@ -219,9 +227,13 @@ class VoiceController(
         lastReopenMs = Long.MIN_VALUE / 2
         _active.value = ActiveVoice(room.id, room.name, s.state.value, emptySet(), muted = false, talking = false, openMic = openMic)
         watcher = scope.launch {
-            combine(s.state, s.speaking, s.mutedIds, ::Triple).collect { (state, speaking, mutedIds) ->
+            combine(s.state, s.speaking, s.mutedIds, s.participants) { state, speaking, mutedIds, participants ->
+                Roster(state, speaking, mutedIds, participants)
+            }.collect { (state, speaking, mutedIds, participants) ->
                 if (state is VoiceState.Ended) ended(s, state.reason)
-                else synchronized(lock) { if (session === s) _active.update { it?.copy(state = state, speaking = speaking, mutedIds = mutedIds) } }
+                else synchronized(lock) {
+                    if (session === s) _active.update { it?.copy(state = state, speaking = speaking, mutedIds = mutedIds, participants = participants) }
+                }
             }
         }
         _clarityStatus.value = chain.status()
