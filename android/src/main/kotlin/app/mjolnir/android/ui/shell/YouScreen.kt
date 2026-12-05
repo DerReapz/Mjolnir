@@ -36,10 +36,10 @@ import app.mjolnir.client.Messages
 fun YouScreen(profile: YouProfile, profileId: String, updateCheck: String?, onOpen: (YouItem) -> Unit, onCheckUpdates: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Avatar(profileId, profile.initials, 64.dp, dot = Forge.Online)
+            Avatar(profileId, profile.initials, 64.dp, dot = youDotColor(profile.dot))
             Column(Modifier.weight(1f)) {
                 Text(profile.name, fontFamily = SpaceGrotesk, fontWeight = FontWeight.Bold, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(profile.status, color = Forge.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (profile.status.isNotEmpty()) Text(profile.status, color = Forge.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Column(Modifier.padding(top = 12.dp)) {
@@ -61,4 +61,12 @@ fun YouScreen(profile: YouProfile, profileId: String, updateCheck: String?, onOp
             }
         }
     }
+}
+
+/** You's dot colour: green online, yellow away, grey offline; none while unknown. */
+internal fun youDotColor(dot: YouDot?): androidx.compose.ui.graphics.Color? = when (dot) {
+    YouDot.ONLINE -> Forge.Online
+    YouDot.AWAY -> Forge.Away
+    YouDot.OFFLINE -> Forge.Muted
+    null -> null
 }

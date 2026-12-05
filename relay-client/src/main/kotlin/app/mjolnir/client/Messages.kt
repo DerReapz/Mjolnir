@@ -141,6 +141,8 @@ object Messages {
     const val UNMUTE = "Unmute"
     const val MUTED = "Muted"
     const val ONLINE = "Online"
+    const val AWAY = "Away"
+    const val OFFLINE = "Offline"
     const val NOT_FOR_OPEN_CHANNELS = "Open channels can't be joined or left — everyone in the server is in them."
     const val EDITED = "(edited)"
     const val MESSAGE_DELETED = "Message deleted"
@@ -583,7 +585,7 @@ object Messages {
     const val OFFLINE_GROUP = "Offline"
     /** An away member's line: "Away · active 12m ago" (hours past an hour, days past a day); "Away" while the time is unknown. */
     fun away(nowMs: Long, activeAtMs: Long?): String {
-        if (activeAtMs == null) return "Away"
+        if (activeAtMs == null) return AWAY
         val ago = (nowMs - activeAtMs).coerceAtLeast(0)
         val minutes = ago / 60_000
         return when {

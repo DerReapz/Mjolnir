@@ -306,7 +306,8 @@ class MainActivity : ComponentActivity() {
                 val spacesVm: SpacesViewModel = viewModel(factory = factory)
                 val spacesUi by spacesVm.state.collectAsState()
                 val deviceName = settingsVm.state.collectAsState().value.config?.deviceName ?: Build.MODEL
-                val profile = youProfile(accountState, deviceName, voiceActive?.roomName)
+                val presenceMap by chatVm.presence.collectAsState()
+                val profile = youProfile(accountState, deviceName, voiceActive?.roomName, (voiceUi.selfId ?: spacesUi.selfId)?.let(presenceMap::get))
                 val activeSpace = voiceUi.activeRoom?.spaceId?.let { id -> (spacesUi.spaces + voiceUi.spaces).firstOrNull { it.id == id } }
                 Scaffold(
                     containerColor = Forge.Background,

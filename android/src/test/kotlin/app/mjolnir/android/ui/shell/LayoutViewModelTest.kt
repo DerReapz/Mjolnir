@@ -191,10 +191,15 @@ class LayoutViewModelTest {
     @Test fun youHoldsSettingsAndUpdates() {
         assertEquals(listOf(YouItem.ACCOUNT, YouItem.VOICE, YouItem.SENDING, YouItem.UPDATES, YouItem.ABOUT), YouItem.entries)
         assertEquals(listOf("Account", "Voice settings", "Send settings", "Check for updates", "About"), YouItem.entries.map { it.label })
-        val signedIn = youProfile(AccountState.SignedIn(Account("me", "devilz", "Devilz Reapz")), "Pixel 8", voiceRoom = null)
-        assertEquals(YouProfile("Devilz Reapz", "DR", "Online"), signedIn)
-        assertEquals("In voice: Lounge", youProfile(AccountState.SignedIn(Account("me", "devilz", "Devilz Reapz")), "Pixel 8", "Lounge").status)
-        val device = youProfile(AccountState.DeviceMode, "Pixel 8", null)
+        val acct = AccountState.SignedIn(Account("me", "devilz", "Devilz Reapz"))
+        val signedIn = youProfile(acct, "Pixel 8", voiceRoom = null, presence = Presence(online = true, lastSeenMs = null))
+        assertEquals(YouProfile("Devilz Reapz", "DR", "Online", YouDot.ONLINE), signedIn)
+        assertEquals(YouProfile("Devilz Reapz", "DR", "In voice: Lounge", YouDot.ONLINE), youProfile(acct, "Pixel 8", "Lounge", Presence(true, null)))
+        // The relay's own word on you: away (idle), offline (not connected), or nothing while unknown (no relay yet, an old relay).
+        assertEquals(YouProfile("Devilz Reapz", "DR", "Away", YouDot.AWAY), youProfile(acct, "Pixel 8", null, Presence(true, null, away = true, activeAtMs = 5)))
+        assertEquals(YouProfile("Devilz Reapz", "DR", "Offline", YouDot.OFFLINE), youProfile(acct, "Pixel 8", null, Presence(false, 10)))
+        assertEquals(YouProfile("Devilz Reapz", "DR", "", null), youProfile(acct, "Pixel 8", null, presence = null))
+        val device = youProfile(AccountState.DeviceMode, "Pixel 8", null, null)
         assertEquals("Pixel 8", device.name)
         assertEquals("P8", device.initials)
         // Every old Settings section is under one of You's rows.

@@ -295,11 +295,22 @@ enum class YouItem(val label: String, val parts: Set<SettingsPart>) {
 /** The You row that holds [part]. */
 fun youPageFor(part: SettingsPart): YouItem = YouItem.entries.first { part in it.parts }
 
-/** You's header: the account's display name (device mode: the device's name), initials, and the status line. */
-data class YouProfile(val name: String, val initials: String, val status: String)
+/** You's status dot: green online, yellow away, grey offline. */
+enum class YouDot { ONLINE, AWAY, OFFLINE }
 
-fun youProfile(account: AccountState?, deviceName: String, voiceRoom: String?): YouProfile {
+/** You's header: the account's display name (device mode: the device's name), initials, the status line and dot (none while unknown). */
+data class YouProfile(val name: String, val initials: String, val status: String, val dot: YouDot? = null)
+
+fun youProfile(account: AccountState?, deviceName: String, voiceRoom: String?, presence: Presence? = null): YouProfile {
     val name = (account as? AccountState.SignedIn)?.account?.displayName?.ifBlank { null }
         ?: (account as? AccountState.SignedIn)?.account?.username ?: deviceName
-    return YouProfile(name, initials(name), voiceRoom?.let(Messages::inVoice) ?: Messages.ONLINE)
+    // The relay's word on you (as the PC's user panel follows its relay): nothing while it is unknown.
+    val (status, dot) = when {
+        voiceRoom != null -> Messages.inVoice(voiceRoom) to YouDot.ONLINE
+        presence == null -> "" to null
+        presence.online && presence.away -> Messages.AWAY to YouDot.AWAY
+        presence.online -> Messages.ONLINE to YouDot.ONLINE
+        else -> Messages.OFFLINE to YouDot.OFFLINE
+    }
+    return YouProfile(name, initials(name), status, dot)
 }

@@ -54,7 +54,7 @@ fun BottomNav(
             ) {
                 Box {
                     when (tab) {
-                        PhoneTab.YOU -> Avatar(youId, you.initials, 24.dp, dot = Forge.Online, ring = Forge.Column)
+                        PhoneTab.YOU -> Avatar(youId, you.initials, 24.dp, dot = youDotColor(you.dot), ring = Forge.Column)
                         else -> Icon(
                             when (tab) { PhoneTab.SERVERS -> ShellIcons.servers; PhoneTab.MESSAGES -> ShellIcons.chat; else -> ShellIcons.send },
                             contentDescription = null, tint = color, modifier = Modifier.size(22.dp),
