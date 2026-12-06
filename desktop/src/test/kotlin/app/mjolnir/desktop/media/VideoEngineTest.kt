@@ -33,6 +33,15 @@ class VideoEngineTest {
         NowPlaying.stopped(a)
     }
 
+    // A streamed clip's rotation flag isn't readable before it arrives: a portrait clip decoding landscape is turned 90°.
+    @Test fun streamedPictureTurnsFromTheAttachmentsUprightSize() {
+        assertEquals(90, streamTurn(1080 to 1920, 1920, 1080))
+        assertEquals(0, streamTurn(1080 to 1920, 1080, 1920)) // already upright
+        assertEquals(0, streamTurn(1920 to 1080, 1920, 1080))
+        assertEquals(0, streamTurn(1000 to 1000, 1920, 1080)) // square: nothing to tell
+        assertEquals(0, streamTurn(1080 to 1920, 0, 0)) // size not known
+    }
+
     @Test fun bubbleSizes() {
         assertEquals(320.dp to 180.dp, videoSize(1920 to 1080))
         assertEquals(320.dp to 180.dp, videoSize(160 to 90)) // small videos fill the 320 px bubble

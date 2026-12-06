@@ -281,7 +281,8 @@ private sealed interface VideoPhase {
     data object Still : VideoPhase
     /** Downloading into the cache: [fraction] done. */
     data class Fetching(val fraction: Float) : VideoPhase
-    data class Playing(val engine: VideoEngine, val file: File) : VideoPhase
+    /** Playing [file], or streaming from the local server while [file] is null. */
+    data class Playing(val engine: VideoEngine, val file: File?) : VideoPhase
     /** JavaFX can't decode it: the system player can try ([file] is the cached copy). */
     data class Unplayable(val file: File) : VideoPhase
     /** The file couldn't be fetched (offline, or its message was deleted); clicking tries again. */
@@ -338,31 +339,27 @@ private class VideoHold(val media: ChatMediaSource, val fileId: String) {
  */
 @Composable
 private fun VideoBubble(att: Attachment, media: ChatMediaSource, video: VideoSupport, showing: Boolean) {
-    PinWhileShown(media, att.thumbFileId)
+    PinWhileShown(media, att.thumbFileId, att.posterFileId)
     var thumb by remember(att.fileId) { mutableStateOf<ImageBitmap?>(null) }
+    var poster by remember(att.fileId) { mutableStateOf<ImageBitmap?>(null) }
     var phase by remember(att.fileId) { mutableStateOf<VideoPhase>(VideoPhase.Still) }
     val hold = remember(att.fileId) { VideoHold(media, att.fileId) }
     DisposableEffect(hold) { onDispose { hold.releaseAll() } }
     val connects by media.connects.collectAsState()
     LaunchedEffect(att.fileId, connects) {
         if (thumb == null) thumb = orNull { media.thumbnail(att)?.let { withContext(Dispatchers.IO) { decodeImage(it, MEDIA_MAX_PX) } } }
+        // The sender's bigger poster frame replaces the thumbnail once here (a sharp still before play).
+        if (poster == null && att.posterFileId != null) poster = orNull { media.poster(att)?.let { withContext(Dispatchers.IO) { decodeImage(it, MEDIA_MAX_PX * 2) } } }
     }
+    val still = poster ?: thumb
     val stage = LocalVideoStage.current
     var bounds by remember { mutableStateOf<Rect?>(null) }
     val inView = !stage.covered && stage.viewport.value.let { v -> v == null || bounds.let { b -> b == null || v.encloses(b) } }
     val current = phase
     val requester = remember { BringIntoViewRequester() }
-    if (current is VideoPhase.Playing) {
-        val error by current.engine.error.collectAsState()
-        val playing by current.engine.playing.collectAsState()
-        LaunchedEffect(error) { if (error != null) { hold.releaseEngine(); phase = VideoPhase.Unplayable(current.file) } }
-        // Not while it is being scrolled into view (below): it starts there partly hidden by its own controls.
-        var settled by remember(current.engine) { mutableStateOf(false) }
-        LaunchedEffect(current.engine) { withFrameNanos {}; runCatching { requester.bringIntoView() }; settled = true }
-        LaunchedEffect(showing, inView, playing, settled) { if (playing && (!showing || (settled && !inView))) current.engine.pause() }
-    }
     val scope = rememberCoroutineScope()
-    val start: () -> Unit = {
+    val size = att.validSize() ?: thumb?.let { it.width to it.height }
+    val playFile: () -> Unit = {
         scope.launch {
             hold.pin()
             phase = VideoPhase.Fetching(0f)
@@ -388,14 +385,48 @@ private fun VideoBubble(att: Attachment, media: ChatMediaSource, video: VideoSup
             phase = VideoPhase.Playing(engine, file)
         }
     }
-    val size = att.validSize() ?: thumb?.let { it.width to it.height }
+    if (current is VideoPhase.Playing) {
+        val error by current.engine.error.collectAsState()
+        val playing by current.engine.playing.collectAsState()
+        LaunchedEffect(error) {
+            if (error == null) return@LaunchedEffect
+            hold.releaseEngine()
+            // A stream that won't play: try the whole file (the stream may be what failed); a file that won't: unplayable here.
+            if (current.file == null) { phase = VideoPhase.Still; playFile() } else phase = VideoPhase.Unplayable(current.file)
+        }
+        // Not while it is being scrolled into view (below): it starts there partly hidden by its own controls.
+        var settled by remember(current.engine) { mutableStateOf(false) }
+        LaunchedEffect(current.engine) { withFrameNanos {}; runCatching { requester.bringIntoView() }; settled = true }
+        LaunchedEffect(showing, inView, playing, settled) { if (playing && (!showing || (settled && !inView))) current.engine.pause() }
+    }
+    // Item 2: straight from the local range server (backed by the cache): it starts after the first chunk, seeks by
+    // range, and a replay is local. Anything the stream can't do falls back to the whole file.
+    val start: () -> Unit = {
+        val url = media.streamUrl(att)
+        if (url == null) playFile()
+        else scope.launch {
+            hold.pin()
+            val engine = try {
+                video.engine().also { hold.engine = it; withContext(Dispatchers.IO) { it.loadStream(url, att.validSize()) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                hold.releaseEngine(); playFile(); return@launch
+            } catch (_: LinkageError) {
+                hold.releaseEngine(); playFile(); return@launch
+            }
+            NowPlaying.start(engine)
+            engine.play()
+            phase = VideoPhase.Playing(engine, null)
+        }
+    }
     val (w, h) = videoSize(size)
     if (current is VideoPhase.Playing) {
         // The player is taller than the still (its controls): it is scrolled wholly into view (above) as it starts.
         Box(Modifier.bringIntoViewRequester(requester).clip(mediaShape).border(1.dp, Forge.border, mediaShape).trackBounds { bounds = it }) {
             InlineVideoPlayer(current.engine, video, w, h, att.name, showPicture = inView) {
                 Box(Modifier.fillMaxSize().background(VIDEO_FRAME).testTag("video-cover")) {
-                    thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    still?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                 }
             }
         }
@@ -409,8 +440,11 @@ private fun VideoBubble(att: Attachment, media: ChatMediaSource, video: VideoSup
             .then(if (clickable) Modifier.clickable(role = Role.Button, onClick = start) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        thumb?.let {
-            Image(it, null, Modifier.fillMaxSize().testTag("video-thumb").alpha(if (current is VideoPhase.Unplayable) 0.35f else 1f), contentScale = ContentScale.Crop)
+        still?.let {
+            Image(
+                it, null, Modifier.fillMaxSize().testTag(if (poster != null) "video-poster" else "video-thumb").alpha(if (current is VideoPhase.Unplayable) 0.35f else 1f),
+                contentScale = ContentScale.Crop,
+            )
         }
         when (current) {
             is VideoPhase.Unplayable -> Column(
@@ -428,7 +462,7 @@ private fun VideoBubble(att: Attachment, media: ChatMediaSource, video: VideoSup
                         Text(Messages.RETRY, style = body(12, FontWeight.SemiBold, Forge.accent, ForgeFonts.inter600)) // the tile is the button
                     }
                 }
-                if (length != null && thumb != null) DurationBadge(length, Modifier.align(Alignment.BottomEnd).padding(6.dp))
+                if (length != null && still != null) DurationBadge(length, Modifier.align(Alignment.BottomEnd).padding(6.dp))
             }
         }
     }

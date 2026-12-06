@@ -19,7 +19,8 @@ import javafx.scene.media.MediaView
 
 /**
  * The desktop's [Thumbnailer]: pictures through [ImageIoThumbnailer]; a video through JavaFX, capturing its length, its
- * upright size and a frame at 1 s (or halfway through a shorter one), turned by its rotation flag ([videoRotation]). The
+ * upright size and a frame at 1 s (or halfway through a shorter one), turned by its rotation flag ([videoRotation]), as the
+ * 320 px thumbnail and the 1280 px poster ([Thumb.poster]). The
  * JavaFX work runs on its own thread while the calling (IO) thread waits at most [TIMEOUT_MS] in all, JavaFX's start
  * included; on a timeout or any failure the video gets no thumbnail and is sent as a plain video tile (ruling CV-P2).
  */
@@ -59,7 +60,8 @@ object DesktopVideoThumbnailer : Thumbnailer {
                                 val sideways = turn == 90 || turn == 270
                                 val w = if (sideways) media.height else media.width
                                 val h = if (sideways) media.width else media.height
-                                if (w > 0 && h > 0) result.set(Thumb(ImageIoThumbnailer.jpegThumbnail(frame), w, h, length?.toLong()))
+                                // The poster: the same frame, bigger (up to 1280 px), shown in the player before play.
+                                if (w > 0 && h > 0) result.set(Thumb(ImageIoThumbnailer.jpegThumbnail(frame), w, h, length?.toLong(), poster = ImageIoThumbnailer.jpegPoster(frame)))
                             } finally {
                                 done.countDown()
                             }

@@ -2,6 +2,8 @@
 
 package app.mjolnir.desktop.ui
 
+import app.mjolnir.client.Messages
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -26,6 +28,30 @@ class SettingsTabTest {
         onNodeWithText("Show Mjolnir in Explorer's Send to menu").assertExists()
         onNodeWithText("Keep running in the tray when I close this window").assertExists()
         onNodeWithText("Mjolnir $APP_VERSION", substring = true).assertExists()
+    }
+
+    // Item 2: Settings → Keep recent clips: the choices, what the cache holds, Clear clips; a pick applies at once.
+    @Test fun keepRecentClipsCard() = runComposeUiTest {
+        val gb = 1L shl 30
+        var cap by mutableStateOf(gb)
+        val picked = mutableListOf<Long>(); var cleared = 0
+        setContent {
+            MjolnirTheme {
+                SettingsTabContent(
+                    draft, {}, null, RelayTest.Idle, {}, {}, null, {}, {},
+                    clipsCard = { ClipCacheSection(cap, 300L shl 20, onPick = { picked += it; cap = it }, onClear = { cleared++ }) },
+                )
+            }
+        }
+        onNodeWithText(Messages.keepRecentClips(gb)).assertExists()
+        onNodeWithText(Messages.KEEP_RECENT_CLIPS_NOTE).assertExists()
+        onNodeWithText(Messages.clipsUsing(300L shl 20)).assertExists()
+        for (label in listOf("512 MB", "1 GB", "2 GB", "5 GB")) onNodeWithText(label).assertExists()
+        onNodeWithText("2 GB").performClick()
+        assertEquals(listOf(2 * gb), picked)
+        onNodeWithText(Messages.keepRecentClips(2 * gb)).assertExists()
+        onNodeWithText(Messages.CLEAR_CLIPS).performClick()
+        assertEquals(1, cleared)
     }
 
     @Test fun testResultsAreShownAsMockedUp() = runComposeUiTest {

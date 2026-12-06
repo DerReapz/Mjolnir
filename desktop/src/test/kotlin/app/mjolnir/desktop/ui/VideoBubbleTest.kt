@@ -53,6 +53,8 @@ internal class FakeEngine(
     private val failLoad: Throwable? = null, private val length: Long = 42_000, private val failRelease: Throwable? = null,
     /** Holds release's completion back until [finishRelease], as JavaFX disposes later on its own thread. */
     private val holdRelease: Boolean = false,
+    /** Thrown by [loadStream] (a stream the engine can't open). */
+    private val failStream: Throwable? = null,
 ) : VideoEngine {
     override val positionMs = MutableStateFlow(0L)
     override val durationMs = MutableStateFlow<Long?>(null)
@@ -63,6 +65,11 @@ internal class FakeEngine(
     override fun load(file: File) {
         failLoad?.let { throw it }
         loaded = file; durationMs.value = length
+    }
+    @Volatile var loadedUrl: String? = null
+    override fun loadStream(url: String, upright: Pair<Int, Int>?) {
+        failStream?.let { throw it }
+        loadedUrl = url; durationMs.value = length
     }
     override fun play() { check(!released) { "played after release" }; playing.value = true }
     override fun pause() { playing.value = false }
@@ -92,9 +99,16 @@ internal class VideoMedia(private val thumbs: Map<String, File>, private val fil
     var gate = CompletableDeferred(Unit)
     var progress: Pair<Long, Long>? = null
     val pinned = mutableListOf<String>()
+    /** The local streaming URL handed to players; null: no streaming (download first). */
+    var stream: String? = null
+    var posters: Map<String, File> = emptyMap()
+    @Volatile var videoCalls = 0
+    override fun streamUrl(att: Attachment): String? = stream?.let { "$it/${att.fileId}" }
+    override suspend fun poster(att: Attachment): File? = att.posterFileId?.let(posters::get)
     override suspend fun thumbnail(att: Attachment): File? = att.thumbFileId?.let(thumbs::get)
     override suspend fun file(att: Attachment): File = files.getValue(att.fileId)
     override suspend fun video(att: Attachment, onProgress: (Long, Long) -> Unit): File {
+        videoCalls++
         progress?.let { (d, t) -> onProgress(d, t) }
         gate.await()
         return file(att)
@@ -184,6 +198,43 @@ class VideoBubbleTest {
         onNodeWithContentDescription("Play").performClick()
         waitForIdle()
         assertTrue(engine.playing.value)
+    }
+
+    // Item 2: the player streams from the local range server; nothing waits for the whole clip.
+    @Test fun streamsFromTheLocalUrlWithoutDownloadingFirst() = runComposeUiTest {
+        val media = media().apply { gate = CompletableDeferred(); stream = "http://127.0.0.1:5000/secret" } // a download would hang
+        val video = FakeVideo()
+        show(ui(listOf(msg("m1", video())), media, video))
+        play()
+        val engine = video.engines.single()
+        assertEquals("http://127.0.0.1:5000/secret/v1", engine.loadedUrl)
+        assertNull(engine.loaded)
+        assertEquals(0, media.videoCalls, "no whole-file download")
+        assertTrue(engine.playing.value)
+        assertTrue("v1" in media.pins(), "kept in the cache while it plays")
+        // Seeking goes to the engine, which asks the server for that range.
+        engine.seek(30_000)
+        awaitText("0:30 / 0:42")
+    }
+
+    // A stream the engine can't open falls back to downloading the clip and playing the file.
+    @Test fun streamFailureFallsBackToTheFile() = runComposeUiTest {
+        val media = media().apply { stream = "http://127.0.0.1:5000/secret" }
+        val video = FakeVideo { FakeEngine(failStream = java.io.IOException("no stream")) }
+        show(ui(listOf(msg("m1", video())), media, video))
+        play()
+        assertEquals(clipFile, video.engines.last().loaded)
+        assertEquals(1, media.videoCalls)
+    }
+
+    // Item 2: the sender's poster frame shows in the bubble before play (over the small thumbnail).
+    @Test fun posterShownBeforePlay() = runComposeUiTest {
+        val poster = File(dir, "poster.jpg").also { ImageIO.write(BufferedImage(128, 72, BufferedImage.TYPE_INT_RGB), "jpg", it) }
+        val media = media().apply { posters = mapOf("p1" to poster) }
+        show(ui(listOf(msg("m1", video().copy(posterFileId = "p1"))), media, FakeVideo()))
+        awaitTag("video-poster")
+        onNodeWithTag("video-picture").assertDoesNotExist() // not playing yet
+        onNodeWithText("0:42").assertExists()
     }
 
     @Test fun unavailableOffersRetry() = runComposeUiTest {

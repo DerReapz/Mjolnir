@@ -193,6 +193,14 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
                     PrivacySection(friendsView.blocked, nicknameOf = { p -> nicknames.nicknameOr(p.deviceId, p.name) }, onUnblock = { c.unblock(it.deviceId) }, heading = false)
                 }
             },
+            clipsCard = {
+                val cap by c.clipCacheBytes.collectAsState()
+                // What the cache holds, read again when the cap changes or after Clear clips.
+                var used by remember { mutableStateOf(0L) }
+                var clears by remember { mutableStateOf(0) }
+                LaunchedEffect(cap, clears) { used = withContext(Dispatchers.IO) { c.chatMediaUsedBytes() } }
+                ClipCacheSection(cap, used, onPick = c::setClipCacheBytes, onClear = { scope.launch(Dispatchers.IO) { c.clearChatMedia(); clears++ } })
+            },
             voiceCard = {
                 VoiceSettingsCard(
                     settings = config.voice, status = voiceStatus, mics = mics, speakers = speakers, micCheck = micLevels,
@@ -241,6 +249,8 @@ fun SettingsTabContent(
     privacyCard: (@Composable () -> Unit)? = null,
     /** The Account card ([AccountSection]), first, while signed in to an accounts relay; it applies at once, not with Save. */
     accountCard: (@Composable () -> Unit)? = null,
+    /** *Keep recent clips* ([ClipCacheSection]); it applies at once, not with Save. */
+    clipsCard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -291,6 +301,7 @@ fun SettingsTabContent(
                 }
             }
             voiceCard?.invoke()
+            clipsCard?.let { card -> SettingsCard(Messages.KEEP_RECENT_CLIPS, Modifier.fillMaxWidth()) { card() } }
             privacyCard?.let { card -> SettingsCard(Messages.PRIVACY, Modifier.fillMaxWidth()) { card() } }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -312,6 +323,33 @@ fun SettingsTabContent(
             }
             ForgePrimaryButton("Save", onClick = onSave, enabled = !saving, big = true)
         }
+    }
+}
+
+/**
+ * Settings → *Keep recent clips: 1 GB*: how much played chat media stays on this PC (the cache's cap, saved and applied at
+ * once), what it holds now, and *Clear clips*.
+ */
+@Composable
+internal fun ClipCacheSection(capBytes: Long, usedBytes: Long, onPick: (Long) -> Unit, onClear: () -> Unit) {
+    val muted = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 13.sp, color = Forge.muted)
+    Text(Messages.keepRecentClips(capBytes), style = TextStyle(fontFamily = ForgeFonts.inter600, fontSize = 14.sp, color = Forge.text))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (choice in app.mjolnir.client.ChatMediaCache.CAP_CHOICES) {
+            val on = choice == capBytes
+            Text(
+                Messages.clipCap(choice),
+                style = TextStyle(fontFamily = if (on) ForgeFonts.inter600 else ForgeFonts.inter400, fontSize = 13.sp, color = if (on) Forge.onAccent else Forge.text),
+                modifier = Modifier.background(if (on) Forge.accent else androidx.compose.ui.graphics.Color.Transparent, Forge.buttonShape)
+                    .border(1.dp, Forge.border, Forge.buttonShape).clickable(role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(choice) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+    }
+    Text(Messages.KEEP_RECENT_CLIPS_NOTE, style = muted)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(Messages.clipsUsing(usedBytes), Modifier.weight(1f), style = muted)
+        ForgeSecondaryButton(Messages.CLEAR_CLIPS, onClick = onClear)
     }
 }
 

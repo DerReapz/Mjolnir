@@ -59,6 +59,11 @@ import kotlinx.coroutines.flow.StateFlow
 interface VideoEngine {
     /** Opens [file]; an unplayable one fails here (any exception) or later through [error]. */
     fun load(file: File)
+    /**
+     * Opens the clip at [url] (the local streaming server: the player asks for byte ranges as it plays and seeks).
+     * [upright] is the attachment's upright size, from which a sideways picture is turned. Fails like [load].
+     */
+    fun loadStream(url: String, upright: Pair<Int, Int>?): Unit = throw UnsupportedOperationException("no streaming")
     fun play()
     fun pause()
     fun seek(ms: Long)

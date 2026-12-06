@@ -160,14 +160,35 @@ class JavaFxEngine : VideoEngine {
     override fun load(file: File) {
         JavaFx.start()
         rotation = videoRotation(file)
+        open(file.toURI().toString(), null)
+    }
+
+    /**
+     * Opens the stream at [url] (HTTP with byte ranges, from the local media server). The file's rotation flag can't be
+     * read before it arrives, so the picture is turned by [streamTurn] from [upright] once JavaFX knows the frame size.
+     */
+    override fun loadStream(url: String, upright: Pair<Int, Int>?) {
+        JavaFx.start()
+        rotation = 0
+        open(url, upright)
+    }
+
+    private fun open(uri: String, upright: Pair<Int, Int>?) {
         JavaFx.runIfStarted {
             if (released) return@runIfStarted
             try {
-                val media = Media(file.toURI().toString())
+                val media = Media(uri)
                 media.setOnError { fail(media.error) }
                 val p = MediaPlayer(media)
                 p.setOnError { fail(p.error) }
-                p.setOnReady { _duration.value = media.duration.toMillis().takeIf { it.isFinite() && it > 0 }?.toLong() }
+                p.setOnReady {
+                    _duration.value = media.duration.toMillis().takeIf { it.isFinite() && it > 0 }?.toLong()
+                    if (upright != null) {
+                        rotation = streamTurn(upright, media.width, media.height)
+                        val v = view; val sc = v?.scene
+                        if (v != null && sc != null) fit(v, sc, rotation) // a panel shown before the size was known
+                    }
+                }
                 p.currentTimeProperty().addListener { _, _, t -> _position.value = t.toMillis().toLong() }
                 p.setOnPlaying { _playing.value = true }
                 p.setOnPaused { _playing.value = false }
@@ -218,6 +239,14 @@ class JavaFxEngine : VideoEngine {
         }
     }
 
+    /** Turns [v] by [turn] degrees and fits it to [scene] (the fit box is the view's own, before turning). On the JavaFX thread. */
+    private fun fit(v: MediaView, scene: Scene, turn: Int) {
+        v.rotate = turn.toDouble()
+        val sideways = turn == 90 || turn == 270
+        v.fitWidthProperty().bind(if (sideways) scene.heightProperty() else scene.widthProperty())
+        v.fitHeightProperty().bind(if (sideways) scene.widthProperty() else scene.heightProperty())
+    }
+
     /**
      * A Swing panel showing the video, scaled to fit with its aspect kept, on black, turned upright. Call on the AWT
      * thread, after [load] succeeded (JavaFX is then running; otherwise the panel stays black).
@@ -228,14 +257,22 @@ class JavaFxEngine : VideoEngine {
         val turn = rotation
         JavaFx.runIfStarted {
             view?.mediaPlayer = null // a panel shown before (the bubble was covered, then shown again)
-            val v = MediaView(player).apply { isPreserveRatio = true; isSmooth = true; rotate = turn.toDouble() }
+            val v = MediaView(player).apply { isPreserveRatio = true; isSmooth = true }
             view = v
             val scene = Scene(StackPane(v), Color.BLACK)
-            val sideways = turn == 90 || turn == 270 // the fit box is the view's own, before turning
-            v.fitWidthProperty().bind(if (sideways) scene.heightProperty() else scene.widthProperty())
-            v.fitHeightProperty().bind(if (sideways) scene.widthProperty() else scene.heightProperty())
+            fit(v, scene, turn)
             panel.scene = scene
         }
         return panel
     }
+}
+
+/**
+ * How far to turn a streamed clip's picture: a clip sent upright as portrait ([upright], from its attachment) whose frames
+ * decode landscape was recorded sideways with a rotation flag (phones turn it 90° clockwise); 0 otherwise.
+ */
+internal fun streamTurn(upright: Pair<Int, Int>, frameWidth: Int, frameHeight: Int): Int {
+    val (w, h) = upright
+    if (w <= 0 || h <= 0 || frameWidth <= 0 || frameHeight <= 0) return 0
+    return if ((w < h) != (frameWidth < frameHeight) && w != h && frameWidth != frameHeight) 90 else 0
 }
