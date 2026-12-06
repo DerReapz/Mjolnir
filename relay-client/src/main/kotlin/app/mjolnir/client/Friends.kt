@@ -67,6 +67,43 @@ fun chatDisplayName(chat: ChatSummary, members: List<Peer>, selfId: String?, sho
     }
 }
 
+/**
+ * A one-to-one DM row's second line, only when there is one: `In voice: {room}` ([roomName] names the room, null when
+ * this device can't), else `Away · active …`; nothing while plainly online or offline.
+ */
+fun dmRowLine(presence: Presence?, roomName: (String) -> String?, nowMs: Long): String? {
+    presence ?: return null
+    presence.voiceRoomId?.let(roomName)?.let { return Messages.inVoice(it) }
+    if (presence.online && presence.away) return Messages.away(nowMs, presence.activeAtMs)
+    return null
+}
+
+/** A group DM's avatar: two of its other members, overlapped. */
+fun groupFaces(members: List<Peer>, selfId: String?): List<Peer> = members.filter { it.deviceId != selfId }.take(2)
+
+/** One hit of *Find or start a conversation*. */
+sealed interface ConversationMatch {
+    /** A DM or group DM there is, shown as [label]. */
+    data class Open(val chat: ChatSummary, val label: String) : ConversationMatch
+    /** A friend with no DM yet: picking them starts one. */
+    data class Start(val friend: Peer, val label: String) : ConversationMatch
+}
+
+/**
+ * *Find or start a conversation*: the conversations of [labelled] whose label holds [query] (all of them while it is
+ * blank), then the [friends] whose name holds it and who have no DM yet ([dmPartners]), to start one.
+ */
+fun findConversations(
+    query: String, labelled: List<Pair<ChatSummary, String>>, friends: List<Peer>, dmPartners: Set<String>, nameOf: (Peer) -> String,
+): List<ConversationMatch> {
+    val q = query.trim()
+    val open = labelled.filter { (_, label) -> q.isEmpty() || label.contains(q, ignoreCase = true) }.map { (c, l) -> ConversationMatch.Open(c, l) }
+    if (q.isEmpty()) return open
+    val start = friends.filter { it.deviceId !in dmPartners && nameOf(it).contains(q, ignoreCase = true) }
+        .sortedBy { nameOf(it).lowercase() }.map { ConversationMatch.Start(it, nameOf(it)) }
+    return open + start
+}
+
 /** The other person of a DM with [members], or null (not a DM, or its members aren't known yet). */
 fun dmPartner(chat: ChatSummary, members: List<Peer>, selfId: String?): Peer? =
     if (chat.kind == ChatKind.DM) members.firstOrNull { it.deviceId != selfId } else null

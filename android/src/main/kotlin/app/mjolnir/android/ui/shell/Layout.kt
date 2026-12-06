@@ -7,6 +7,9 @@ import app.mjolnir.android.ui.clockTime
 import app.mjolnir.android.ui.listTime
 import app.mjolnir.client.AccountState
 import app.mjolnir.client.Messages
+import app.mjolnir.client.groupFaces
+import app.mjolnir.client.findConversations
+import app.mjolnir.client.ConversationMatch
 import app.mjolnir.client.MemberGroup
 import app.mjolnir.client.Presence
 import app.mjolnir.client.canTakeOver
@@ -230,20 +233,31 @@ data class DmRow(
     /** A DM's other person (their presence dot). */
     val partner: Peer?,
     val muted: Boolean,
+    /** A group DM's avatar: two of its other members, overlapped ([groupFaces]); empty for a DM. */
+    val faces: List<Peer> = emptyList(),
 )
 
 /** The Messages tab: the Friend requests card, ACTIVE NOW, DIRECT MESSAGES. */
-data class MessagesUi(val requests: Int, val requestsLine: String, val activeNow: List<Peer>, val dms: List<DmRow>)
+data class MessagesUi(
+    val requests: Int, val requestsLine: String, val activeNow: List<Peer>, val dms: List<DmRow>,
+    /** *Find or start a conversation*: friends whose name matches the search and who have no DM yet. */
+    val startWith: List<Peer> = emptyList(),
+)
 
 fun messagesUi(
     friends: FriendsUi, list: ChatListUi, presence: Map<String, Presence>, selfId: String?,
     membersOf: (chatId: String) -> List<Peer>, nameOf: (Peer) -> String, now: Long,
+    /** The search's text: the DMs it matches, and friends with no DM to start one ([findConversations]). */
+    query: String = "",
 ): MessagesUi {
     if (!friends.enabled) return MessagesUi(0, Messages.NO_PENDING_REQUESTS, emptyList(), emptyList())
     val first = friends.incoming.firstOrNull()
     val line = if (first == null) Messages.NO_PENDING_REQUESTS else Messages.friendRequestsLine(nameOf(first.from), friends.incoming.size - 1)
     val active = friends.allFriends.filter { presenceOf(it, presence).online }.sortedBy { nameOf(it).lowercase() }
-    val dms = list.direct.map { row ->
+    val found = findConversations(query, list.direct.map { it.chat to it.title }, friends.allFriends,
+        dmPartners = list.direct.filter { it.chat.kind == ChatKind.DM }.mapNotNullTo(HashSet()) { dmPartner(it.chat, membersOf(it.chat.id), selfId)?.deviceId }, nameOf = nameOf)
+    val shown = found.filterIsInstance<ConversationMatch.Open>().mapTo(HashSet()) { it.chat.id }
+    val dms = list.direct.filter { it.chat.id in shown }.map { row ->
         val chat = row.chat
         val members = membersOf(chat.id)
         val last = chat.lastMessage
@@ -258,9 +272,10 @@ fun messagesUi(
             unread = row.unread, missedCall = missed,
             groupSize = if (chat.kind == ChatKind.GROUP_DM) members.size.takeIf { it > 0 } else null,
             partner = dmPartner(chat, members, selfId), muted = chat.muted,
+            faces = if (chat.kind == ChatKind.GROUP_DM) groupFaces(members, selfId) else emptyList(),
         )
     }
-    return MessagesUi(friends.incoming.size, line, active, dms)
+    return MessagesUi(friends.incoming.size, line, active, dms, found.filterIsInstance<ConversationMatch.Start>().map { it.friend })
 }
 
 /** True when [m] is a call this person missed (the callee's "Missed call"). */

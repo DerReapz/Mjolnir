@@ -211,6 +211,8 @@ class ChatsUi(
     val memberCount: (ChatSummary) -> Int? = { null },
     /** A DM's other person, once synced (their presence dot). */
     val partnerOf: (ChatSummary) -> Peer? = { null },
+    /** A group DM's avatar: two of its other members ([groupFaces]); empty before its members are known. */
+    val groupFaces: (ChatSummary) -> List<Peer> = { emptyList() },
 ) {
     val selected: ChatSummary? get() = chats.firstOrNull { it.id == selectedId }
 
@@ -408,10 +410,13 @@ fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System
             app.mjolnir.desktop.ui.shell.HomeView(
                 ui, actions, onFind = { finding = true },
                 conversation = { ConversationPane(ui, actions, membersToggle = false, covered = covered, now = now) },
-                friendsPage = { ui.home?.let { FriendsTabContent(it.friends, actions.home.friends) } },
+                friendsPage = { ui.home?.let { FriendsTabContent(it.friends, actions.home.friends) } }, nowMs = clock,
             )
         }
-        if (finding) app.mjolnir.desktop.ui.shell.FindConversationDialog(ui, onPick = { finding = false; actions.onSelect(it.id) }, onClose = { finding = false })
+        if (finding) app.mjolnir.desktop.ui.shell.FindConversationDialog(
+            ui, onPick = { finding = false; actions.onSelect(it.id) }, onClose = { finding = false },
+            onStart = { finding = false; actions.home.friends.onMessage(it) },
+        )
         managedRoom?.let { VoiceRoomDialog(it, actions.voice, onClose = { managedRoom = null }) }
         newRoomIn?.let { space ->
             NewVoiceRoomDialog(space.name, onCreate = { room -> actions.voice.onCreateRoom(space.id, room); newRoomIn = null }, onClose = { newRoomIn = null })
@@ -1083,6 +1088,7 @@ fun ChatsTab(
                 accounts = accountState !is app.mjolnir.client.AccountState.DeviceMode,
                 memberCount = { chat -> (if (chat.id == id) members else c.chats.members(chat.id).value).size.takeIf { it > 0 } },
                 partnerOf = { chat -> dmPartner(chat, if (chat.id == id) members else c.chats.members(chat.id).value, selfId) },
+                groupFaces = { chat -> app.mjolnir.client.groupFaces(if (chat.id == id) members else c.chats.members(chat.id).value, selfId) },
             ),
             actions,
         )

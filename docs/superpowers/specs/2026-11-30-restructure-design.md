@@ -159,7 +159,7 @@ The four images are the spec; the notes below fill gaps.
 - **Conversation:** header `# name | Everyone in {server} can see this channel.` (for locked channels: `Only {roles} can see this channel.`), a members toggle, and the composer `Message #name`.
 - **Member pane:** as described in section 1. It hides below 1000 px of width.
 - **Home:**
-  - **Left column:** `Find a conversation`, then **Friends** (with a badge), then **DIRECT MESSAGES** with "+" (new DM or group DM).
+  - **Left column:** `Find or start a conversation` (owner polish 2026-12-06, after the Discord DM list), then **Friends** (with a badge), then **DIRECT MESSAGES** with "+" (new DM or group DM).
   - **Centre:** the Friends tabs. Add Friend has the username field and **Send request**.
   - **Right:** **Active now**.
 

@@ -720,7 +720,8 @@ object Messages {
     const val HIDE_MEMBER_LIST = "Hide member list"
     const val SHOW_MEMBER_LIST = "Show member list"
     const val UNREAD = "Unread"
-    const val FIND_A_CONVERSATION = "Find a conversation"
+    /** The DM list's search: finds a DM or group DM, or starts a DM with a matching friend. */
+    const val FIND_OR_START_CONVERSATION = "Find or start a conversation"
     /** The "+" by DIRECT MESSAGES: New DM or New group DM. */
     const val NEW_MESSAGE = "New message"
     /** Messages with no DMs yet: where *New message* is. */
@@ -735,6 +736,8 @@ object Messages {
     const val NO_SERVER_FOR_CHAT = "Chats live in a server. Create or join a server first."
     const val SERVER = "Server"
     fun nMembers(n: Int) = "$n ${if (n == 1) "member" else "members"}"
+    /** A group DM row's second line in the DM list. */
+    fun groupMembers(n: Int) = "$n ${if (n == 1) "Member" else "Members"}"
     fun acceptRequest(name: String) = "Accept $name's request"
     fun declineRequest(name: String) = "Decline $name's request"
     fun cancelRequest(name: String) = "Cancel the request to $name"

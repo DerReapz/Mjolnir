@@ -103,7 +103,7 @@ object LayoutSamples {
     )
 
     /** Home: the Friends page (Online), Andrea's DM unread, Sam in voice. */
-    fun homeUi(friendsPage: Boolean = true, tab: FriendsTab = FriendsTab.ONLINE, selected: String? = null) = ChatsUi(
+    fun homeUi(friendsPage: Boolean = true, tab: FriendsTab = FriendsTab.ONLINE, selected: String? = null, view: FriendsView = friendsView) = ChatsUi(
         chats = listOf(generalChat, dmAndrea, dmSam, group), invites = emptyList(), unread = mapOf("dm-an" to 1),
         selfId = "dr", adminSpaceIds = setOf("ht"), selectedId = selected, messages = emptyList(), members = emptyList(),
         nicknameOf = { it.name }, notice = null, presence = presence,
@@ -111,11 +111,12 @@ object LayoutSamples {
         servers = true, spaces = listOf(homeTest), friends = true, titleOf = { titles[it.id] ?: app.mjolnir.desktop.ui.chatTitle(it) },
         server = null, profile = ProfileUi("dr", "Devilz Reapz", RelayStatus.CONNECTED),
         home = HomeUi(
-            FriendsUi(friendsView, tab, presence, { it.name }, NOW, roomName = { if (it == "lounge") "Lounge · Home Test" else null }),
+            FriendsUi(view, tab, presence, { it.name }, NOW, roomName = { if (it == "lounge") "Lounge · Home Test" else null }),
             friendsPage = friendsPage,
             activeNow = listOf(ActiveFriend(sam, "Sam", "Lounge · Home Test", lounge)),
         ),
         memberCount = { if (it.id == "g-1") 3 else null },
         partnerOf = { when (it.id) { "dm-an" -> andrea; "dm-sa" -> sam; else -> null } },
+        groupFaces = { if (it.id == "g-1") listOf(matt, bigPc) else emptyList() },
     )
 }

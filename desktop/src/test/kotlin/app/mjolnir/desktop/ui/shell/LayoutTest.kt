@@ -221,10 +221,15 @@ class LayoutTest {
             ),
         )
         // The left column: Find a conversation, Friends (1 request), DIRECT MESSAGES with "+", the DMs.
-        val left = listOf(Messages.FIND_A_CONVERSATION, Messages.DIRECT_MESSAGES.uppercase(), "Sam", "Private chat test (from Home Test)")
+        val left = listOf(Messages.FIND_OR_START_CONVERSATION, Messages.DIRECT_MESSAGES.uppercase(), "Sam", "Private chat test (from Home Test)")
         val tops = left.map { onAllNodesWithText(it)[0].fetchSemanticsNode().boundsInRoot.top } // the first of each is the left column's
         assertEquals(tops.sorted(), tops, "left column order")
-        onNodeWithText("3 members").assertExists()
+        // The rows as in the owner's reference: a group's "{n} Members", a DM's second line only when there is one
+        // (Sam in voice, Andrea away), and Andrea's unread mark at the left edge.
+        onNodeWithText("3 Members").assertExists()
+        onAllNodesWithText("In voice: Lounge").assertCountEquals(1)
+        assertTrue(onAllNodesWithText("Away · active 12m ago").fetchSemanticsNodes().isNotEmpty())
+        onAllNodesWithContentDescription(Messages.UNREAD).assertCountEquals(1)
         onAllNodesWithText("1").assertCountEquals(3) // Friends' request, Andrea's unread DM, Pending's badge
         // The centre: the Friends tabs, Add a friend, Pending and Online.
         for (t in listOf(Messages.ONLINE, Messages.ALL, Messages.PENDING, Messages.ADD_FRIEND)) assertTrue(onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty())
@@ -283,10 +288,20 @@ class LayoutTest {
     @Test fun findAConversationOpensIt() = runComposeUiTest {
         val picked = mutableListOf<String>()
         show(LayoutSamples.homeUi(), ChatsActions(onSelect = { picked += it }))
-        onNodeWithText(Messages.FIND_A_CONVERSATION).performClick()
+        onNodeWithText(Messages.FIND_OR_START_CONVERSATION).performClick()
         onAllNodes(androidx.compose.ui.test.hasSetTextAction()).onLast().performTextInput("gen") // the dialog's field (Add Friend's is behind it)
         onNodeWithText("# general · Home Test").performClick() // a channel of a server, by name
         assertEquals(listOf("c-general"), picked)
+    }
+
+    @Test fun findOrStartAConversationStartsADmWithAFriend() = runComposeUiTest {
+        val log = mutableListOf<String>()
+        val view = LayoutSamples.friendsView.copy(friends = LayoutSamples.friendsView.friends + LayoutSamples.zed)
+        show(LayoutSamples.homeUi(view = view), ChatsActions(onSelect = { log += "select $it" }, home = HomeActions(FriendsActions(onMessage = { log += "message ${it.name}" }))))
+        onNodeWithText(Messages.FIND_OR_START_CONVERSATION).performClick()
+        onAllNodes(androidx.compose.ui.test.hasSetTextAction()).onLast().performTextInput("zed")
+        onNodeWithText(Messages.messagePerson("Zed's laptop")).performClick() // no DM yet: start one
+        assertEquals(listOf("message Zed's laptop"), log)
     }
 
     @Test fun theRailFollowsTheChatAndRemembersEachServersLast() = kotlinx.coroutines.test.runTest {

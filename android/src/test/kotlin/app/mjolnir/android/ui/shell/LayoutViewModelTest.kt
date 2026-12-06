@@ -187,6 +187,17 @@ class LayoutViewModelTest {
         assertFalse(mine.missedCall)
         assertEquals(3, g.groupSize)
         assertEquals("BigPc joined", g.line)
+        assertEquals(listOf(big, matt), g.faces) // the group avatar: two members overlapped
+        assertEquals(emptyList(), a.faces)
+        // Find or start a conversation: the DMs whose name matches, then friends with no DM yet to start one.
+        val k = messagesUi(friends, list, presence, me.deviceId, membersOf = { members[it].orEmpty() }, nameOf = { it.name }, now = now, query = "k")
+        assertEquals(emptyList(), k.dms.map { it.title })
+        assertEquals(listOf(kol), k.startWith)
+        val sams = messagesUi(friends, list, presence, me.deviceId, membersOf = { members[it].orEmpty() }, nameOf = { it.name }, now = now, query = "sam")
+        assertEquals(listOf("Sam", "Sam"), sams.dms.map { it.title })
+        assertEquals(emptyList(), sams.startWith, "Sam has a DM: found, not offered again")
+        assertEquals(emptyList(), ui.startWith)
+        assertEquals("Find or start a conversation", Messages.FIND_OR_START_CONVERSATION)
         // Several requests, and none.
         val two = friends.copy(incoming = friends.incoming + FriendRequest("f2", sam, me, 2), pendingCount = 2)
         assertEquals("Kol and 1 more want to be friends", messagesUi(two, list, presence, me.deviceId, { emptyList() }, { it.name }, now).requestsLine)

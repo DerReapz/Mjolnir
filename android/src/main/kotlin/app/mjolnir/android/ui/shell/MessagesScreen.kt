@@ -24,6 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +67,10 @@ fun MessagesScreen(
     val now = rememberMinuteClock()
     LaunchedEffect(Unit) { chatVm.refresh(); friendsVm.refresh() }
     val nameOf: (Peer) -> String = { p -> names[p.deviceId] ?: p.name }
-    val ui = messagesUi(friends, list, presence, chatVm.selfDeviceId, chatVm::membersOf, nameOf, now)
+    var query by rememberSaveable { mutableStateOf("") }
+    val ui = messagesUi(friends, list, presence, chatVm.selfDeviceId, chatVm::membersOf, nameOf, now, query)
     MessagesContent(ui, friends, presence, nameOf, now, notice, modifier, chatVm::dismissNotice, friendsVm::dismissNotice, onRequests, onAddFriend, onNewMessage,
-        onOpenDm = chatVm::open, onFriend = { chatVm.openDm(it.deviceId) })
+        onOpenDm = chatVm::open, onFriend = { chatVm.openDm(it.deviceId) }, query = query, onQuery = { query = it })
 }
 
 @Composable
@@ -74,6 +78,7 @@ private fun MessagesContent(
     ui: MessagesUi, friends: FriendsUi, presence: Map<String, app.mjolnir.client.Presence>, nameOf: (Peer) -> String, now: Long, notice: String?,
     modifier: Modifier, onDismissNotice: () -> Unit, onDismissFriendsNotice: () -> Unit,
     onRequests: () -> Unit, onAddFriend: () -> Unit, onNewMessage: () -> Unit, onOpenDm: (String) -> Unit, onFriend: (Peer) -> Unit,
+    query: String = "", onQuery: (String) -> Unit = {},
 ) {
     LazyColumn(modifier.fillMaxSize()) {
         item(key = "header") {
@@ -82,6 +87,14 @@ private fun MessagesContent(
                 RoundIconButton(ShellIcons.userPlus, Messages.ADD_A_FRIEND, onAddFriend, tint = Forge.Online)
                 RoundIconButton(ShellIcons.newMessage, Messages.NEW_MESSAGE, onNewMessage)
             }
+        }
+        item(key = "search") {
+            // Find or start a conversation: filters the DMs below and offers a DM with a matching friend.
+            androidx.compose.material3.OutlinedTextField(
+                query, onQuery, singleLine = true, shape = RoundedCornerShape(10.dp), colors = app.mjolnir.android.ui.forgeFieldColors(),
+                placeholder = { Text(Messages.FIND_OR_START_CONVERSATION, color = Forge.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp).fillMaxWidth(),
+            )
         }
         notice?.let { item(key = "notice") { NoticeBar(it, onDismissNotice) } }
         friends.notice?.let { item(key = "friends-notice") { NoticeBar(it, onDismissFriendsNotice) } }
@@ -120,7 +133,17 @@ private fun MessagesContent(
             }
         }
         item(key = "dm-heading") { SectionHeading(Messages.DIRECT_MESSAGES) }
-        if (ui.dms.isEmpty()) item(key = "dm-empty") {
+        for (friend in ui.startWith) item(key = "start-${friend.deviceId}") {
+            val name = nameOf(friend)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { onFriend(friend) }.padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Avatar(friend.deviceId, initials(name), 44.dp, dot = dotColor(presenceOf(friend, presence), now))
+                Text(Messages.messagePerson(name), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (ui.dms.isEmpty() && ui.startWith.isEmpty()) item(key = "dm-empty") {
             Text(Messages.NO_DMS_YET, color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
         }
         for (dm in ui.dms) item(key = dm.chatId) { DmRowItem(dm, presence, now) { onOpenDm(dm.chatId) } }
@@ -135,19 +158,36 @@ private fun SectionHeading(text: String) {
     )
 }
 
-/** A DM row: avatar with presence (a group shows its member count), name, unread badge or time / missed call, last line. */
+/**
+ * A DM row: avatar with presence (a group shows two members overlapped), name, unread badge or time / missed call, last
+ * line; unread adds the reference's white mark at the left edge.
+ */
 @Composable
 private fun DmRowItem(dm: DmRow, presence: Map<String, app.mjolnir.client.Presence>, now: Long, onClick: () -> Unit) {
     val unread = dm.unread > 0
+    Box(Modifier.fillMaxWidth()) {
+    if (unread) Box(
+        Modifier.align(Alignment.CenterStart).size(width = 4.dp, height = 10.dp)
+            .background(Forge.Text, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)),
+    )
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { if (unread) contentDescription = "${dm.title}, ${dm.unread} unread" }
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (dm.groupSize != null) {
-            Box(Modifier.size(44.dp).background(Forge.Selected, CircleShape), contentAlignment = Alignment.Center) {
-                Text(dm.groupSize.toString(), fontWeight = FontWeight.Bold)
+        if (dm.groupSize != null || dm.faces.isNotEmpty()) {
+            Box(Modifier.size(44.dp)) {
+                when {
+                    dm.faces.size >= 2 -> {
+                        Box(Modifier.align(Alignment.TopStart)) { Avatar(dm.faces[0].deviceId, initials(dm.faces[0].name), 30.dp) }
+                        Box(Modifier.align(Alignment.BottomEnd).background(Forge.Background, CircleShape).padding(2.dp)) {
+                            Avatar(dm.faces[1].deviceId, initials(dm.faces[1].name), 26.dp)
+                        }
+                    }
+                    dm.faces.size == 1 -> Avatar(dm.faces[0].deviceId, initials(dm.faces[0].name), 44.dp)
+                    else -> Avatar(dm.chatId, dm.initials, 44.dp)
+                }
             }
         } else {
             Avatar(dm.partner?.deviceId ?: dm.chatId, dm.initials, 44.dp, dot = dm.partner?.let { dotColor(presenceOf(it, presence), now) })
@@ -162,5 +202,6 @@ private fun DmRowItem(dm: DmRow, presence: Map<String, app.mjolnir.client.Presen
             }
             Text(dm.line, color = if (unread) Forge.Text else Forge.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
     }
 }
