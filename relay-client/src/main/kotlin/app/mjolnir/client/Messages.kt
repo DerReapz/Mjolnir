@@ -32,6 +32,23 @@ object Messages {
     fun tooBig(name: String) = "$name is too big (max 100 MB)"
     fun unreadable(name: String) = "Couldn't read $name"
 
+    // Settings → Keep recent clips (the chat media cache's cap).
+    const val KEEP_RECENT_CLIPS = "Keep recent clips"
+    const val KEEP_RECENT_CLIPS_NOTE = "Clips you've played stay on this device, so they replay at once. The oldest go first."
+    const val CLEAR_CLIPS = "Clear clips"
+    fun keepRecentClips(capBytes: Long) = "$KEEP_RECENT_CLIPS: ${clipCap(capBytes)}"
+    /** A cache size as Settings offers it: whole GB or MB without a decimal ("1 GB", "512 MB"), else as [size]. */
+    fun clipCap(bytes: Long): String {
+        val mb = 1L shl 20; val gb = 1L shl 30
+        return when {
+            bytes >= gb && bytes % gb == 0L -> "${bytes / gb} GB"
+            bytes in mb until gb && bytes % mb == 0L -> "${bytes / mb} MB"
+            else -> size(bytes)
+        }
+    }
+    /** What the cache holds now, under the setting. */
+    fun clipsUsing(bytes: Long) = "Using ${size(bytes)}"
+
     fun size(bytes: Long): String {
         val kb = 1024L; val mb = kb * 1024; val gb = mb * 1024
         return when {
@@ -612,6 +629,20 @@ object Messages {
         }
     }
 
+    // The channel column's right-click (phone: long-press) menu; New channel opens one dialog with Text | Voice channel.
+    const val PIN_TO_TOP = "Pin to top"
+    const val UNPIN = "Unpin"
+    /** The heading of the pinned channels at the top of a server's channel list. */
+    const val PINNED = "Pinned"
+    const val EDIT_CHANNEL = "Edit channel"
+    const val EDIT_CATEGORY = "Edit category"
+    const val DELETE_CATEGORY = "Delete category"
+    /** The Edit channel dialog's category picker. */
+    const val CATEGORY = "Category"
+    /** The menu's accessible name (its button on a row, for keyboard and screen readers). */
+    const val CHANNEL_OPTIONS = "Channel options"
+    const val TOO_MANY_PINS = "You can pin up to ${app.mjolnir.protocol.Limits.MAX_PINS_PER_SPACE} channels in a server."
+
     const val CATEGORY_NOT_EMPTY = "Move or delete this category's text and voice channels first."
     const val TOO_MANY_ROLES = "A server can have at most 25 roles."
     const val TOO_MANY_INVITES = "A server can have at most 50 active invite links. Revoke one first."
@@ -629,6 +660,7 @@ object Messages {
         e.message == INVITE_EXPIRED_CODE -> INVITE_EXPIRED
         e.message == NOT_AN_INVITE_CODE -> NOT_AN_INVITE
         e.message == "category_not_empty" -> CATEGORY_NOT_EMPTY
+        e.message == "too_many_pins" -> TOO_MANY_PINS
         e.message == "too_many_roles" -> TOO_MANY_ROLES
         e.message == "too_many_invites" -> TOO_MANY_INVITES
         e.message == "missing_permission" -> MISSING_PERMISSION

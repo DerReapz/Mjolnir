@@ -343,6 +343,8 @@ class ChatMediaCache(
     companion object {
         /** Settings' default for Keep recent clips: 1 GB. */
         const val DEFAULT_CAP_BYTES: Long = 1L shl 30
+        /** What Settings → Keep recent clips offers ([Messages.clipCap] names each). */
+        val CAP_CHOICES: List<Long> = listOf(256L shl 20, 512L shl 20, 1L shl 30, 2L shl 30, 5L shl 30)
         /** Streaming fetches and keeps clips in chunks of 256 KiB. */
         const val STREAM_CHUNK_BYTES: Int = 256 * 1024
         /** One ranged request fetches at most this much (a long gap goes as several). */

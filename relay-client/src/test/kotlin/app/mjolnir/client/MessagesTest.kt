@@ -195,4 +195,32 @@ class MessagesTest {
         assertEquals("Relay: not set", Messages.relayLine(""))
         assertEquals("Reset PIN", Messages.RESET_PIN_CONFIRM)
     }
+
+    @Test fun channelColumnMenuAndClipCacheCopy() {
+        // Item 1: one way into the New channel dialog.
+        assertEquals("New channel", Messages.NEW_CHANNEL)
+        // Item 3: the channel column's right-click (long-press) menu.
+        assertEquals("New category", Messages.NEW_CATEGORY)
+        assertEquals("New text channel", Messages.NEW_TEXT_CHANNEL)
+        assertEquals("New voice channel", Messages.NEW_VOICE_CHANNEL)
+        assertEquals("Invite people", Messages.INVITE_PEOPLE)
+        assertEquals("Pin to top", Messages.PIN_TO_TOP)
+        assertEquals("Unpin", Messages.UNPIN)
+        assertEquals("Pinned", Messages.PINNED)
+        assertEquals("Edit channel", Messages.EDIT_CHANNEL)
+        assertEquals("Edit category", Messages.EDIT_CATEGORY)
+        assertEquals("Delete category", Messages.DELETE_CATEGORY)
+        assertEquals("Category", Messages.CATEGORY)
+        assertEquals("Channel options", Messages.CHANNEL_OPTIONS)
+        assertEquals("You can pin up to 50 channels in a server.", Messages.serverError(RelayException(RelayErrorKind.INVALID, "too_many_pins")))
+        // Item 2: Settings → Keep recent clips.
+        assertEquals("Keep recent clips", Messages.KEEP_RECENT_CLIPS)
+        assertEquals("Keep recent clips: 1 GB", Messages.keepRecentClips(1L shl 30))
+        assertEquals("Keep recent clips: 512 MB", Messages.keepRecentClips(512L shl 20))
+        assertEquals(listOf("256 MB", "512 MB", "1 GB", "2 GB", "5 GB"), ChatMediaCache.CAP_CHOICES.map(Messages::clipCap))
+        assertEquals("1.5 GB", Messages.clipCap(3L shl 29))
+        assertEquals("Clips you've played stay on this device, so they replay at once. The oldest go first.", Messages.KEEP_RECENT_CLIPS_NOTE)
+        assertEquals("Clear clips", Messages.CLEAR_CLIPS)
+        assertEquals("Using 300 MB", Messages.clipsUsing(300L shl 20))
+    }
 }
