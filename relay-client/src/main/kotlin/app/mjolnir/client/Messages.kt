@@ -736,7 +736,7 @@ object Messages {
     fun makeAdminConfirm(name: String, server: String) = "Make $name admin of $server?"
     fun removeConfirm(name: String, server: String) = "Remove $name from $server?"
     /** The "+" by a category heading. */
-    fun addChannelTo(category: String) = "Add a text channel to $category"
+    fun addChannelTo(category: String) = "Add a channel to $category"
     /** A voice room's count beside its name, "3/8". */
     fun voiceCount(n: Int, max: Int) = "$n/${if (max > 0) max else 8}"
     /** "Lounge · Home Test": a voice room and its server. */

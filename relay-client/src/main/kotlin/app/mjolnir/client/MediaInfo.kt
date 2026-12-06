@@ -99,6 +99,8 @@ fun mediaInfo(file: File, mime: String?, thumbnailer: Thumbnailer): MediaInfo {
  */
 object ImageIoThumbnailer : Thumbnailer {
     const val MAX_SIDE = 320
+    /** A video's poster frame (the player's picture before it plays) is at most this long a side. */
+    const val POSTER_MAX_SIDE = 1280
     private const val QUALITY = 0.8f
 
     override fun thumbnail(file: File, kind: AttachmentKind): Thumb? {
@@ -125,10 +127,13 @@ object ImageIoThumbnailer : Thumbnailer {
     }
 
     /** [img] scaled to at most [MAX_SIDE] px a side, as thumbnail JPEG bytes (a video frame's too). */
-    fun jpegThumbnail(img: BufferedImage): ByteArray = jpeg(scaled(img))
+    fun jpegThumbnail(img: BufferedImage): ByteArray = jpeg(scaled(img, MAX_SIDE))
 
-    private fun scaled(img: BufferedImage): BufferedImage {
-        val scale = min(1.0, MAX_SIDE.toDouble() / max(img.width, img.height))
+    /** A video frame scaled to at most [POSTER_MAX_SIDE] px a side, as poster JPEG bytes ([Thumb.poster]). */
+    fun jpegPoster(img: BufferedImage): ByteArray = jpeg(scaled(img, POSTER_MAX_SIDE))
+
+    private fun scaled(img: BufferedImage, maxSide: Int): BufferedImage {
+        val scale = min(1.0, maxSide.toDouble() / max(img.width, img.height))
         val w = max(1, (img.width * scale).roundToInt()); val h = max(1, (img.height * scale).roundToInt())
         val out = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB) // JPEG has no alpha: transparency becomes white
         val g = out.createGraphics()

@@ -131,7 +131,7 @@ class MessagesTest {
         // Servers hold text channels and voice channels only (no private chats): their menus and settings say so.
         assertEquals("New text channel", Messages.NEW_TEXT_CHANNEL); assertEquals("Text channel name", Messages.TEXT_CHANNEL_NAME)
         assertEquals("Text channel", Messages.TEXT_CHANNEL); assertEquals("Voice channel", Messages.VOICE_CHANNEL)
-        assertEquals("Add a text channel to General", Messages.addChannelTo("General"))
+        assertEquals("Add a channel to General", Messages.addChannelTo("General"))
         assertEquals("No channels yet. Start one with New text channel in the server menu.", Messages.noChannelsYet(canCreate = true))
         assertEquals("No channels yet.", Messages.noChannelsYet(canCreate = false))
         assertEquals("Move or delete this category's text and voice channels first.", Messages.CATEGORY_NOT_EMPTY)

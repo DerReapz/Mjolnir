@@ -67,6 +67,16 @@ class MediaInfoTest {
         assertTrue(Color(jpeg.getRGB(40, 120)).red > 200); assertTrue(Color(jpeg.getRGB(280, 120)).red < 60)
     }
 
+    @Test fun posterFrameWithin1280() {
+        // A video's poster (shown in the player before it plays) is a bigger frame than the 320 px thumbnail.
+        val frame = BufferedImage(3840, 2160, BufferedImage.TYPE_INT_RGB)
+        val poster = ImageIO.read(ByteArrayInputStream(ImageIoThumbnailer.jpegPoster(frame)))
+        assertEquals(1280 to 720, poster.width to poster.height)
+        val small = ImageIO.read(ByteArrayInputStream(ImageIoThumbnailer.jpegPoster(BufferedImage(640, 360, BufferedImage.TYPE_INT_RGB))))
+        assertEquals(640 to 360, small.width to small.height)
+        assertEquals(1280, ImageIoThumbnailer.POSTER_MAX_SIDE)
+    }
+
     @Test fun smallImageIsNotEnlarged() {
         val file = File(dir, "small.png").apply { writeBytes(png(BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB))) }
         val thumb = assertNotNull(ImageIoThumbnailer.thumbnail(file, AttachmentKind.IMAGE))
