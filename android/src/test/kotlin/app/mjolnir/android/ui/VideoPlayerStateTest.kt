@@ -71,6 +71,25 @@ class VideoPlayerStateTest {
         assertEquals("f2" to 0L, players.last().loads.single())
     }
 
+    // Review U-3: the clip the player holds is pinned in the cache, so LRU can't evict it between the server's windows.
+    @Test fun theClipThePlayerHoldsIsPinned() {
+        val pins = mutableListOf<String>()
+        val state = VideoPlayerState(sourceOf = { att -> "http://127.0.0.1:4100/s/${att.fileId}" }, pin = { pins += it }, unpin = { pins -= it }) { FakePlayer().also { players += it } }
+        fun att(id: String) = app.mjolnir.protocol.Attachment(id, app.mjolnir.protocol.AttachmentKind.VIDEO, "$id.mp4", 1_000, "video/mp4")
+        state.play(a, att("f1"))
+        assertEquals(listOf("f1"), pins)
+        state.pause(); state.play(a) // resuming doesn't pin twice
+        players.last().failNow(); state.retry()
+        assertEquals(listOf("f1"), pins)
+        state.play(b, att("f2")) // another clip takes the player
+        assertEquals(listOf("f2"), pins)
+        state.release(b) // its bubble left the screen
+        assertEquals(emptyList(), pins)
+        state.play(a, att("f1"))
+        state.releaseAll()
+        assertEquals(emptyList(), pins)
+    }
+
     @Test fun authHeaderOnDataSource() {
         val seen = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String?, String?>>())
         val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())

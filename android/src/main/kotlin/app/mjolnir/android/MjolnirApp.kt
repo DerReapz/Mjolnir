@@ -241,7 +241,7 @@ class AppContainer(context: Context) {
      */
     val chatVideos: VideoPlayerState by lazy {
         val http = chatVideoHttpClient(api)
-        VideoPlayerState(sourceOf = { att -> chatMediaServer.url(att) }) { ExoVideoPlayer(appContext, http) }
+        VideoPlayerState(sourceOf = { att -> chatMediaServer.url(att) }, pin = chatMediaCache::pin, unpin = chatMediaCache::unpin) { ExoVideoPlayer(appContext, http) }
     }
 
     /** This person's pins in each server (the Pinned group), fed every relay event by [chatWatcher]. */

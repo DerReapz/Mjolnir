@@ -78,8 +78,21 @@ fun inlineVideoSize(size: Pair<Int, Int>?, maxWidth: Dp): Pair<Dp, Dp> {
 class VideoPlayerState(
     /** The local streaming URL of a clip ([app.mjolnir.client.ChatMediaServer.url]); null streams from the relay. */
     private val sourceOf: (Attachment) -> String? = { null },
+    /** Keeps a clip in the media cache while the player holds it ([app.mjolnir.client.ChatMediaCache.pin]). */
+    private val pin: (String) -> Unit = {},
+    private val unpin: (String) -> Unit = {},
     private val newPlayer: () -> VideoPlayer,
 ) {
+    /** The file id pinned for the clip the player holds, so LRU can't evict it between the local server's reads. */
+    private var pinned: String? = null
+
+    private fun hold(fileId: String?) {
+        if (fileId == pinned) return
+        pinned?.let(unpin)
+        pinned = fileId
+        fileId?.let(pin)
+    }
+
     /** The attachment of each video asked for, for its source (a retry opens it again). */
     private val attachments = HashMap<VideoKey, Attachment>()
 
@@ -141,6 +154,7 @@ class VideoPlayerState(
         loaded = false
         _now.value = VideoUi(key, VideoStatus.LOADING, startMs, null, fullScreen)
         val source = attachments[key]?.let { a -> try { sourceOf(a) } catch (_: Exception) { null } } ?: key.fileId
+        hold(key.fileId)
         p.load(source, startMs)
         p.play()
     }
@@ -235,6 +249,7 @@ class VideoPlayerState(
     }
 
     private fun freePlayer() {
+        hold(null)
         val p = player ?: return
         player = null
         p.setListener(null)
