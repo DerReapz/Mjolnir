@@ -167,6 +167,7 @@ fun Route.fileRoutes(deps: RelayDeps) {
 
         get("/v1/files/{id}") {
             val id = call.parameters["id"]!!
+            val byTicket = call.principal<DevicePrincipal>() == null // a browser following a `?t=` link
             val me = call.downloader(deps, id, null, null)
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, ErrorResponse("unauthorized"))
             // A chat attachment also needs the chat's lock to let its person see the chat.
@@ -177,7 +178,8 @@ fun Route.fileRoutes(deps: RelayDeps) {
             val size = ref.sizeBytes
             val etag = "\"${ref.sha256}\""
             call.response.header(HttpHeaders.ETag, etag)
-            call.response.header(HttpHeaders.CacheControl, FILE_CACHE_CONTROL)
+            // A browser's HTTP cache would keep a ticket link's file for a year, past a sign-out; the apps cache it themselves.
+            call.response.header(HttpHeaders.CacheControl, if (byTicket) TICKET_CACHE_CONTROL else FILE_CACHE_CONTROL)
             call.response.header(HttpHeaders.AcceptRanges, "bytes")
             call.response.header(HttpHeaders.ContentDisposition, attachment(ref.name))
             call.response.header("X-Content-Type-Options", "nosniff")
@@ -238,6 +240,9 @@ fun Store.folderOf(deliveryId: String, toId: String, folder: String): Pair<Deliv
  * Who a download acts for: the bearer's device, else the device of a live ticket minted for exactly this file
  * ([fileId]) or folder zip ([deliveryId], [folder]). A ticket is spent by the attempt, matching or not.
  */
+/** Cache-Control for a download authorised by a ticket (a browser link): never kept in the browser's cache. */
+private const val TICKET_CACHE_CONTROL = "private, no-store"
+
 private fun ApplicationCall.downloader(deps: RelayDeps, fileId: String?, deliveryId: String?, folder: String?): DevicePrincipal? {
     principal<DevicePrincipal>()?.let { return it }
     val ticket = request.queryParameters["t"] ?: return null

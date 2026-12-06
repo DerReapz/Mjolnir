@@ -101,6 +101,21 @@ class FileRangesTest {
         assertEquals(HttpStatusCode.OK, ranged(k.member, k.ref.id, null, ifNoneMatch = "\"stale\"").status)
     }
 
+    // Review U-10: a browser following a ticket link mustn't keep the file in its HTTP cache for a year (past a sign-out).
+    @Test fun aTicketLinkIsNotCached() = relayTest {
+        val owner = register("Desk", DeviceKind.PC)
+        val (_, guest) = guestOf(owner)
+        val a = upload(owner, "a.txt", "aaa".toByteArray())
+        sendFiles(owner, guest.deviceId, listOf(a.id))
+        val minted = client.post("/v1/guest/ticket") { bearerAuth(guest.token); contentType(ContentType.Application.Json); setBody(TicketRequest(fileId = a.id)) }
+        val t = minted.body<TicketResponse>().ticket
+        val r = client.get("/v1/files/${a.id}?t=$t")
+        assertEquals(HttpStatusCode.OK, r.status)
+        assertEquals("private, no-store", r.headers[HttpHeaders.CacheControl])
+        // The app itself (a bearer token) still gets the long-lived header.
+        assertEquals("private, max-age=31536000, immutable", client.get("/v1/files/${a.id}") { bearerAuth(guest.token) }.headers[HttpHeaders.CacheControl])
+    }
+
     @Test fun rangesKeepEveryAccessRule() = relayTest {
         val k = clip()
         val stranger = register("Stranger")
