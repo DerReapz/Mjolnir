@@ -233,3 +233,14 @@ Needs the accounts relay, a Windows PC and a phone on the new version.
 - **Voice handover:** joining voice on the phone moves you off the PC ("Moved to your other device").
 - **Presence:** dots stay green while either device is open.
 - **Check for updates:** on the PC (Settings and the tray menu) and on the phone (You → Check for updates, and You → About), it reports up to date or finds the newer version.
+
+## Clips, posters and the channel menu
+Needs the relay and both apps on this version, a PC and a phone on Wi-Fi, and a server where one account has *Manage channels* and *Create invites* and another has neither.
+- **Fast start:** send a 200 MB clip from one device; on the other, tap play: it starts within about 2 s on Wi-Fi, with no full download first. Seek to near the end: it plays from there within a second or two.
+- **Instant replay:** play the same clip again (or after restarting the app): it starts at once, with the network off too.
+- **Poster before play:** a clip sent from either app shows its sharp poster frame in the chat before play (a clip from an older app shows its small thumbnail).
+- **Keep recent clips:** Settings → *Keep recent clips* → 512 MB: *Using …* drops to 512 MB or less; restart the app and the choice is kept.
+- **Menu per permission (PC right-click, phone long-press):** with *Manage channels* and *Create invites*, a channel shows *New category*, *New text channel*, *New voice channel*, *Invite people*, *Pin to top*, *Edit channel*; a category heading shows the *New …* items, *Invite people*, *Edit category* and, for an empty category, *Delete category*; empty space shows only the *New …* items and *Invite people*. The account without either permission sees only *Pin to top* on a channel and no menu on a heading or empty space.
+- **Defaults:** *New voice channel* on a channel in a locked category opens *New channel* on *Voice channel* with that category's lock hint, and the new voice channel lands in that category. The *New channel* link and a category's **+** open *New channel* on *Text channel*. *Invite people* opens the Invite window. *Edit channel* renames and moves the channel; *Delete* asks first.
+- **Pins follow you:** pin two channels on the PC: they show in *Pinned* at the top, in that order, and within seconds on the phone signed in to the same account. Another person sees no change. Unpin on the phone: it goes from the PC too.
+
