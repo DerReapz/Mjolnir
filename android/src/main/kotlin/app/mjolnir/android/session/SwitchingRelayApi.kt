@@ -115,6 +115,9 @@ class SwitchingRelayApi(private val current: () -> RelayApi) : RelayApi {
     override suspend fun downloadChatFile(fileId: String, target: File, onProgress: (Long) -> Unit) =
         current().downloadChatFile(fileId, target, onProgress)
     override fun chatFileRequest(fileId: String) = current().chatFileRequest(fileId)
+    override suspend fun chatFileRange(fileId: String, from: Long, to: Long) = current().chatFileRange(fileId, from, to)
+    override suspend fun pins(spaceId: String) = current().pins(spaceId)
+    override suspend fun setPins(spaceId: String, ids: List<String>) = current().setPins(spaceId, ids)
     override fun events() = current().events()
     override fun callEvents() = current().callEvents()
 }

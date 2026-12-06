@@ -83,6 +83,12 @@ class FakeRelayApi : RelayApi {
     val sessions: MutableMap<String, ByteArrayOutputStream> = mutableMapOf()
     /** Completed uploads, in order. */
     val uploads: MutableList<FileRef> = mutableListOf()
+    /** Every [chatFileRange] call (file id, from, to), in order. */
+    val chatRanges: MutableList<Triple<String, Long, Long>> = java.util.Collections.synchronizedList(mutableListOf())
+    /** Pins by space, as the relay holds them for [me]. */
+    val spacePins: MutableMap<String, List<String>> = mutableMapOf()
+    /** What the relay keeps of a [setPins] (the real one drops what the person can't see). */
+    var pinsFilter: (List<String>) -> List<String> = { it }
     /** The file id of every [downloadChatFile] call, in order. */
     val chatDownloads: MutableList<String> = mutableListOf()
     /** Thrown by every [uploadChunk] while set. */
@@ -717,6 +723,24 @@ class FakeRelayApi : RelayApi {
         target.absoluteFile.parentFile?.mkdirs()
         target.writeBytes(bytes)
         onProgress(bytes.size.toLong())
+    }
+
+    override suspend fun chatFileRange(fileId: String, from: Long, to: Long): ByteArray {
+        check()
+        require(from in 0..to) { "bad range $from-$to" }
+        chatRanges += Triple(fileId, from, to)
+        val bytes = blobs[fileId] ?: throw RelayException(RelayErrorKind.NOT_FOUND, "not_found")
+        if (from >= bytes.size) return ByteArray(0)
+        return bytes.copyOfRange(from.toInt(), minOf(to + 1, bytes.size.toLong()).toInt())
+    }
+
+    override suspend fun pins(spaceId: String): List<String> { check(); return spacePins[spaceId].orEmpty() }
+
+    override suspend fun setPins(spaceId: String, ids: List<String>): List<String> {
+        check()
+        val kept = pinsFilter(ids.distinct())
+        spacePins[spaceId] = kept
+        return kept
     }
 
     /** What [chatFileRequest] points at: the fake relay's address and token. */

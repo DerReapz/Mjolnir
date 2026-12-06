@@ -157,5 +157,137 @@ class ChatMediaCacheTest {
         assertEquals(setOf("s"), cachedIds())
     }
 
-    private fun cachedIds() = dir.listFiles()!!.filter { it.isFile }.map { it.name }.toSet()
+    /** The ids with anything in the cache: a whole file, or the part of one streamed so far (its data and chunk map). */
+    private fun cachedIds() = dir.listFiles()!!.filter { it.isFile }.map { it.name.removeSuffix(".stream").removeSuffix(".chunks") }.toSet()
+
+    // ---- Streaming (item 2): ranges read through the cache, filling it as bytes arrive ----
+
+    /** A 40-byte clip in 4-byte chunks: chunk n holds bytes 4n..4n+3. */
+    private fun clip(id: String = "clip", size: Int = 40) = att(id, size)
+
+    private fun streamCache(cap: Long = 1L shl 30) = ChatMediaCache(dir, capBytes = cap, chunkBytes = 4)
+
+    private fun bytesOf(id: String, from: Int, to: Int) = api.blobs.getValue(id).copyOfRange(from, to + 1).toList()
+
+    @Test fun defaultCapIsOneGigabyteAndCanChange() = runTest {
+        assertEquals(1L shl 30, ChatMediaCache.DEFAULT_CAP_BYTES)
+        val cache = ChatMediaCache(dir)
+        assertEquals(1L shl 30, cache.capBytes)
+        cache.get(att("a", 10), api); cache.get(att("b", 10), api); cache.get(att("c", 10), api)
+        cache.setCapBytes(25) // lowering it trims at once, least recently used first
+        assertEquals(25L, cache.capBytes)
+        assertEquals(setOf("b", "c"), cachedIds())
+        assertFailsWith<IllegalArgumentException> { cache.setCapBytes(-1) }
+    }
+
+    @Test fun aPartialReadFetchesOnlyWhatIsMissingAndFillsTheCache() = runTest {
+        val a = clip()
+        val cache = streamCache()
+        assertEquals(bytesOf("clip", 5, 9), cache.readRange(a, 5, 9, api).toList())
+        assertEquals(listOf(Triple("clip", 4L, 11L)), api.chatRanges) // whole chunks: 4..7 and 8..11 in one request
+        assertEquals(8L, cache.cachedBytes("clip"))
+        assertFalse(cache.isCached("clip"))
+        // Inside what is there: no network.
+        assertEquals(bytesOf("clip", 4, 11), cache.readRange(a, 4, 11, api).toList())
+        assertEquals(1, api.chatRanges.size)
+        // Overlapping: only the missing chunks are fetched, each gap on its own.
+        assertEquals(bytesOf("clip", 0, 19), cache.readRange(a, 0, 19, api).toList())
+        assertEquals(listOf(Triple("clip", 0L, 3L), Triple("clip", 12L, 19L)), api.chatRanges.drop(1))
+        // The last chunk may be short.
+        assertEquals(bytesOf("clip", 38, 39), cache.readRange(a, 38, 39, api).toList())
+        assertEquals(Triple("clip", 36L, 39L), api.chatRanges.last())
+        assertTrue(api.chatDownloads.isEmpty())
+    }
+
+    @Test fun onceEveryByteHasStreamedReplayIsLocalEvenAfterARestart() = runTest {
+        val a = clip()
+        val cache = streamCache()
+        cache.readRange(a, 0, 19, api)
+        cache.readRange(a, 20, 39, api)
+        assertTrue(cache.isCached("clip"))
+        assertEquals(40L, cache.cachedBytes("clip"))
+        val calls = api.chatRanges.size
+        // A full replay, by range or as a whole file, touches no network.
+        assertEquals(api.blobs.getValue("clip").toList(), cache.readRange(a, 0, 39, api).toList())
+        assertEquals(api.blobs.getValue("clip").toList(), cache.get(a, api).readBytes().toList())
+        assertEquals(calls, api.chatRanges.size)
+        assertTrue(api.chatDownloads.isEmpty())
+        // And after a restart: both the finished clip and a half-streamed one are still there.
+        val b = clip("half")
+        cache.readRange(b, 0, 7, api)
+        val again = streamCache()
+        assertTrue(again.isCached("clip"))
+        assertEquals(8L, again.cachedBytes("half"))
+        assertEquals(bytesOf("half", 0, 7), again.readRange(b, 0, 7, api).toList())
+        assertEquals(calls + 1, api.chatRanges.size)
+    }
+
+    @Test fun getCompletesAHalfStreamedClipWithRanges() = runTest {
+        val a = clip()
+        val cache = streamCache()
+        cache.readRange(a, 0, 7, api)
+        val seen = mutableListOf<Pair<Long, Long>>()
+        val file = cache.get(a, api) { done, total -> seen += done to total }
+        assertEquals(api.blobs.getValue("clip").toList(), file.readBytes().toList())
+        assertTrue(api.chatDownloads.isEmpty()) // never the whole file again
+        assertEquals(Triple("clip", 8L, 39L), api.chatRanges.last())
+        assertEquals(40L to 40L, seen.last())
+    }
+
+    @Test fun streamedBytesCountAgainstTheCapAndFollowLruAndPins() = runTest {
+        val cache = streamCache(cap = 24)
+        val a = clip("a", 16); val b = clip("b", 16); val c = clip("c", 16)
+        cache.readRange(a, 0, 7, api) // 8 bytes of a
+        cache.readRange(b, 0, 7, api) // 8 of b
+        cache.readRange(a, 8, 15, api) // a is whole now (16) and most recently used: 24 in all
+        assertEquals(setOf("a", "b"), cachedIds())
+        cache.pin("b")
+        cache.readRange(c, 0, 7, api) // 32: a is the least recently used unpinned entry (b is pinned)
+        assertEquals(setOf("b", "c"), cachedIds())
+        assertFalse(dir.listFiles()!!.any { it.name.startsWith("a") }, dir.listFiles()!!.map { it.name }.toString())
+        cache.unpin("b")
+        cache.readRange(c, 8, 15, api) // b (8) + c (16) = 24 fits
+        assertEquals(setOf("b", "c"), cachedIds())
+        cache.readRange(a, 0, 3, api) // 28: b goes
+        assertEquals(setOf("a", "c"), cachedIds())
+    }
+
+    @Test fun aFailedRangeKeepsWhatWasThereAndReportsTheError() = runTest {
+        val a = clip()
+        val cache = streamCache()
+        cache.readRange(a, 0, 3, api)
+        api.failAllWith = RelayException(RelayErrorKind.NETWORK, "offline")
+        assertEquals(RelayErrorKind.NETWORK, assertFailsWith<RelayException> { cache.readRange(a, 0, 7, api) }.kind)
+        assertEquals(4L, cache.cachedBytes("clip"))
+        assertEquals(bytesOf("clip", 0, 3), cache.readRange(a, 0, 3, api).toList()) // still local, offline
+        api.failAllWith = null
+        api.blobs.remove("clip") // its message was deleted
+        assertEquals(RelayErrorKind.NOT_FOUND, assertFailsWith<RelayException> { cache.readRange(a, 4, 7, api) }.kind)
+        // A relay that answers short is a network error, and nothing of it is kept.
+        api.blobs["short"] = ByteArray(5)
+        val short = Attachment("short", AttachmentKind.VIDEO, "s", 40, "video/mp4")
+        assertEquals("incomplete_download", assertFailsWith<RelayException> { cache.readRange(short, 0, 39, api) }.message)
+        assertEquals(0L, cache.cachedBytes("short"))
+        // Out-of-file reads are the caller's mistake.
+        assertFailsWith<IllegalArgumentException> { cache.readRange(a, 10, 40, api) }
+        assertFailsWith<IllegalArgumentException> { cache.readRange(a, 9, 8, api) }
+    }
+
+    @Test fun clearDropsStreamedPartsToo() = runTest {
+        val cache = streamCache()
+        cache.readRange(clip(), 0, 7, api)
+        cache.clear()
+        assertEquals(0L, cache.cachedBytes("clip"))
+        assertTrue(dir.listFiles()!!.isEmpty(), dir.listFiles()!!.map { it.name }.toString())
+    }
+
+    @Test fun posterIsCachedLikeTheThumbnail() = runTest {
+        val cache = ChatMediaCache(dir)
+        api.blobs["p1"] = byteArrayOf(9, 9)
+        val a = clip().copy(posterFileId = "p1")
+        assertEquals(listOf<Byte>(9, 9), cache.poster(a, api)!!.readBytes().toList())
+        cache.poster(a, api)
+        assertEquals(listOf("p1"), api.chatDownloads)
+        assertEquals(null, cache.poster(clip(), api))
+    }
 }

@@ -11,6 +11,8 @@ import app.mjolnir.protocol.RelayEvent
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -982,6 +984,28 @@ class ChatControllerTest {
         assertEquals(Triple(1080, 1920, 42_000L), Triple(clip.width, clip.height, clip.durationMs)); assertNotNull(clip.thumbFileId)
         assertEquals(Triple(null, null, null), Triple(bogus.width, bogus.height, bogus.durationMs)); assertNotNull(bogus.thumbFileId)
         assertEquals(AttachmentKind.VIDEO, broken.kind); assertNull(broken.thumbFileId); assertNull(broken.durationMs)
+    }
+
+    @Test fun videoSendUploadsItsPosterFrame() = runTest {
+        val (fake, chat) = fakeWithChat()
+        val c = mediaController(fake)
+        val jpeg = ImageIoThumbnailer.jpegThumbnail(java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB))
+        val poster = ImageIoThumbnailer.jpegThumbnail(java.awt.image.BufferedImage(64, 36, java.awt.image.BufferedImage.TYPE_INT_RGB))
+        val thumbs = Thumbnailer { f, _ ->
+            when (f.name) {
+                "clip.mp4" -> Thumb(jpeg, 1280, 720, 9_000, poster = poster)
+                else -> Thumb(jpeg, 1280, 720, 9_000) // a thumbnailer that makes no poster: none is sent
+            }
+        }
+        c.send(chat, null, listOf(pick("clip.mp4", 6), pick("plain.mp4", 6)), thumbs)
+        c.awaitSendsIdle()
+        val (clip, plain) = c.messages(chat).value.single { it.author.deviceId == "dev-1" }.attachments
+        val posterId = assertNotNull(clip.posterFileId)
+        assertContentEquals(poster, fake.blobs.getValue(posterId))
+        assertNotEquals(clip.thumbFileId, posterId)
+        assertNull(plain.posterFileId)
+        assertEquals(5, fake.uploads.size) // two clips, two thumbnails, one poster
+        assertTrue(File(mediaDir, "outbox").walk().none { it.isFile && it.extension == "jpg" }, "poster cleaned up")
     }
 
     @Test fun cancelDropsASendWaitingToResume() = runTest {

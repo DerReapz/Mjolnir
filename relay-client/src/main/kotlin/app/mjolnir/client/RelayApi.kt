@@ -275,6 +275,14 @@ interface RelayApi {
     /** The room's creator or the space admin only (else NOT_PAIRED `not_owner`). */
     suspend fun renameVoiceRoom(id: String, name: String): VoiceRoom
     suspend fun deleteVoiceRoom(id: String)
+
+    /**
+     * This person's pins in server [spaceId]: channel and voice room ids, in pin order (`GET /v1/spaces/{id}/pins`).
+     * NOT_FOUND "not_found" when they aren't a member; NOT_FOUND "HTTP 404" from a relay that has no pins (older).
+     */
+    suspend fun pins(spaceId: String): List<String>
+    /** Replaces this person's pins in [spaceId] with [ids]; answers what the relay kept (only what they can see). */
+    suspend fun setPins(spaceId: String, ids: List<String>): List<String>
     /**
      * Opens the voice socket of [roomId] in the background and returns at once; see [VoiceLink]. [onRoster] and [onFrame]
      * are called from the socket's reader, one at a time.
@@ -307,6 +315,12 @@ interface RelayApi {
      * NOT_FOUND once its message is deleted. On any failure [target] is deleted.
      */
     suspend fun downloadChatFile(fileId: String, target: File, onProgress: (Long) -> Unit = {})
+    /**
+     * Bytes [from]..[to] (inclusive, within the file) of chat file [fileId], with a ranged request. NOT_FOUND once its
+     * message is deleted (or for someone who can't see it); NETWORK "incomplete_download" when the relay sent other bytes
+     * than asked. A relay from before ranges sends the whole file: the bytes asked for are taken from it.
+     */
+    suspend fun chatFileRange(fileId: String, from: Long, to: Long): ByteArray
     /**
      * The request for chat file [fileId] on the relay (`GET /v1/files/{id}`, ranged requests allowed), with this device's
      * bearer token when it has one, for a player that streams it. Reads the current token, which may touch the disk:

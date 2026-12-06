@@ -186,15 +186,22 @@ data class OutgoingAttachment(
     val relativePath: String? = null,
     /** The relay refused the file as too large: the rest of the send goes on without it (ruling CM-R7). */
     val dropped: Boolean = false,
+    /** A video's poster frame JPEG (a file of the [ChatOutbox]) uploaded with it, if any. */
+    val poster: LocalUpload? = null,
 ) {
     val name: String get() = upload.relativePath.substringAfterLast('/')
-    internal val totalBytes: Long get() = if (dropped) 0 else upload.sizeBytes + (thumb?.sizeBytes ?: 0)
-    internal val uploadedBytes: Long get() =
-        if (dropped) 0 else (if (upload.ref != null) upload.sizeBytes else 0) + (if (thumb?.ref != null) thumb.sizeBytes else 0)
+    /** The files this attachment uploads: the file, then its thumbnail and poster frame when it has them. */
+    internal val parts: List<LocalUpload> get() = listOfNotNull(upload, thumb, poster)
+    internal val totalBytes: Long get() = if (dropped) 0 else parts.sumOf { it.sizeBytes }
+    internal val uploadedBytes: Long get() = if (dropped) 0 else parts.sumOf { if (it.ref != null) it.sizeBytes else 0 }
+
+    /** Deletes its local preview files (thumbnail and poster frame). */
+    internal fun deletePreviews() = listOfNotNull(thumb, poster).forEach { File(it.path).delete() }
 
     internal fun toAttachment() = Attachment(
         fileId = upload.ref!!.id, kind = kind, name = name, sizeBytes = upload.sizeBytes, mime = upload.mimeType,
         width = width, height = height, durationMs = durationMs, thumbFileId = thumb?.ref?.id, relativePath = relativePath,
+        posterFileId = poster?.ref?.id,
     )
 }
 
@@ -261,6 +268,9 @@ class ChatOutbox(
     /** Where a send keeps the thumbnail of its attachment number [index] until it is posted. */
     fun thumbFile(sendId: String, index: Int): File = File(thumbs, "$sendId-$index.jpg")
 
+    /** Where a send keeps the poster frame of its attachment number [index] until it is posted. */
+    fun posterFile(sendId: String, index: Int): File = File(thumbs, "$sendId-$index-poster.jpg")
+
     fun enqueue(item: OutgoingMessage) {
         require(item.attachments.isNotEmpty()) { "a chat send without attachments is posted directly" }
         store.update { list -> list.filter { it.id != item.id } + item }
@@ -270,7 +280,7 @@ class ChatOutbox(
     fun remove(id: String) {
         var removed: OutgoingMessage? = null
         store.update { list -> list.filter { (it.id != id).also { keep -> if (!keep) removed = it } } }
-        removed?.attachments?.forEach { a -> a.thumb?.let { File(it.path).delete() } }
+        removed?.attachments?.forEach { it.deletePreviews() }
     }
 
     /** Drops every send and thumbnail. */
@@ -329,9 +339,10 @@ class ChatOutbox(
                                 if (a.dropped) continue
                                 val upload = if (gone(api, a.upload)) a.upload.restarted() else a.upload
                                 val thumb = a.thumb?.let { if (gone(api, it)) it.restarted() else it }
-                                if (upload == a.upload && thumb == a.thumb) continue
+                                val poster = a.poster?.let { if (gone(api, it)) it.restarted() else it }
+                                if (upload == a.upload && thumb == a.thumb && poster == a.poster) continue
                                 expired = true
-                                item = persist(id) { m -> m.withAttachment(i) { it.copy(upload = upload, thumb = thumb) } } ?: return ChatOutboxResult.Cancelled
+                                item = persist(id) { m -> m.withAttachment(i) { it.copy(upload = upload, thumb = thumb, poster = poster) } } ?: return ChatOutboxResult.Cancelled
                             }
                         } catch (e2: RelayException) {
                             return failure(item, e2)
@@ -352,12 +363,22 @@ class ChatOutbox(
         ChatOutboxResult.Done(unconfirmed)
     }
 
+    /** The files of one attachment, in upload order. */
+    private enum class Part {
+        FILE, THUMB, POSTER;
+
+        fun of(a: OutgoingAttachment): LocalUpload? = when (this) { FILE -> a.upload; THUMB -> a.thumb; POSTER -> a.poster }
+        fun with(a: OutgoingAttachment, u: LocalUpload): OutgoingAttachment = when (this) {
+            FILE -> a.copy(upload = u); THUMB -> a.copy(thumb = u); POSTER -> a.copy(poster = u)
+        }
+    }
+
     /** Thrown out of an upload whose send was removed meanwhile: it stops at once. */
     private class SendCancelled : Exception()
 
     /**
-     * Uploads attachment [index] of [item] and its thumbnail, persisting each step; returns the updated item. A file the
-     * relay refuses as too large is marked dropped (its thumbnail deleted) and reported to [onDropped].
+     * Uploads attachment [index] of [item], its thumbnail and poster frame, persisting each step; returns the updated item.
+     * A file the relay refuses as too large is marked dropped (its previews deleted) and reported to [onDropped].
      */
     private suspend fun upload(
         id: String, item: OutgoingMessage, index: Int, api: RelayApi, onDropped: (String) -> Unit, onProgress: (Long) -> Unit,
@@ -365,16 +386,16 @@ class ChatOutbox(
         var current = item
         val before = current.attachments.withIndex().sumOf { (i, a) -> if (i < current.posted) a.totalBytes else a.uploadedBytes }
         var base = before
-        for (isThumb in listOf(false, true)) {
+        for (part in Part.entries) {
             val att = current.attachments[index]
-            val file = (if (isThumb) att.thumb else att.upload) ?: continue
+            val file = part.of(att) ?: continue
             if (file.ref != null) continue
             try {
                 uploadResumable(
                     api, file, open = { offset -> open(file, offset) },
                     onState = { state ->
                         current = persist(id) { m ->
-                            m.withAttachment(index) { a -> if (isThumb) a.copy(thumb = state) else a.copy(upload = state) }.copy(serverErrors = 0)
+                            m.withAttachment(index) { a -> part.with(a, state) }.copy(serverErrors = 0)
                         } ?: throw SendCancelled()
                     },
                     onProgress = { bytes ->
@@ -384,9 +405,9 @@ class ChatOutbox(
                     chunkBytes = chunkBytes,
                 )
             } catch (e: RelayException) {
-                if (isThumb || e.kind != RelayErrorKind.TOO_LARGE) throw e
+                if (part != Part.FILE || e.kind != RelayErrorKind.TOO_LARGE) throw e
                 current = persist(id) { m -> m.withAttachment(index) { it.copy(dropped = true) } } ?: throw SendCancelled()
-                att.thumb?.let { File(it.path).delete() }
+                att.deletePreviews()
                 onDropped(att.name)
                 return current
             }

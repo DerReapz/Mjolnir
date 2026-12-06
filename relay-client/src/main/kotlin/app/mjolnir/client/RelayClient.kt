@@ -31,6 +31,7 @@ import app.mjolnir.protocol.RenameSpaceRequest
 import app.mjolnir.protocol.RoomResponse
 import app.mjolnir.protocol.RoomStatus
 import app.mjolnir.protocol.Space
+import app.mjolnir.protocol.SpacePins
 import app.mjolnir.protocol.AddGroupDmMemberRequest
 import app.mjolnir.protocol.CallResponse
 import app.mjolnir.protocol.CreateDmRequest
@@ -213,6 +214,9 @@ const val VOICE_RELAY_OUTDATED = "relay_outdated"
 /** [VoiceLink.closeReason] when the relay needs a newer app (426 for the upgrade). */
 const val VOICE_APP_OUTDATED = "app_outdated"
 private const val VOICE_SEND_QUEUE = 50
+/** The first byte of a `Content-Range: bytes a-b/n` answer. */
+private val CONTENT_RANGE_START = Regex("""^\s*bytes\s+(\d+)-""")
+
 /** A space id no relay has: the voice-room list for it tells a voice-capable relay (its own 404) from an old one. */
 private const val VOICE_PROBE_SPACE = "voice-probe"
 
@@ -586,6 +590,14 @@ class RelayClient(
 
     override suspend fun voiceRooms(spaceId: String): List<VoiceRoom> = callBody { http.get("$base/v1/spaces/$spaceId/voice-rooms") { auth() } }
 
+    override suspend fun pins(spaceId: String): List<String> =
+        callBody<SpacePins> { http.get("$base/v1/spaces/$spaceId/pins") { auth() } }.ids
+
+    override suspend fun setPins(spaceId: String, ids: List<String>): List<String> =
+        callBody<SpacePins> {
+            http.put("$base/v1/spaces/$spaceId/pins") { auth(); contentType(ContentType.Application.Json); setBody(SpacePins(ids)) }
+        }.ids
+
     override suspend fun createVoiceRoom(spaceId: String, name: String): VoiceRoom = callBody {
         http.post("$base/v1/spaces/$spaceId/voice-rooms") { auth(); jsonBody(CreateVoiceRoomRequest(name)) }
     }
@@ -917,6 +929,49 @@ class RelayClient(
             }
         } catch (e: Throwable) {
             target.delete() // a partial chat file is never resumed
+            throw if (e is Exception && e !is CancellationException && e !is RelayException) networkError(e) else e
+        }
+    }
+
+    override suspend fun chatFileRange(fileId: String, from: Long, to: Long): ByteArray = withContext(Dispatchers.IO) {
+        require(from in 0..to) { "bad range $from-$to" }
+        val length = to - from + 1
+        require(length <= Int.MAX_VALUE) { "range too long" }
+        try {
+            http.prepareGet("$base/v1/files/$fileId") {
+                auth()
+                transferTimeout()
+                header(HttpHeaders.Range, "bytes=$from-$to")
+            }.execute { response ->
+                val skip = when (response.status.value) {
+                    206 -> {
+                        // Exactly the part asked for, or nothing: a cache must never hold bytes at the wrong place.
+                        val start = response.headers[HttpHeaders.ContentRange]?.let { CONTENT_RANGE_START.find(it) }?.groupValues?.get(1)?.toLongOrNull()
+                        if (start != from) throw RelayException(RelayErrorKind.NETWORK, "incomplete_download")
+                        0L
+                    }
+                    200 -> from // an older relay sent the whole file
+                    else -> throw errorFor(response)
+                }
+                val channel = response.bodyAsChannel()
+                val buf = ByteArray(BUFFER_BYTES)
+                var skipped = 0L
+                while (skipped < skip) {
+                    val n = channel.readAvailable(buf, 0, minOf(buf.size.toLong(), skip - skipped).toInt())
+                    if (n < 0) throw RelayException(RelayErrorKind.NETWORK, "incomplete_download")
+                    skipped += n
+                }
+                val out = ByteArray(length.toInt())
+                var have = 0
+                while (have < out.size) {
+                    val n = channel.readAvailable(out, have, out.size - have)
+                    if (n < 0) break
+                    have += n
+                }
+                if (have != out.size) throw RelayException(RelayErrorKind.NETWORK, "incomplete_download")
+                out // anything after it (an older relay's rest of the file) is dropped with the response
+            }
+        } catch (e: Throwable) {
             throw if (e is Exception && e !is CancellationException && e !is RelayException) networkError(e) else e
         }
     }

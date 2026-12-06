@@ -47,8 +47,10 @@ fun classify(mime: String?, name: String): AttachmentKind {
 /**
  * A preview of a photo, GIF or video: [jpeg] (longest side at most 320 px) is uploaded as the attachment's thumbnail.
  * [width] and [height] are the original's size in pixels (the bubble's shape); [durationMs] is a video's length.
+ * [poster] is a video's larger frame (a JPEG at about the player's size), uploaded as [Attachment.posterFileId] so the
+ * player shows it until the clip starts; null sends none.
  */
-class Thumb(val jpeg: ByteArray, val width: Int, val height: Int, val durationMs: Long?)
+class Thumb(val jpeg: ByteArray, val width: Int, val height: Int, val durationMs: Long?, val poster: ByteArray? = null)
 
 /** Makes the thumbnail of [file], or null when it can't (a corrupt image, a kind it does not handle). */
 fun interface Thumbnailer {
