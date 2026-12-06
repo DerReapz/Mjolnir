@@ -470,6 +470,13 @@ object ChatKindSerializer : KSerializer<ChatKind> {
 /** `PUT /v1/group-dms/{id}/members`: a member adds [personId], a friend of theirs. */
 @Serializable data class AddGroupDmMemberRequest(val personId: String)
 
+/**
+ * `GET`/`PUT /v1/spaces/{id}/pins`: the channels and voice rooms this person pinned to the top of a server, in pin order.
+ * Personal (only its person ever sees it) and per account, so it follows them to every device. The relay keeps only ids
+ * the person can see, and clears one when it is deleted or the person loses sight of it or leaves.
+ */
+@Serializable data class SpacePins(val ids: List<String>)
+
 @Serializable
 sealed interface RelayEvent {
     @Serializable @SerialName("delivery") data class DeliveryArrived(val delivery: Delivery) : RelayEvent
@@ -479,6 +486,8 @@ sealed interface RelayEvent {
 
     @Serializable @SerialName("space_changed") data class SpaceChanged(val spaceId: String) : RelayEvent
     @Serializable @SerialName("space_deleted") data class SpaceDeleted(val space: SpaceRef) : RelayEvent
+    /** This person's pins in [spaceId] changed (see [SpacePins]): sent to their own devices only. Older apps ignore it. */
+    @Serializable @SerialName("pins_changed") data class PinsChanged(val spaceId: String, val ids: List<String>) : RelayEvent
 
     /** A voice room was created, renamed, or its participants changed; sent to every member of its space. */
     @Serializable @SerialName("voice_room") data class VoiceRoomChanged(val room: VoiceRoom) : RelayEvent

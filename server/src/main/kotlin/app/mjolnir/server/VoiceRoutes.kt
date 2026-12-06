@@ -364,7 +364,7 @@ fun Route.voiceRoutes(deps: RelayDeps) {
         delete("/v1/voice-rooms/{id}") {
             val (row, _) = call.manageable() ?: return@delete
             val audience = deps.access.roomAudience(row.id)
-            if (!store.deleteVoiceRoom(row.id)) return@delete call.error(HttpStatusCode.NotFound, "not_found")
+            if (!deps.unpinningEveryone(row.spaceId, row.id) { store.deleteVoiceRoom(row.id) }) return@delete call.error(HttpStatusCode.NotFound, "not_found")
             deps.voice.closeRoom(row.id)
             deps.emitToPeople(audience, RelayEvent.VoiceRoomDeleted(row.spaceId, row.id))
             call.respond(HttpStatusCode.NoContent)

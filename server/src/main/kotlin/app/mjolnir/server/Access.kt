@@ -141,7 +141,7 @@ class AccessService(private val store: Store) {
  * Runs [change] (which may alter who sees what in [spaceId]: a lock, a role, a permission, the admin) and then tells
  * each person what they gained or lost: a chat they lost goes from their apps (`ChatDeleted`, to them only), a voice
  * room they lost too (`VoiceRoomDeleted`) and they leave it if seated (closed `removed`); a gained chat is announced with
- * `ChatChanged` and a gained room with `VoiceRoomChanged`.
+ * `ChatChanged` and a gained room with `VoiceRoomChanged`. A lost item they had pinned is unpinned (`PinsChanged`).
  */
 fun <T> RelayDeps.withAccessDiff(spaceId: String, change: () -> T): T {
     val before = access.snapshot(spaceId)
@@ -167,5 +167,8 @@ fun RelayDeps.applyAccessDiff(before: AccessService.Snapshot) {
             }
         }
         (hasRooms - hadRooms).forEach { id -> store.voiceRoom(id)?.let { emitToPeople(listOf(p), RelayEvent.VoiceRoomChanged(voiceRoomView(it))) } }
+        // A pin on something they no longer see is cleared for good, not hidden: regaining sight doesn't bring it back.
+        val lost = (hadChats - hasChats) + (hadRooms - hasRooms)
+        if (lost.isNotEmpty() && store.unpin(before.spaceId, p, lost)) emitPins(this, before.spaceId, p)
     }
 }

@@ -285,7 +285,7 @@ fun Route.chatRoutes(deps: RelayDeps) {
             if (a.chat.ownerId != a.me && !a.isAdmin && !managesChannel(a.chat, a.me)) return@delete call.error(HttpStatusCode.Forbidden, "not_owner")
             val before = audience(a.chat)
             val parties = store.inviteParties(a.chat.id)
-            store.deleteChat(a.chat.id)
+            deps.unpinningEveryone(a.chat.spaceId, a.chat.id) { store.deleteChat(a.chat.id) }
             freeChatBlobs(deps)
             deps.emitToPeople(before, RelayEvent.ChatDeleted(a.chat.id))
             emitInvites(parties)

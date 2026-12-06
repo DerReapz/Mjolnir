@@ -13,6 +13,7 @@ import app.mjolnir.protocol.ResetPinRequest
 import app.mjolnir.protocol.SpaceNotice
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.SpaceRef
+import app.mjolnir.protocol.SpacePins
 import app.mjolnir.protocol.TransferAdminRequest
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -28,6 +29,7 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 
 fun SpaceRow.toRef() = SpaceRef(id, name)
 
@@ -100,6 +102,23 @@ fun emitSpaceChanged(deps: RelayDeps, spaceId: String, also: Collection<String> 
     deps.emitToPeople(deps.store.members(spaceId).map { it.id } + also, RelayEvent.SpaceChanged(spaceId))
 }
 
+/** Tells [personId]'s own devices their pins in [spaceId] are now what the store holds. */
+fun emitPins(deps: RelayDeps, spaceId: String, personId: String) {
+    deps.emitToPeople(listOf(personId), RelayEvent.PinsChanged(spaceId, deps.store.pins(spaceId, personId)))
+}
+
+/** Runs [delete] (of chat or voice room [itemId] of [spaceId]) and tells everyone who had it pinned their new pins. */
+fun <T> RelayDeps.unpinningEveryone(spaceId: String?, itemId: String, delete: () -> T): T {
+    val holders = store.pinHolders(itemId)
+    val result = delete()
+    if (spaceId != null) holders.forEach { emitPins(this, spaceId, it) }
+    return result
+}
+
+/** The chats and voice rooms of [spaceId] that [personId] sees: what they may pin. */
+private fun RelayDeps.pinnable(spaceId: String, personId: String): Set<String> =
+    access.visibleChats(spaceId, personId).mapTo(HashSet()) { it.id } + access.visibleRooms(spaceId, personId).map { it.id }
+
 fun Route.spaceRoutes(deps: RelayDeps) {
     val store = deps.store
 
@@ -167,6 +186,30 @@ fun Route.spaceRoutes(deps: RelayDeps) {
             }
             deps.emitToPeople(deleted.invites, RelayEvent.ChatInvitesChanged)
             call.respond(HttpStatusCode.NoContent)
+        }
+
+        // Personal pins: only the caller's own, never anyone else's. Anything they can no longer see is dropped on read too
+        // (the access changes clear it as they happen; this is the backstop).
+        get("/v1/spaces/{id}/pins") {
+            val (row, me) = call.memberSpace() ?: return@get
+            val stored = store.pins(row.id, me)
+            val pinnable = deps.pinnable(row.id, me)
+            val kept = stored.filter { it in pinnable }
+            if (kept != stored) store.setPins(row.id, me, kept)
+            call.respond(SpacePins(kept))
+        }
+
+        put("/v1/spaces/{id}/pins") {
+            val (row, me) = call.memberSpace() ?: return@put
+            val ids = call.receive<SpacePins>().ids
+            if (ids.size > Limits.MAX_PINS_PER_SPACE) return@put call.error(HttpStatusCode.BadRequest, "too_many_pins")
+            // Unknown ids, items they can't see and repeats are left out rather than refused: a channel locked a moment
+            // ago must not fail the whole list.
+            val pinnable = deps.pinnable(row.id, me)
+            val kept = ids.distinct().filter { it in pinnable }
+            store.setPins(row.id, me, kept)
+            emitPins(deps, row.id, me)
+            call.respond(SpacePins(kept))
         }
 
         // `/v1/spaces/{id}/invites` (invite links) is in InviteRoutes; the admin's 5-minute join codes are gone.

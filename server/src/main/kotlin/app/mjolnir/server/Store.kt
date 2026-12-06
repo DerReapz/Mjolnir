@@ -678,6 +678,16 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.executeUpdate("CREATE INDEX IF NOT EXISTS blocks_blocked ON blocks(blocked_id)")
             // One-off steps already done (key -> value).
             it.executeUpdate("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            // Personal pins: person_id (an account) pinned item_id (a chat or voice room of space_id) at position.
+            it.executeUpdate(
+                """CREATE TABLE IF NOT EXISTS space_pins(
+                    space_id TEXT NOT NULL,
+                    person_id TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY(space_id, person_id, item_id))"""
+            )
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS space_pins_item ON space_pins(item_id)")
         }
         moveToServers(preServers, System.currentTimeMillis())
         moveToFriends()
@@ -1543,7 +1553,42 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     fun renameVoiceRoom(id: String, name: String): Boolean = update("UPDATE voice_rooms SET name=? WHERE id=?", name, id) > 0
 
     @Synchronized
-    fun deleteVoiceRoom(id: String): Boolean = update("DELETE FROM voice_rooms WHERE id=?", id) > 0
+    fun deleteVoiceRoom(id: String): Boolean = transaction {
+        update("DELETE FROM space_pins WHERE item_id=?", id)
+        update("DELETE FROM voice_rooms WHERE id=?", id) > 0
+    }
+
+    // ---- Personal pins ----
+
+    /** The ids person [personId] pinned in [spaceId], in pin order. */
+    @Synchronized
+    fun pins(spaceId: String, personId: String): List<String> =
+        conn.prepareStatement("SELECT item_id FROM space_pins WHERE space_id=? AND person_id=? ORDER BY position").use {
+            it.setString(1, spaceId); it.setString(2, personId)
+            it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
+
+    /** Replaces [personId]'s pins in [spaceId] with [ids] (already checked and distinct), in that order. */
+    @Synchronized
+    fun setPins(spaceId: String, personId: String, ids: List<String>) = transaction {
+        update("DELETE FROM space_pins WHERE space_id=? AND person_id=?", spaceId, personId)
+        ids.forEachIndexed { i, id ->
+            update("INSERT INTO space_pins(space_id,person_id,item_id,position) VALUES(?,?,?,?)", spaceId, personId, id, i)
+        }
+    }
+
+    /** Takes [ids] out of [personId]'s pins in [spaceId]; true when any was pinned. */
+    @Synchronized
+    fun unpin(spaceId: String, personId: String, ids: Collection<String>): Boolean = transaction {
+        ids.sumOf { update("DELETE FROM space_pins WHERE space_id=? AND person_id=? AND item_id=?", spaceId, personId, it) } > 0
+    }
+
+    /** The people who pinned [itemId] (a chat or voice room). */
+    @Synchronized
+    fun pinHolders(itemId: String): List<String> =
+        conn.prepareStatement("SELECT person_id FROM space_pins WHERE item_id=?").use {
+            it.setString(1, itemId); it.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
+        }
 
     /**
      * Creates `general` in every space that has not had its default channel yet (spaces from before open channels),
@@ -1642,6 +1687,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
             it.setString(1, spaceId); it.setString(2, deviceId); it.executeUpdate() > 0
         }
         update("DELETE FROM member_roles WHERE space_id=? AND person_id=?", spaceId, deviceId)
+        update("DELETE FROM space_pins WHERE space_id=? AND person_id=?", spaceId, deviceId) // a comeback starts unpinned
         // And so do their places on access lists: coming back starts fresh, and the lists name only members (a lock stays
         // locked even when it then names nobody). The routes read the audiences before this.
         if (removed) rewriteAccess(spaceId) { it.copy(personIds = it.personIds - deviceId) }
@@ -1671,6 +1717,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         update("DELETE FROM categories WHERE space_id=?", id)
         update("DELETE FROM roles WHERE space_id=?", id)
         update("DELETE FROM member_roles WHERE space_id=?", id)
+        update("DELETE FROM space_pins WHERE space_id=?", id)
         conn.prepareStatement("DELETE FROM spaces WHERE id=?").use { it.setString(1, id); it.executeUpdate() }
         DeletedSpace(ids, chats, invites)
     }
@@ -2122,6 +2169,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         update("DELETE FROM chat_receipt_marks WHERE chat_id=?", id)
         update("DELETE FROM chat_members WHERE chat_id=?", id)
         update("DELETE FROM chat_invites WHERE chat_id=?", id)
+        update("DELETE FROM space_pins WHERE item_id=?", id)
         update("DELETE FROM chats WHERE id=?", id)
         ids
     }

@@ -33,6 +33,8 @@ object Limits {
     const val PIN_LENGTH = 6
     const val MAX_CHAT_TEXT_LENGTH = 4000
     const val MAX_ATTACHMENTS_PER_MESSAGE = 20
+    /** Channels and voice rooms one person may pin in one server. */
+    const val MAX_PINS_PER_SPACE = 50
     /** A chat attachment's durationMs, when given, is 1..this (24 h). */
     const val MAX_MEDIA_DURATION_MS = 86_400_000L
     /** A chat attachment's width and height, when given, are 1..this. */
