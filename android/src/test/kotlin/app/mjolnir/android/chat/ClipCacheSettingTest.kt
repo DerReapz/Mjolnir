@@ -42,4 +42,17 @@ class ClipCacheSettingTest {
         ClipCacheSetting(config(), again).apply()
         assertEquals(512L shl 20, again.capBytes)
     }
+
+    @Test fun clearClipsKeepsWhatIsPlayingOrShown() = runTest {
+        val api = app.mjolnir.client.FakeRelayApi()
+        api.blobs["playing"] = ByteArray(10); api.blobs["old"] = ByteArray(10)
+        val cache = ChatMediaCache(tmp.newFolder("media"))
+        fun att(id: String) = app.mjolnir.protocol.Attachment(id, app.mjolnir.protocol.AttachmentKind.VIDEO, "$id.mp4", 10, "video/mp4")
+        cache.get(att("playing"), api); cache.get(att("old"), api)
+        cache.pin("playing")
+        ClipCacheSetting(config(), cache).clear()
+        assertEquals(true, cache.isCached("playing"))
+        assertEquals(false, cache.isCached("old"))
+        assertEquals(10L, cache.totalBytes())
+    }
 }

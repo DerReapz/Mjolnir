@@ -420,6 +420,29 @@ class AppControllerAccountTest {
         } finally { c.voice.leave(); scope.cancel() }
     }
 
+    // Review U-2: signing out empties the clip cache, the playing clip included, and the local player addresses die with it.
+    @Test fun signOutWipesClipsAndKillsTheLocalPlayerAddresses() = runTest {
+        val fake = accountsRelay()
+        fake.blobs["clip1"] = ByteArray(10) { it.toByte() }
+        val att = Attachment("clip1", AttachmentKind.VIDEO, "a.mp4", 10, "video/mp4")
+        val (c, scope) = accountController(fake, config(token = "tok-1", extra = signedIn))
+        try {
+            c.chatMediaSource.pin("clip1") // playing
+            runBlocking { c.chatMediaSource.video(att) { _, _ -> } }
+            val url = assertNotNull(c.chatMediaSource.streamUrl(att))
+            val http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()
+            fun status(u: String) = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI(u)).build(), java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode()
+            assertEquals(200, status(url))
+            c.clearChatMedia() // Settings → Clear clips keeps what is playing
+            assertEquals(10L, c.chatMediaUsedBytes())
+            c.signOut().join(); runCurrent()
+            waitFor("cleared") { c.chats.chats.value.isEmpty() }
+            assertEquals(0L, c.chatMediaUsedBytes(), "the pinned clip goes too")
+            assertTrue(File(dir, "chat-media").listFiles().orEmpty().isEmpty())
+            assertEquals(404, status(url))
+        } finally { c.shutdown(); scope.cancel() }
+    }
+
     // M1: after a relay change, an auth refusal from the old relay's client is ignored, and a late refresh can't bring
     // the old account back.
     @Test fun theOldRelayCannotTouchTheSessionAfterARelayChange() = runTest {

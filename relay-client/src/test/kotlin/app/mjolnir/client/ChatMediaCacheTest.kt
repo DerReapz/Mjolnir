@@ -10,7 +10,9 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 
 class ChatMediaCacheTest {
@@ -279,6 +281,79 @@ class ChatMediaCacheTest {
         cache.clear()
         assertEquals(0L, cache.cachedBytes("clip"))
         assertTrue(dir.listFiles()!!.isEmpty(), dir.listFiles()!!.map { it.name }.toString())
+    }
+
+    /** [api], with each ranged read and whole download waiting for [gate] first (a request on the wire). */
+    private fun slowApi(gate: CompletableDeferred<Unit>, started: CompletableDeferred<Unit> = CompletableDeferred()) = object : RelayApi by api {
+        override suspend fun chatFileRange(fileId: String, from: Long, to: Long): ByteArray {
+            started.complete(Unit); gate.await(); return api.chatFileRange(fileId, from, to)
+        }
+        override suspend fun downloadChatFile(fileId: String, target: File, onProgress: (Long) -> Unit) {
+            started.complete(Unit); gate.await(); api.downloadChatFile(fileId, target, onProgress)
+        }
+    }
+
+    @Test fun signOutClearDuringAStreamKeepsNoneOfItAndAReplayFetchesAfresh() = runTest {
+        val a = clip()
+        val cache = streamCache()
+        cache.readRange(a, 0, 3, api) // the previous person's first chunk
+        cache.pin("clip") // playing
+        val gate = CompletableDeferred<Unit>(); val started = CompletableDeferred<Unit>()
+        // The rest of the clip is in flight (the request that would complete it) when the person signs out.
+        val read = async { runCatching { cache.readRange(a, 0, 39, slowApi(gate, started)) } }
+        started.await()
+        cache.clear()
+        gate.complete(Unit)
+        val error = read.await().exceptionOrNull()
+        assertTrue(error is RelayException && error.kind == RelayErrorKind.NETWORK && error.message == "cleared", "$error")
+        // Nothing of it landed back on disk: no stream, no chunk map claiming deleted chunks, no promoted file.
+        assertTrue(dir.listFiles()!!.isEmpty(), dir.listFiles()!!.map { it.name }.toString())
+        assertEquals(0L, cache.cachedBytes("clip"))
+        assertFalse(cache.isCached("clip"))
+        assertEquals(0L, cache.totalBytes())
+        // A replay goes to the network for every byte and gets the right bytes, in this run and after a restart.
+        val before = api.chatRanges.size
+        assertEquals(api.blobs.getValue("clip").toList(), cache.readRange(a, 0, 39, api).toList())
+        assertEquals(listOf(Triple("clip", 0L, 39L)), api.chatRanges.drop(before))
+        assertEquals(api.blobs.getValue("clip").toList(), streamCache().get(a, api).readBytes().toList())
+    }
+
+    @Test fun signOutClearDuringAWholeDownloadKeepsNothing() = runTest {
+        val a = att("doc", 10)
+        val cache = ChatMediaCache(dir)
+        val gate = CompletableDeferred<Unit>(); val started = CompletableDeferred<Unit>()
+        val got = async { runCatching { cache.get(a, slowApi(gate, started)) } }
+        started.await()
+        cache.clear()
+        gate.complete(Unit)
+        assertEquals("cleared", got.await().exceptionOrNull()?.message)
+        assertTrue(dir.listFiles()!!.isEmpty(), dir.listFiles()!!.map { it.name }.toString())
+        assertFalse(cache.isCached("doc"))
+    }
+
+    @Test fun clearUnusedKeepsWhatIsPinnedOrStreamingAndClearWipesEverything() = runTest {
+        val cache = streamCache()
+        val shown = att("shown", 8); val old = att("old", 8); val playing = clip("playing")
+        cache.get(shown, api); cache.get(old, api)
+        cache.pin("shown")
+        cache.readRange(playing, 0, 3, api)
+        val gate = CompletableDeferred<Unit>(); val started = CompletableDeferred<Unit>()
+        val read = async { cache.readRange(playing, 0, 39, slowApi(gate, started)) }
+        started.await()
+        cache.clearUnused() // Settings → Clear clips while a clip streams
+        gate.complete(Unit)
+        // The stream finishes whole and correct; what is on screen stays; the rest is gone.
+        assertEquals(api.blobs.getValue("playing").toList(), read.await().toList())
+        assertTrue(cache.isCached("playing"))
+        assertEquals(api.blobs.getValue("playing").toList(), File(dir, "playing").readBytes().toList())
+        assertTrue(cache.isCached("shown"))
+        assertFalse(cache.isCached("old"))
+        assertEquals(setOf("shown", "playing"), cachedIds())
+        assertEquals(48L, cache.totalBytes())
+        // Sign-out wipes all of it, the pinned file included.
+        cache.clear()
+        assertTrue(dir.listFiles()!!.isEmpty(), dir.listFiles()!!.map { it.name }.toString())
+        assertEquals(0L, cache.totalBytes())
     }
 
     @Test fun posterIsCachedLikeTheThumbnail() = runTest {

@@ -26,13 +26,21 @@ import kotlinx.coroutines.runBlocking
  *
  * Only the clips handed to [url] are served, under a random path secret, so another program on the device can't read
  * chat files through it. Every response closes its connection. [api] is read per request (null: no relay, answered 502).
+ *
+ * When [cache] is cleared for a sign-out or an account switch ([ChatMediaCache.clear]), the server forgets every clip it
+ * was given and takes a new secret, so the old addresses stop working, and a response under way stops at its next part.
+ * [forget] does the same on its own.
  */
 class ChatMediaServer(
     private val cache: ChatMediaCache,
     private val api: () -> RelayApi?,
 ) : AutoCloseable {
-    private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    private val random = SecureRandom()
+    @Volatile private var secret = newSecret()
     private val files = ConcurrentHashMap<String, Attachment>()
+    /** The cache generation [files] and [secret] belong to; a [ChatMediaCache.clear] since makes them stale. */
+    @Volatile private var generation = cache.generation
+    private val forgetLock = Any()
     private val server = ServerSocket(0, 50, InetAddress.getByName(HOST))
     private val pool: ExecutorService = Executors.newCachedThreadPool { r -> Thread(r, "chat-media-server").apply { isDaemon = true } }
 
@@ -55,9 +63,29 @@ class ChatMediaServer(
     /** The address a player streams [att]'s file from while this server runs. */
     fun url(att: Attachment): String {
         require(att.fileId.isNotEmpty() && att.fileId.all { it.isLetterOrDigit() || it == '-' || it == '_' }) { "unexpected file id ${att.fileId}" }
-        files[att.fileId] = att
-        return "http://$HOST:$port/$secret/${att.fileId}"
+        return synchronized(forgetLock) {
+            sync()
+            files[att.fileId] = att
+            "http://$HOST:$port/$secret/${att.fileId}"
+        }
     }
+
+    /** Forgets every clip handed to [url] and takes a new secret, so no address given out so far works any more. */
+    fun forget() = synchronized(forgetLock) {
+        files.clear()
+        secret = newSecret()
+    }
+
+    /** Forgets everything when the cache was cleared (a sign-out) since [files] were handed out. */
+    private fun sync() = synchronized(forgetLock) {
+        val now = cache.generation
+        if (now != generation) {
+            forget()
+            generation = now
+        }
+    }
+
+    private fun newSecret(): String = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
     override fun close() {
         server.close()
@@ -73,6 +101,7 @@ class ChatMediaServer(
             val out = socket.getOutputStream().buffered()
             if (req.method != "GET" && req.method != "HEAD") return respond(out, 405, "Method Not Allowed")
             val parts = req.path.substringBefore('?').trim('/').split('/')
+            sync()
             val att = if (parts.size == 2 && parts[0] == secret) files[parts[1]] else null
             att ?: return respond(out, 404, "Not Found")
             stream(out, req, att)
@@ -98,6 +127,7 @@ class ChatMediaServer(
         val reason = if (partial) "Partial Content" else "OK"
         if (req.method == "HEAD" || size == 0L) return respond(out, status, reason, *head.toTypedArray(), length = end - start + 1)
         // The first part is read before answering, so a deleted clip or a missing relay gets a real status.
+        val gen = cache.generation
         val relay = api() ?: return respond(out, 502, "Bad Gateway")
         var pos = start
         var next = try {
@@ -110,6 +140,7 @@ class ChatMediaServer(
             out.write(next)
             pos += next.size
             if (pos > end) break
+            if (cache.generation != gen) break // signed out: not another byte with the old relay
             // Mid-stream a failure can only cut the response short; the player asks again from where it stopped.
             next = try { read(relay, att, pos, minOf(end, pos + WINDOW - 1)) } catch (e: RelayException) { break }
         }

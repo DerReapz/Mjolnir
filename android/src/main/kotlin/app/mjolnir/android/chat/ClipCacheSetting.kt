@@ -34,6 +34,6 @@ class ClipCacheSetting(private val config: JsonFileStore<PhoneConfig>, private v
     /** What the cache holds now ("Using 300 MB"). */
     fun usedBytes(): Long = cache.totalBytes()
 
-    /** *Clear clips*: empties the cache (what is on screen is kept). */
-    fun clear() = cache.clear()
+    /** *Clear clips*: empties the cache except what is playing or on screen (sign-out wipes that too). */
+    fun clear() = cache.clearUnused()
 }

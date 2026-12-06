@@ -24,6 +24,11 @@ import kotlinx.coroutines.withContext
  * requests, and kept as they arrive (`{id}.stream` plus its chunk map `{id}.chunks`), so a replay or a seek back is local.
  * Streamed bytes count against the cap like whole files; once every chunk is there the clip becomes a whole file. Players
  * reach it over HTTP through [ChatMediaServer].
+ *
+ * [clear] (sign-out, account switch) empties everything, what is in use included, and bumps [generation]: a fetch started
+ * before it keeps none of its bytes (each chunk write and the final promote check the generation under the cache's lock)
+ * and fails with NETWORK "cleared", so the previous person's bytes never land back on disk. [clearUnused] (Settings →
+ * *Clear clips*) keeps what is pinned or being fetched.
  */
 class ChatMediaCache(
     private val dir: File,
@@ -48,6 +53,10 @@ class ChatMediaCache(
     /** Ids being fetched right now: never evicted under the fetch. */
     private val active = HashMap<String, Int>()
     private val downloads = ConcurrentHashMap<String, Mutex>()
+
+    /** Bumped by [clear]: what a fetch from an older generation fetched is dropped, not kept. */
+    @Volatile var generation: Long = 0L
+        private set
 
     /** A clip of [total] bytes streamed in part: [filled] marks the chunks on disk. */
     private inner class Partial(val total: Long, val filled: BitSet = BitSet()) {
@@ -118,14 +127,15 @@ class ChatMediaCache(
         require(from in 0..to && to < sizeBytes) { "range $from-$to is outside a file of $sizeBytes bytes" }
         require(to - from < Int.MAX_VALUE) { "range too long" }
         return withFile(fileId) {
+            val gen = generation
             val whole = File(dir, fileId)
             if (synchronized(lock) { entries[fileId] != null && partials[fileId] == null } && whole.isFile) {
-                return@withFile readBytes(whole, from, to)
+                return@withFile readBytes(whole, from, to, gen)
             }
-            val p = partialFor(fileId, sizeBytes)
-            fill(fileId, p, (from / chunkBytes).toInt(), (to / chunkBytes).toInt(), api) {}
-            if (p.complete) promote(fileId, p)
-            readBytes(if (p.complete) whole else File(dir, fileId + STREAM), from, to)
+            val p = partialFor(fileId, sizeBytes, gen)
+            fill(fileId, p, (from / chunkBytes).toInt(), (to / chunkBytes).toInt(), api, gen) {}
+            if (p.complete) promote(fileId, p, gen)
+            readBytes(if (p.complete) whole else File(dir, fileId + STREAM), from, to, gen)
         }
     }
 
@@ -164,13 +174,31 @@ class ChatMediaCache(
     }
 
     /**
-     * Deletes everything cached (the device moved to another relay or was reset). A file that can't be deleted yet (still
-     * open) stays counted, so a later eviction or clear deletes it.
+     * Deletes everything cached, what is pinned or being fetched included (sign-out, account switch, another relay, a
+     * reset), and bumps [generation] so a fetch already under way keeps nothing and fails with NETWORK "cleared". A file
+     * that can't be deleted yet (still open) stays counted, so a later eviction or clear deletes it.
      */
     fun clear() = synchronized(lock) {
+        generation++
         dir.listFiles().orEmpty().forEach { f -> delete(f) }
         partials.keys.retainAll { File(dir, it + STREAM).exists() }
         entries.keys.retainAll { File(dir, it).exists() || it in partials }
+    }
+
+    /**
+     * Settings → *Clear clips*: deletes everything cached except what is in use, a pinned id (a bubble on screen, the clip
+     * playing) or one being fetched right now, which stays whole and consistent. Use [clear] to wipe all of it.
+     */
+    fun clearUnused() = synchronized(lock) {
+        val keep = pins.filterValues { it > 0 }.keys + active.keys
+        dir.listFiles().orEmpty().forEach { f -> if (f.name.substringBefore('.') !in keep) delete(f) }
+        partials.keys.retainAll { it in keep || File(dir, it + STREAM).exists() }
+        entries.keys.retainAll { it in keep || File(dir, it).exists() || it in partials }
+    }
+
+    /** Throws NETWORK "cleared" when [clear] ran since generation [gen] (or [p] is no longer [id]'s partial). Holding [lock]. */
+    private fun checkCurrent(id: String, gen: Long, p: Partial? = null) {
+        if (gen != generation || (p != null && partials[id] !== p)) throw RelayException(RelayErrorKind.NETWORK, "cleared")
     }
 
     private fun checkId(id: String) =
@@ -192,6 +220,7 @@ class ChatMediaCache(
         checkId(id)
         val target = File(dir, id)
         return withFile(id) {
+            val gen = generation
             val hit = synchronized(lock) { entries[id] != null && partials[id] == null && target.isFile } // the lookup marks it used
             if (hit) {
                 target.setLastModified(System.currentTimeMillis()) // the order after a restart
@@ -200,8 +229,8 @@ class ChatMediaCache(
             // Streamed in part: fetch only the rest.
             synchronized(lock) { partials[id] }?.let { p ->
                 if (expectedBytes == null || p.total == expectedBytes) {
-                    fill(id, p, 0, p.chunks - 1, api, onProgress)
-                    promote(id, p)
+                    fill(id, p, 0, p.chunks - 1, api, gen, onProgress)
+                    promote(id, p, gen)
                     return@withFile target
                 }
             }
@@ -212,38 +241,40 @@ class ChatMediaCache(
                     if (expectedBytes != null && part.length() != expectedBytes) {
                         throw RelayException(RelayErrorKind.NETWORK, "incomplete_download")
                     }
-                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    synchronized(lock) {
+                        checkCurrent(id, gen) // cleared meanwhile: the download is someone else's now
+                        Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        dropPartial(id)
+                        entries[id] = target.length()
+                        evict(keep = id)
+                    }
                 }
             } catch (e: Throwable) {
                 withContext(NonCancellable) { part.delete() }
                 throw e
-            }
-            synchronized(lock) {
-                dropPartial(id)
-                entries[id] = target.length()
-                evict(keep = id)
             }
             target
         }
     }
 
     /** [id]'s partial of [total] bytes, a new one (starting over) when there is none or it was for another size. */
-    private suspend fun partialFor(id: String, total: Long): Partial {
+    private suspend fun partialFor(id: String, total: Long, gen: Long): Partial {
         synchronized(lock) { partials[id] }?.let { if (it.total == total) return it }
-        val p = Partial(total)
-        withContext(Dispatchers.IO) {
-            File(dir, id + STREAM).delete()
-            writeChunkMap(id, p)
+        return withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                checkCurrent(id, gen)
+                val p = Partial(total)
+                File(dir, id + STREAM).delete()
+                writeChunkMap(id, p)
+                partials[id] = p
+                entries[id] = 0L
+                p
+            }
         }
-        synchronized(lock) {
-            partials[id] = p
-            entries[id] = 0L
-        }
-        return p
     }
 
     /** Fetches the chunks of [p] in [first]..[last] that are missing, a request per gap, keeping each as it arrives. */
-    private suspend fun fill(id: String, p: Partial, first: Int, last: Int, api: RelayApi, onProgress: (Long) -> Unit) {
+    private suspend fun fill(id: String, p: Partial, first: Int, last: Int, api: RelayApi, gen: Long, onProgress: (Long) -> Unit) {
         val maxRun = maxOf(1, MAX_RUN_BYTES / chunkBytes)
         var i = first
         onProgress(p.filledBytes)
@@ -255,14 +286,17 @@ class ChatMediaCache(
             val to = minOf((end + 1).toLong() * chunkBytes, p.total) - 1
             val bytes = api.chatFileRange(id, from, to)
             if (bytes.size.toLong() != to - from + 1) throw RelayException(RelayErrorKind.NETWORK, "incomplete_download")
+            // Written under the lock after checking the generation, so a clear() can't slip in between and leave a
+            // chunk map claiming chunks it deleted (or the previous person's bytes back on disk).
             withContext(Dispatchers.IO + NonCancellable) {
-                RandomAccessFile(File(dir, id + STREAM), "rw").use { raf -> raf.seek(from); raf.write(bytes) }
-                synchronized(lock) { p.filled.set(i, end + 1) }
-                writeChunkMap(id, p)
-            }
-            synchronized(lock) {
-                entries[id] = p.filledBytes
-                evict(keep = id)
+                synchronized(lock) {
+                    checkCurrent(id, gen, p)
+                    RandomAccessFile(File(dir, id + STREAM), "rw").use { raf -> raf.seek(from); raf.write(bytes) }
+                    p.filled.set(i, end + 1)
+                    writeChunkMap(id, p)
+                    entries[id] = p.filledBytes
+                    evict(keep = id)
+                }
             }
             onProgress(p.filledBytes)
             i = end + 1
@@ -270,10 +304,11 @@ class ChatMediaCache(
     }
 
     /** Turns [id]'s finished stream into its whole file. */
-    private suspend fun promote(id: String, p: Partial) = withContext(Dispatchers.IO + NonCancellable) {
-        Files.move(File(dir, id + STREAM).toPath(), File(dir, id).toPath(), StandardCopyOption.REPLACE_EXISTING)
-        delete(File(dir, id + CHUNKS))
+    private suspend fun promote(id: String, p: Partial, gen: Long) = withContext(Dispatchers.IO + NonCancellable) {
         synchronized(lock) {
+            checkCurrent(id, gen, p)
+            Files.move(File(dir, id + STREAM).toPath(), File(dir, id).toPath(), StandardCopyOption.REPLACE_EXISTING)
+            delete(File(dir, id + CHUNKS))
             partials.remove(id)
             entries[id] = p.total
             evict(keep = id)
@@ -287,10 +322,16 @@ class ChatMediaCache(
         delete(File(dir, id + CHUNKS))
     }
 
-    private suspend fun readBytes(file: File, from: Long, to: Long): ByteArray = withContext(Dispatchers.IO) {
-        RandomAccessFile(file, "r").use { raf ->
-            raf.seek(from)
-            ByteArray((to - from + 1).toInt()).also { raf.readFully(it) }
+    /** Bytes [from]..[to] of [file]; NETWORK "cleared" when [clear] took it away since generation [gen]. */
+    private suspend fun readBytes(file: File, from: Long, to: Long, gen: Long): ByteArray = withContext(Dispatchers.IO) {
+        try {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(from)
+                ByteArray((to - from + 1).toInt()).also { raf.readFully(it) }
+            }
+        } catch (e: java.io.IOException) {
+            if (gen != generation) throw RelayException(RelayErrorKind.NETWORK, "cleared", e)
+            throw e
         }
     }
 

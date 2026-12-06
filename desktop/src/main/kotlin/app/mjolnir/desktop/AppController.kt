@@ -321,8 +321,8 @@ class AppController(
     /** What the cache holds now ("Using 300 MB"). */
     fun chatMediaUsedBytes(): Long = chatMedia.totalBytes()
 
-    /** Settings' *Clear clips*: empties the media cache (what is playing or shown is kept). */
-    fun clearChatMedia() = chatMedia.clear()
+    /** Settings' *Clear clips*: empties the media cache except what is playing or shown (sign-out wipes that too). */
+    fun clearChatMedia() = chatMedia.clearUnused()
 
     /** Plays chat clips to the player as they stream ([ChatMediaServer]): 127.0.0.1 only, made on first use, closed in [shutdown]. */
     private val mediaServerLock = Any()

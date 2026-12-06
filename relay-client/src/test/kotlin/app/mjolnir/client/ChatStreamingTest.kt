@@ -140,4 +140,56 @@ class ChatStreamingTest {
             assertEquals(200, get(server.url(Attachment("e", AttachmentKind.VIDEO, "e.mp4", 0, "video/mp4"))).statusCode())
         }
     }
+
+    @Test fun localServerForgetsEveryClipWhenTheCacheIsClearedForSignOut() {
+        val api = FakeRelayApi()
+        api.blobs["v1"] = ByteArray(10) { it.toByte() }
+        val att = Attachment("v1", AttachmentKind.VIDEO, "a.mp4", 10, "video/mp4")
+        val cache = ChatMediaCache(createTempDirectory("forget").toFile())
+        ChatMediaServer(cache) { api }.use { server ->
+            val url = server.url(att)
+            assertEquals(200, get(url).statusCode())
+            val asked = api.chatRanges.size
+            cache.clear() // sign-out or account switch
+            // The old address is dead, and the relay isn't asked for it.
+            assertEquals(404, get(url).statusCode())
+            assertEquals(asked, api.chatRanges.size)
+            // The next person's clips get a fresh address (a new secret), which works.
+            val again = server.url(att)
+            assertTrue(again != url, again)
+            assertEquals(200, get(again).statusCode())
+            assertEquals(404, get(url).statusCode())
+            // forget() does the same on its own.
+            server.forget()
+            assertEquals(404, get(again).statusCode())
+        }
+    }
+
+    @Test fun signOutCutsAStreamShortAndKeepsNothingItFetched() {
+        val api = FakeRelayApi()
+        val size = 600 * 1024
+        api.blobs["v1"] = Random(5).nextBytes(size)
+        val att = Attachment("v1", AttachmentKind.VIDEO, "a.mp4", size.toLong(), "video/mp4")
+        val dir = createTempDirectory("cut").toFile()
+        val cache = ChatMediaCache(dir, chunkBytes = 64 * 1024)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val waiting = java.util.concurrent.CountDownLatch(1)
+        // The first window comes at once; the next waits on the wire until the person has signed out.
+        val slow = object : RelayApi by api {
+            override suspend fun chatFileRange(fileId: String, from: Long, to: Long): ByteArray {
+                if (from > 0) { waiting.countDown(); gate.await() }
+                return api.chatFileRange(fileId, from, to)
+            }
+        }
+        ChatMediaServer(cache) { slow }.use { server ->
+            val response = jdk.sendAsync(HttpRequest.newBuilder(URI(server.url(att))).build(), HttpResponse.BodyHandlers.ofByteArray())
+            assertTrue(waiting.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            cache.clear()
+            gate.complete(Unit)
+            val body = runCatching { response.get(10, java.util.concurrent.TimeUnit.SECONDS).body() }.getOrNull()
+            assertTrue(body == null || body.size < size, "the stream was cut short, not finished: ${body?.size}")
+            assertTrue(dir.listFiles()!!.isEmpty(), dir.listFiles()!!.map { it.name }.toString())
+            assertEquals(1, api.chatRanges.count { it.second > 0 }, "no window after the sign-out")
+        }
+    }
 }
