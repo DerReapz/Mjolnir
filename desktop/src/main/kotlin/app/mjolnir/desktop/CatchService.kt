@@ -68,6 +68,8 @@ class CatchService(
                 // The friends list, and the DM list (a block hides a DM, an unblock brings it back).
                 is RelayEvent.FriendsChanged -> { onFriendsEvent(event); onChatEvent(event) }
                 is RelayEvent.CallRinging, is RelayEvent.CallAnswered, is RelayEvent.CallEnded, is RelayEvent.CallInProgress -> onCallEvent(event)
+                // Personal pins from another of this person's devices: the channel column's PinsController takes these.
+                is RelayEvent.PinsChanged -> Unit
             }
         }
     }
