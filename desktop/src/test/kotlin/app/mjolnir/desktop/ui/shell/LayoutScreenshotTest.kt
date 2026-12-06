@@ -12,6 +12,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.use
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
 import app.mjolnir.desktop.ui.ChatsActions
 import app.mjolnir.desktop.ui.ChatsTabContent
 import app.mjolnir.desktop.ui.ChatsUi
@@ -62,4 +69,18 @@ class LayoutScreenshotTest {
         )
         for (f in files) assertTrue(f.length() > 10_000, "${f.name} rendered")
     }
+
+    /** Item 3: the channel menu open on a channel (right-click on #screenshots), at the artboards' 1280 × 800. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun channelMenuRenders() = androidx.compose.ui.test.runDesktopComposeUiTest(1280, 800) {
+        setContent { MjolnirTheme { Window(RailSelection.Server("ht"), LayoutSamples.serverUi(selected = "c-shots")) } }
+        onNodeWithText("# announcements").performMouseInput { rightClick(center) }
+        onNodeWithContentDescription(app.mjolnir.client.Messages.CHANNEL_OPTIONS).fetchSemanticsNode()
+        val image = onRoot().captureToImage().asSkiaBitmap()
+        val file = File(out, "channel-menu.png")
+        file.writeBytes(org.jetbrains.skia.Image.makeFromBitmap(image).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        assertTrue(file.length() > 10_000, "rendered")
+        assertTrue(image.width == 1280 && image.height == 800, "1280 × 800, got ${image.width} × ${image.height}")
+    }
 }
+
