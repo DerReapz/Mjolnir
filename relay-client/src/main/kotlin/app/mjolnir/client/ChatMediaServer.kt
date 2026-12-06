@@ -119,7 +119,7 @@ class ChatMediaServer(
         val (start, end) = (range as? ByteRange.Part)?.let { it.start to it.end } ?: (0L to size - 1)
         val partial = range is ByteRange.Part
         val head = buildList {
-            add("Content-Type" to att.mime.ifBlank { "application/octet-stream" })
+            add("Content-Type" to safeMime(att.mime))
             add("Accept-Ranges" to "bytes")
             if (partial) add("Content-Range" to "bytes $start-$end/$size")
         }
@@ -133,7 +133,12 @@ class ChatMediaServer(
         var next = try {
             read(relay, att, pos, minOf(end, pos + FIRST_WINDOW - 1))
         } catch (e: RelayException) {
-            return respond(out, if (e.kind == RelayErrorKind.NOT_FOUND) 404 else 502, if (e.kind == RelayErrorKind.NOT_FOUND) "Not Found" else "Bad Gateway")
+            // A refused token (401) or device (403) is final, so the player stops at once rather than retrying for a while.
+            return when (e.kind) {
+                RelayErrorKind.NOT_FOUND -> respond(out, 404, "Not Found")
+                RelayErrorKind.UNAUTHORIZED, RelayErrorKind.NOT_PAIRED -> respond(out, 403, "Forbidden")
+                else -> respond(out, 502, "Bad Gateway")
+            }
         }
         writeHead(out, status, reason, head, end - start + 1)
         while (true) {
@@ -187,6 +192,12 @@ class ChatMediaServer(
     }
 
     private companion object {
+        /** A plain `type/subtype` (no parameters, no spaces, no line breaks): the only mime types put in a header. */
+        val SAFE_MIME = Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")
+
+        /** The sender's [mime] when it is a plain `type/subtype`, else `application/octet-stream`: it is the sender's text. */
+        fun safeMime(mime: String): String = if (SAFE_MIME.matches(mime)) mime else "application/octet-stream"
+
         const val HOST = "127.0.0.1"
         /** The first part read for a response: small, so playback starts quickly. */
         const val FIRST_WINDOW = 256L * 1024

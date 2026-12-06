@@ -192,4 +192,36 @@ class ChatStreamingTest {
             assertEquals(1, api.chatRanges.count { it.second > 0 }, "no window after the sign-out")
         }
     }
+
+    @Test fun localServerPassesARefusedTokenThroughAs403SoThePlayerStopsAtOnce() {
+        val api = FakeRelayApi()
+        api.blobs["v1"] = ByteArray(10)
+        val att = Attachment("v1", AttachmentKind.VIDEO, "a.mp4", 10, "video/mp4")
+        ChatMediaServer(ChatMediaCache(createTempDirectory("auth").toFile())) { api }.use { server ->
+            val url = server.url(att)
+            api.failAllWith = RelayException(RelayErrorKind.UNAUTHORIZED, "unauthorized") // a revoked token (401)
+            assertEquals(403, get(url).statusCode())
+            api.failAllWith = RelayException(RelayErrorKind.NOT_PAIRED, "HTTP 403")
+            assertEquals(403, get(url).statusCode())
+            api.failAllWith = RelayException(RelayErrorKind.NOT_FOUND, "not_found")
+            assertEquals(404, get(url).statusCode())
+            api.failAllWith = RelayException(RelayErrorKind.SERVER, "HTTP 500")
+            assertEquals(502, get(url).statusCode())
+        }
+    }
+
+    @Test fun aSendersMimeTypeIsSanitisedBeforeItBecomesAHeader() {
+        val api = FakeRelayApi()
+        api.blobs["v1"] = ByteArray(10)
+        ChatMediaServer(ChatMediaCache(createTempDirectory("mime").toFile())) { api }.use { server ->
+            fun typeOf(mime: String) = get(server.url(Attachment("v1", AttachmentKind.VIDEO, "a.mp4", 10, mime)))
+            val evil = typeOf("video/mp4\r\nX-Injected: yes\r\n\r\nfake")
+            assertEquals("application/octet-stream", evil.headers().firstValue("Content-Type").orElse(null))
+            assertTrue(evil.headers().firstValue("X-Injected").isEmpty)
+            assertEquals(10, evil.body().size)
+            assertEquals("video/quicktime", typeOf("video/quicktime").headers().firstValue("Content-Type").orElse(null))
+            assertEquals("application/octet-stream", typeOf("").headers().firstValue("Content-Type").orElse(null))
+            assertEquals("application/octet-stream", typeOf("video mp4").headers().firstValue("Content-Type").orElse(null))
+        }
+    }
 }
