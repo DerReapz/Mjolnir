@@ -224,7 +224,7 @@ class AccountViewModelTest {
         api.myDevicesList += MyDevice("dev-9", "Pixel 8", DeviceKind.PHONE, 0, current = true)
         vm.loadDevices()
         eventually("listed") { vm.devices.value.size == 2 }
-        assertTrue(vm.devices.value.first().current, "this phone first")
+        eventually("this phone first") { vm.devices.value.first().current }
         eventually("idle") { !vm.ui.value.busy }
         vm.signOutDevice(vm.devices.value.last())
         eventually("other signed out") { api.signedOutDevices == listOf("pc-1") }
@@ -236,9 +236,10 @@ class AccountViewModelTest {
 
         vm.signOutDevice(vm.devices.value.single()) // this phone: Sign out
         eventually("welcome") { vm.state.value is AccountState.SignedOut }
-        assertEquals(listOf("pc-1", "dev-9"), api.signedOutDevices)
-        assertNull(config.read().token)
-        assertTrue(vm.devices.value.isEmpty())
+        // The sign-out's cleanup (token, device list) runs on the IO scope after the state flips: wait for it.
+        eventually("both signed out") { api.signedOutDevices == listOf("pc-1", "dev-9") }
+        eventually("token cleared") { config.read().token == null }
+        eventually("device list cleared") { vm.devices.value.isEmpty() }
     }
 
     /**
