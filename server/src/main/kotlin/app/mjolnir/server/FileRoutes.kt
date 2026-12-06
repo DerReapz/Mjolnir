@@ -35,7 +35,51 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 private val CONTENT_RANGE = Regex("""^bytes (\d{1,18})-(\d{1,18})/(\d{1,18})$""")
-private val RANGE_FROM = Regex("""^bytes=(\d{1,18})-$""")
+private val BYTE_RANGE = Regex("""^bytes=(\d{0,18})-(\d{0,18})$""")
+
+/** Files never change once uploaded, so a client may keep what it fetched for a year without asking again. */
+const val FILE_CACHE_CONTROL = "private, max-age=31536000, immutable"
+
+/** What a `Range` header asks of a file: all of it, bytes [start]..[end] (inclusive), or nothing it has. */
+sealed interface ByteRange {
+    data object Whole : ByteRange
+    data class Part(val start: Long, val end: Long) : ByteRange
+    data object Unsatisfiable : ByteRange
+}
+
+/**
+ * Reads one `Range` header against a file of [size] bytes: `bytes=a-b` (b clipped to the file), `bytes=a-` and the
+ * suffix `bytes=-n` (the last n bytes; the whole file when n is larger). A start at or past the end, or `bytes=-0`, is
+ * [ByteRange.Unsatisfiable]. Anything else (no header, another unit, several ranges, b before a) is ignored as RFC 9110
+ * allows: [ByteRange.Whole].
+ */
+fun parseByteRange(header: String?, size: Long): ByteRange {
+    val m = header?.trim()?.let { BYTE_RANGE.matchEntire(it) } ?: return ByteRange.Whole
+    val (a, b) = m.destructured
+    return when {
+        a.isEmpty() && b.isEmpty() -> ByteRange.Whole
+        a.isEmpty() -> {
+            val n = b.toLong()
+            if (n == 0L || size == 0L) ByteRange.Unsatisfiable else ByteRange.Part(maxOf(0L, size - n), size - 1)
+        }
+        else -> {
+            val start = a.toLong()
+            val last = if (b.isEmpty()) null else b.toLong()
+            when {
+                last != null && last < start -> ByteRange.Whole
+                start >= size -> ByteRange.Unsatisfiable
+                else -> ByteRange.Part(start, minOf(last ?: (size - 1), size - 1))
+            }
+        }
+    }
+}
+
+/** Whether an `If-None-Match` header matches [etag] (`*`, or one of its tags, compared weakly as RFC 9110 says). */
+fun ifNoneMatchHits(header: String?, etag: String): Boolean {
+    if (header == null) return false
+    fun bare(t: String) = t.trim().removePrefix("W/")
+    return header.split(',').any { val t = it.trim(); t == "*" || bare(t) == bare(etag) }
+}
 
 /** True for the chunk-upload route, which bounds its own body to the Content-Range length instead of the JSON limit. */
 fun isChunkUpload(method: String, path: String): Boolean =
@@ -173,27 +217,32 @@ fun Route.fileRoutes(deps: RelayDeps) {
             val blob = files.file(id)
             if (ref == null || !blob.isFile) return@get call.respond(HttpStatusCode.NotFound, ErrorResponse("not_found"))
             val size = ref.sizeBytes
-            call.response.header(HttpHeaders.ETag, "\"${ref.sha256}\"")
+            val etag = "\"${ref.sha256}\""
+            call.response.header(HttpHeaders.ETag, etag)
+            call.response.header(HttpHeaders.CacheControl, FILE_CACHE_CONTROL)
             call.response.header(HttpHeaders.AcceptRanges, "bytes")
             call.response.header(HttpHeaders.ContentDisposition, attachment(ref.name))
             call.response.header("X-Content-Type-Options", "nosniff")
-            // Only `bytes=N-` is honored; any other Range form is ignored and the whole file is sent.
-            val from = call.request.header(HttpHeaders.Range)?.let { RANGE_FROM.matchEntire(it.trim()) }
-                ?.groupValues?.get(1)?.toLong()
-            if (from != null && from >= size) {
+            // Checked only after every access rule above: a 304 tells nothing to someone who may not see the file.
+            if (ifNoneMatchHits(call.request.header(HttpHeaders.IfNoneMatch), etag)) {
+                return@get call.respond(HttpStatusCode.NotModified)
+            }
+            val range = parseByteRange(call.request.header(HttpHeaders.Range), size)
+            if (range == ByteRange.Unsatisfiable) {
                 call.response.header(HttpHeaders.ContentRange, "bytes */$size")
                 return@get call.respond(HttpStatusCode.RequestedRangeNotSatisfiable, ErrorResponse("range_not_satisfiable"))
             }
-            val start = from ?: 0L
-            val status = if (from != null) HttpStatusCode.PartialContent else HttpStatusCode.OK
-            if (from != null) call.response.header(HttpHeaders.ContentRange, "bytes $from-${size - 1}/$size")
-            call.respondBytesWriter(ContentType.Application.OctetStream, status, size - start) {
+            val (start, end) = (range as? ByteRange.Part)?.let { it.start to it.end } ?: (0L to size - 1)
+            val status = if (range is ByteRange.Part) HttpStatusCode.PartialContent else HttpStatusCode.OK
+            if (range is ByteRange.Part) call.response.header(HttpHeaders.ContentRange, "bytes $start-$end/$size")
+            call.respondBytesWriter(ContentType.Application.OctetStream, status, end - start + 1) {
                 var pos = start
                 RandomAccessFile(blob, "r").use { raf ->
                     val ch = raf.channel
                     val buf = java.nio.ByteBuffer.allocate(64 * 1024)
-                    while (pos < size) {
+                    while (pos <= end) {
                         buf.clear()
+                        buf.limit(minOf(buf.capacity().toLong(), end - pos + 1).toInt())
                         val n = withContext(Dispatchers.IO) { ch.read(buf, pos) }
                         if (n <= 0) break
                         writeFully(buf.array(), 0, n)
@@ -201,7 +250,7 @@ fun Route.fileRoutes(deps: RelayDeps) {
                     }
                 }
                 flush()
-                // "Downloaded" means the last byte was served, whether by one request or a resumed one.
+                // "Downloaded" means the last byte was served, whether by one request or a resumed (ranged) one.
                 if (pos == size) store.deliveryOfFileFor(id, me.deviceId)?.let { markGuestDownload(deps, me, it, listOf(id)) }
             }
         }
