@@ -84,12 +84,15 @@ private fun showsPlayer(status: VideoStatus) = status != VideoStatus.UNAVAILABLE
 @Composable
 internal fun VideoBubble(m: ChatMessage, att: Attachment, media: ChatMediaSource?, videos: VideoPlayerState, onLongPress: (() -> Unit)?) {
     val key = remember(m.id, att.fileId) { VideoKey(m.id, att.fileId) }
-    PinWhileShown(media, att.thumbFileId)
+    PinWhileShown(media, att.thumbFileId, att.posterFileId)
     val maxPx = inlineMaxPx()
     var thumb by remember(att.fileId) { mutableStateOf<Bitmap?>(null) }
+    var poster by remember(att.fileId) { mutableStateOf<Bitmap?>(null) }
     val connects by (media?.connects ?: NO_CONNECTS).collectAsState()
     LaunchedEffect(att.fileId, media, connects) {
         if (media != null && thumb == null) thumb = orNull { media.thumbnail(att)?.let { withContext(Dispatchers.IO) { inlineBitmap(it, maxPx) } } }
+        // The sender's bigger poster frame replaces the thumbnail once here: a sharp still before play.
+        if (media != null && poster == null && att.posterFileId != null) poster = orNull { media.poster(att)?.let { withContext(Dispatchers.IO) { inlineBitmap(it, maxPx * 2) } } }
     }
     // Leaving the screen (scrolled away, the chat closed, the message deleted) frees the player; a rotation keeps it playing.
     val activity = LocalActivity.current
@@ -111,7 +114,7 @@ internal fun VideoBubble(m: ChatMessage, att: Attachment, media: ChatMediaSource
                 .tapOrHold(
                     "Video ${att.name}",
                     onTap = when {
-                        ui == null -> ({ videos.play(key) })
+                        ui == null -> ({ videos.play(key, att) })
                         ui.fullScreen || !showsPlayer(ui.status) -> null
                         else -> ({ videos.toggle() })
                     },
@@ -119,7 +122,7 @@ internal fun VideoBubble(m: ChatMessage, att: Attachment, media: ChatMediaSource
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            val still = thumb
+            val still = poster ?: thumb
             val loading = ui?.status == VideoStatus.LOADING
             if (still != null && (ui == null || ui.fullScreen || loading || !showsPlayer(ui.status))) {
                 Image(

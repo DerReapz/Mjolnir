@@ -102,8 +102,10 @@ class ExoVideoPlayer(context: Context, http: OkHttpClient) : VideoPlayer {
         listener?.onPlayback(phase, exo.isPlaying)
     }
 
-    override fun load(fileId: String, startMs: Long) {
-        exo.setMediaSource(sources.createMediaSource(MediaItem.fromUri(chatFileUri(fileId))), startMs)
+    override fun load(source: String, startMs: Long) {
+        // The local streaming server's URL (127.0.0.1, allowed in cleartext by the network security config), else the relay.
+        val uri = if (source.startsWith("http://127.0.0.1:")) source else chatFileUri(source)
+        exo.setMediaSource(sources.createMediaSource(MediaItem.fromUri(uri)), startMs)
         exo.prepare()
     }
 

@@ -3,6 +3,7 @@ package app.mjolnir.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,7 +82,11 @@ class PhoneVoiceActions(
  * room this phone is in opens the voice screen again. Its creator or a manager has ⋯ (Rename, Delete).
  */
 @Composable
-internal fun VoiceRoomRow(room: VoiceRoom, voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: PhoneVoiceActions, lockNote: String? = null) {
+internal fun VoiceRoomRow(
+    room: VoiceRoom, voice: PhoneVoiceUi, nameOf: (Peer) -> String, actions: PhoneVoiceActions, lockNote: String? = null,
+    /** A long-press: the server column's channel menu. */
+    onLongPress: (() -> Unit)? = null,
+) {
     val line = voiceRoomLine(room, voice.active, voice.selfId, nameOf)
     val inRoom = voice.active?.roomId == room.id
     Column(Modifier.fillMaxWidth()) {
@@ -94,7 +99,7 @@ internal fun VoiceRoomRow(room: VoiceRoom, voice: PhoneVoiceUi, nameOf: (Peer) -
                         val base = if (line.names.isEmpty()) "${Messages.JOIN_VOICE}: ${room.name}, ${line.count}" else "${Messages.JOIN_VOICE}: ${room.name}, ${line.count} — ${line.names}"
                         contentDescription = if (lockNote == null) base else "$base. $lockNote"
                     }
-                    .clickable { if (inRoom) actions.onOpen() else actions.onJoin(room) }.padding(horizontal = 10.dp),
+                    .combinedClickable(onLongClick = onLongPress) { if (inRoom) actions.onOpen() else actions.onJoin(room) }.padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(ShellIcons.speaker, contentDescription = null, tint = if (inRoom) Forge.Accent else Forge.Muted, modifier = Modifier.size(18.dp))

@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
                     collapsedCategories = { try { c.config.read().collapsedCategories } catch (e: java.io.IOException) { emptySet() } },
                     saveCollapsedCategories = { ids -> try { c.config.update { it.copy(collapsedCategories = ids) } } catch (e: java.io.IOException) { } },
                     friendFeatures = c.session.account.friendFeatures,
+                    pins = c.pins,
                 ) as T
             }
             if (modelClass != SpacesViewModel::class.java) return create(modelClass)
@@ -381,6 +382,7 @@ class MainActivity : ComponentActivity() {
                                     settingsVm, viewModel(factory = factory), account = accountVm, updateCheck = updateCheck,
                                     onCheckUpdates = { container.updateFlow.checkNow() }, friends = friendsVm,
                                     parts = page.parts, title = page.label, onBack = { youPage = null }, version = BuildConfig.VERSION_NAME,
+                                    clips = container.clipCache,
                                 )
                             } ?: YouScreen(profile, profile.name, updateCheck, onOpen = { youPage = it }, onCheckUpdates = { container.updateFlow.checkNow() })
                         }

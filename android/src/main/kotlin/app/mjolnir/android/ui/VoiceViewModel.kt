@@ -189,7 +189,8 @@ class VoiceViewModel(
     fun setTalking(talking: Boolean) = controller.setTalking(talking)
     fun setOpenMic(openMic: Boolean) = controller.setOpenMic(openMic)
 
-    fun createRoom(spaceId: String, name: String) = call { controller.createRoom(spaceId, name) }
+    /** Makes a voice channel; [onMade] gets it (a category's New channel then places it). */
+    fun createRoom(spaceId: String, name: String, onMade: (VoiceRoom) -> Unit = {}) = call { onMade(controller.createRoom(spaceId, name)) }
     fun renameRoom(room: VoiceRoom, name: String) = call { controller.renameRoom(room.id, name) }
     fun deleteRoom(room: VoiceRoom) = call { controller.deleteRoom(room.id) }
 

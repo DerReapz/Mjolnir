@@ -161,6 +161,8 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     /** The app's version (About). */
     version: String? = null,
+    /** Keep recent clips (the chat media cache's cap); null hides it. */
+    clips: app.mjolnir.android.chat.ClipCacheSetting? = null,
 ) {
     var licences by rememberSaveable { mutableStateOf(false) }
     if (licences) {
@@ -233,6 +235,8 @@ fun SettingsScreen(
         Choices(options = THRESHOLDS.map { it to "$it" }, selected = config.largeFileThresholdMb, onSelect = vm::setThreshold)
         }
 
+        if (SettingsPart.CLIPS in parts) clips?.let { ClipCacheSection(it) }
+
         if (SettingsPart.VOICE in parts) VoiceSettingsSection(voiceVm, Modifier.onGloballyPositioned { voiceTop = it.positionInParent().y.roundToInt() })
 
         if (SettingsPart.BLOCKED in parts) friends?.let { f ->
@@ -273,5 +277,25 @@ internal fun PageHeader(title: String, onBack: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (onBack != null) app.mjolnir.android.ui.shell.RoundIconButton(app.mjolnir.android.ui.shell.ShellIcons.back, Messages.BACK, onBack)
         Text(title, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+/** Settings → *Keep recent clips: 1 GB*: the cap (applied at once and saved), what the cache holds, *Clear clips*. */
+@Composable
+private fun ClipCacheSection(clips: app.mjolnir.android.chat.ClipCacheSetting) {
+    val cap by clips.bytes.collectAsState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var used by remember { mutableStateOf(0L) }
+    var clears by remember { mutableIntStateOf(0) }
+    LaunchedEffect(cap, clears) { used = withContext(Dispatchers.IO) { clips.usedBytes() } }
+    SectionLabel(Messages.keepRecentClips(cap))
+    Choices(
+        options = app.mjolnir.client.ChatMediaCache.CAP_CHOICES.map { it to Messages.clipCap(it) }, selected = cap,
+        onSelect = { bytes -> scope.launch(Dispatchers.IO) { clips.set(bytes) } },
+    )
+    Text(Messages.KEEP_RECENT_CLIPS_NOTE, color = Forge.Muted, style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(Messages.clipsUsing(used), Modifier.weight(1f), color = Forge.Muted)
+        OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { clips.clear(); clears++ } }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CLEAR_CLIPS) }
     }
 }

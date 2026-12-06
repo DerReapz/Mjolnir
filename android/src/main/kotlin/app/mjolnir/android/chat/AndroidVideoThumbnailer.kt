@@ -14,12 +14,15 @@ fun orientedSize(w: Int, h: Int, rotation: Int): Pair<Int, Int> = if (Math.floor
 
 /**
  * The phone's video [Thumbnailer], through `MediaMetadataRetriever`: the length, the upright size (its rotation applied),
- * and the frame at 1 s (or the middle of a shorter clip) scaled to at most 320 px as a JPEG of quality 80. Null when the
+ * and the frame at 1 s (or the middle of a shorter clip) scaled to at most 320 px as a JPEG of quality 80, plus the same
+ * frame up to 1280 px as the poster ([Thumb.poster]). Null when the
  * video can't be read; the send then goes without a thumbnail and the bubble shows a plain tile. Blocking.
  */
 object AndroidVideoThumbnailer : Thumbnailer {
     private const val FRAME_AT_US = 1_000_000L
     private const val QUALITY = 80
+    /** The poster frame's longest side (the shared client's poster size). */
+    private const val POSTER_MAX_SIDE = app.mjolnir.client.ImageIoThumbnailer.POSTER_MAX_SIDE
 
     override fun thumbnail(file: File, kind: AttachmentKind): Thumb? {
         if (kind != AttachmentKind.VIDEO) return null
@@ -37,7 +40,7 @@ object AndroidVideoThumbnailer : Thumbnailer {
             val frame = retriever.getScaledFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, AndroidThumbnailer.MAX_SIDE, AndroidThumbnailer.MAX_SIDE)
                 ?: return null
             val jpeg = try { jpeg(frame) } finally { frame.recycle() } ?: return null
-            Thumb(jpeg, width, height, durationMs)
+            Thumb(jpeg, width, height, durationMs, poster = poster(retriever, atUs))
         } catch (_: Exception) {
             null
         } catch (_: OutOfMemoryError) {
@@ -47,9 +50,23 @@ object AndroidVideoThumbnailer : Thumbnailer {
         }
     }
 
-    /** [frame] as a JPEG, scaled down first if the retriever gave more than 320 px a side. */
-    private fun jpeg(frame: Bitmap): ByteArray? {
-        val (tw, th) = fitWithin(frame.width, frame.height, AndroidThumbnailer.MAX_SIDE)
+    /**
+     * The poster: the same moment as a bigger frame (at most [POSTER_MAX_SIDE] px a side), shown in the player before
+     * play. Null when it can't be made; the clip still goes with its thumbnail.
+     */
+    private fun poster(retriever: MediaMetadataRetriever, atUs: Long): ByteArray? = try {
+        retriever.getScaledFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, POSTER_MAX_SIDE, POSTER_MAX_SIDE)?.let { frame ->
+            try { jpeg(frame, POSTER_MAX_SIDE) } finally { frame.recycle() }
+        }
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
+    }
+
+    /** [frame] as a JPEG, scaled down first if the retriever gave more than [maxSide] px a side. */
+    private fun jpeg(frame: Bitmap, maxSide: Int = AndroidThumbnailer.MAX_SIDE): ByteArray? {
+        val (tw, th) = fitWithin(frame.width, frame.height, maxSide)
         val scaled = if (tw == frame.width && th == frame.height) frame else frame.scale(tw, th)
         return try {
             val bytes = ByteArrayOutputStream()

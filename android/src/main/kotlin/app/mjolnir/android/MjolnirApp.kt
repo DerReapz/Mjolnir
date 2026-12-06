@@ -108,6 +108,7 @@ class MjolnirApp : Application() {
         syncPushToken(this)
         resumeChatSendsOnNetwork()
         watchScreenForIdle()
+        appScope.launch { container.clipCache.apply() } // Settings → Keep recent clips, applied at start-up
         appScope.launch {
             container.updater.cleanOld() // an APK left by an earlier run (the update it installed, or one never installed)
             // Checks now (unless a start in the last hour did) and every 6 hours; installs only when the user taps Install.
@@ -202,9 +203,9 @@ class AppContainer(context: Context) {
      * signed in on an accounts relay, registration and pairing on one from before accounts.
      */
     val session: PhoneSession = PhoneSession(
-        api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); friends.clear(); calls.clear(); chatExportDir.deleteRecursively() },
+        api, config, onReset = { voice.leave(); nicknames.clear(); chatController.clear(); friends.clear(); calls.clear(); pins.clear(); chatExportDir.deleteRecursively() },
         nicknames = nicknames,
-        onSignOut = { fromDeviceMode -> signedOutCleanup(voice, chatController, chatExportDir)(fromDeviceMode); friends.clear(); calls.clear() },
+        onSignOut = { fromDeviceMode -> signedOutCleanup(voice, chatController, chatExportDir)(fromDeviceMode); friends.clear(); calls.clear(); pins.clear() },
         beforeSignOut = { voice.leave() },
         onDropQueue = { chatController.dropQueuedSends(); outbox.clear() },
     )
@@ -225,17 +226,26 @@ class AppContainer(context: Context) {
             session.account.state.value.let { it is AccountState.DeviceMode || it is AccountState.SignedIn },
         )
 
-    /** Downloaded chat photos and files (an LRU cache of 512 MB in the app's cache folder); bubbles pin what they show. */
+    /** Downloaded chat photos, files and streamed clips (an LRU cache, 1 GB unless Settings says otherwise); bubbles pin what they show. */
     val chatMediaCache = ChatMediaCache(File(appContext.cacheDir, "chat-media"))
+
+    /** Settings → Keep recent clips: the cache's cap, saved in the config and applied at start-up (MjolnirApp.onCreate). */
+    val clipCache = app.mjolnir.android.chat.ClipCacheSetting(config, chatMediaCache)
+
+    /** Serves clips to the player from 127.0.0.1 by byte range, through [chatMediaCache] (made on first play). */
+    val chatMediaServer: app.mjolnir.client.ChatMediaServer by lazy { app.mjolnir.client.ChatMediaServer(chatMediaCache) { api } }
 
     /**
      * The app's one chat video player (ExoPlayer, made on first play and freed when no bubble shows a video), streaming
-     * from the relay with the bearer token. Used from the main thread only.
+     * from [chatMediaServer]: it starts after the first chunk, seeks by range, and a replay is local. Main thread only.
      */
     val chatVideos: VideoPlayerState by lazy {
         val http = chatVideoHttpClient(api)
-        VideoPlayerState { ExoVideoPlayer(appContext, http) }
+        VideoPlayerState(sourceOf = { att -> chatMediaServer.url(att) }) { ExoVideoPlayer(appContext, http) }
     }
+
+    /** This person's pins in each server (the Pinned group), fed every relay event by [chatWatcher]. */
+    val pins = app.mjolnir.client.PinsController({ api }, CoroutineScope(SupervisorJob() + Dispatchers.IO))
 
     /** The app's copies of files being sent to a chat (a picked file's grant is temporary; the send outlives the process). */
     val chatSendFiles = ChatSendFiles(File(filesDir, "chat-send"))
@@ -340,7 +350,7 @@ class AppContainer(context: Context) {
         chatController, events = { api.events().forwardingUpdates(updater) }, scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         // Not on Welcome or Change PIN: the socket is refused there. Signing in (or changing the PIN) starts it again.
         active = combine(appForeground, relayUsable) { foreground, usable -> foreground && usable },
-        alsoTo = { voice.onEvent(it); session.account.onEvent(it); idleReporter.onEvent(it); friends.onEvent(it); calls.controller.onEvent(it) },
+        alsoTo = { voice.onEvent(it); session.account.onEvent(it); idleReporter.onEvent(it); friends.onEvent(it); calls.controller.onEvent(it); pins.onEvent(it) },
     )
 
     /** In the background: each call push listens briefly, on the call-only socket, for the call (see [RingListener]). */

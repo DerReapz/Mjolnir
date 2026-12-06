@@ -94,6 +94,7 @@ class ServerSettingsViewModelTest {
     )
 
     private fun ServerItem.label(): String = when (this) {
+        is ServerItem.PinnedHeading -> "PINNED"
         is ServerItem.Heading -> (if (collapsed) "› " else "▾ ") + category.name.uppercase()
         is ServerItem.Chat -> chatTitle(row.chat)
         is ServerItem.Room -> "🔊 ${room.name}"
@@ -377,5 +378,19 @@ class ServerSettingsViewModelTest {
         assertFalse(vm.canDeleteOthers(chat))
         assertFalse(vm.canManageChat(chat))
         assertFalse(PhoneVoiceUi(spaces = vm.spaces.value, selfId = "zed").canManage(lounge))
+    }
+
+    // Item 3: the menu's Edit channel renames a text or voice channel through the same view model.
+    @Test fun editChannelRenames() = runTest {
+        api.voiceRoomsBySpace["s1"] = mutableListOf(lounge, table)
+        controller.refresh(); advanceUntilIdle()
+        val changed = mutableListOf<Unit>()
+        val vm = settingsVm(controller.chats.value, changed)
+        vm.open("s1"); advanceUntilIdle()
+        vm.renameChat(controller.chats.value.first { it.id == generalChat }, "lobby"); advanceUntilIdle()
+        assertEquals("lobby", api.chats("s1").single { it.id == generalChat }.name)
+        vm.renameRoom(lounge, "Den"); advanceUntilIdle()
+        assertEquals("Den", api.voiceRoomsBySpace.getValue("s1").single { it.id == lounge.id }.name)
+        assertEquals(2, changed.size, "the lists refresh after each")
     }
 }

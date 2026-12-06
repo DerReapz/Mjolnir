@@ -88,6 +88,8 @@ interface ChatMediaSource {
     suspend fun thumbnail(att: Attachment): File?
     /** The attachment's file. Throws when it can't be fetched (e.g. its message was deleted). */
     suspend fun file(att: Attachment): File
+    /** A video's poster frame (bigger than its thumbnail), shown before it plays; null when it has none. */
+    suspend fun poster(att: Attachment): File? = null
     /** Keeps [fileId] in the cache while a bubble shows it; matched by [unpin]. */
     fun pin(fileId: String)
     fun unpin(fileId: String)

@@ -292,6 +292,16 @@ class ChatMediaTest {
         assertEquals(listOf("photo.bin"), posted.attachments.map { it.name })
     }
 
+    // Item 2: a video's poster frame comes through the cache, for the bubble to show before play.
+    @Test fun posterComesThroughTheCache() = runTest {
+        val vm = vm(controller())
+        val source = assertNotNull(vm.mediaSource)
+        fake.blobs["p1"] = byteArrayOf(1, 2, 3)
+        val clip = att("v1", AttachmentKind.VIDEO, "clip.mp4", 100).copy(posterFileId = "p1")
+        assertEquals(listOf<Byte>(1, 2, 3), assertNotNull(source.poster(clip)).readBytes().toList())
+        assertNull(source.poster(att("v2", AttachmentKind.VIDEO, "old.mp4", 100))) // an older app's clip: none
+    }
+
     @Test fun mediaRetriesWhenTheRelayReconnects() = runTest {
         val c = controller()
         val vm = vm(c)

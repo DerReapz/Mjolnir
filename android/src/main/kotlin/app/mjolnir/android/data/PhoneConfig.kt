@@ -28,4 +28,6 @@ data class PhoneConfig(
     val session: SavedSession = SavedSession(),
     /** The server categories collapsed in this phone's chat list, by id. */
     val collapsedCategories: Set<String> = emptySet(),
+    /** Settings → Keep recent clips: the chat media cache's cap in bytes (one of [app.mjolnir.client.ChatMediaCache.CAP_CHOICES]). */
+    val clipCacheBytes: Long = app.mjolnir.client.ChatMediaCache.DEFAULT_CAP_BYTES,
 )

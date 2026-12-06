@@ -3,6 +3,7 @@ package app.mjolnir.android.ui
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.mjolnir.client.Messages
+import app.mjolnir.protocol.Attachment
 import app.mjolnir.protocol.ChatMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,8 +30,11 @@ interface VideoPlayerListener {
 
 /** Streams one chat video at a time. The real one wraps ExoPlayer; tests use a fake. Driven from the main thread. */
 interface VideoPlayer {
-    /** Opens chat file [fileId] (replacing whatever was open) at [startMs]; it plays once ready if [play] was called. */
-    fun load(fileId: String, startMs: Long)
+    /**
+     * Opens [source] (replacing whatever was open) at [startMs]; it plays once ready if [play] was called. [source] is the
+     * local streaming server's URL of the clip, or a bare chat file id (streamed from the relay).
+     */
+    fun load(source: String, startMs: Long)
     fun play()
     fun pause()
     fun seek(ms: Long)
@@ -71,7 +75,14 @@ fun inlineVideoSize(size: Pair<Int, Int>?, maxWidth: Dp): Pair<Dp, Dp> {
  * (one at a time, and one ExoPlayer in memory), and the full screen takes over the same player, so it keeps its
  * position. [now] says which video it holds and how it is doing. Call from the main thread.
  */
-class VideoPlayerState(private val newPlayer: () -> VideoPlayer) {
+class VideoPlayerState(
+    /** The local streaming URL of a clip ([app.mjolnir.client.ChatMediaServer.url]); null streams from the relay. */
+    private val sourceOf: (Attachment) -> String? = { null },
+    private val newPlayer: () -> VideoPlayer,
+) {
+    /** The attachment of each video asked for, for its source (a retry opens it again). */
+    private val attachments = HashMap<VideoKey, Attachment>()
+
     private val _now = MutableStateFlow<VideoUi?>(null)
     val now: StateFlow<VideoUi?> = _now.asStateFlow()
 
@@ -108,8 +119,13 @@ class VideoPlayerState(private val newPlayer: () -> VideoPlayer) {
         return ui.copy(positionMs = p.positionMs, durationMs = p.durationMs ?: ui.durationMs)
     }
 
-    /** Plays [key]: resumes it when it is the one open (from the start once it ended), else opens it in place of the last. */
-    fun play(key: VideoKey) {
+    /**
+     * Plays [key] ([att] its attachment: it streams through the local server, so it starts after its first chunk, seeks by
+     * range and replays from the cache): resumes it when it is the one open (from the start once it ended), else opens it
+     * in place of the last.
+     */
+    fun play(key: VideoKey, att: Attachment? = null) {
+        if (att != null) attachments[key] = att
         val ui = _now.value
         val p = player
         if (ui != null && ui.key == key && p != null && ui.status != VideoStatus.UNAVAILABLE && ui.status != VideoStatus.DELETED) {
@@ -124,7 +140,8 @@ class VideoPlayerState(private val newPlayer: () -> VideoPlayer) {
         val p = player ?: newPlayer().also { it.setListener(listener); player = it }
         loaded = false
         _now.value = VideoUi(key, VideoStatus.LOADING, startMs, null, fullScreen)
-        p.load(key.fileId, startMs)
+        val source = attachments[key]?.let { a -> try { sourceOf(a) } catch (_: Exception) { null } } ?: key.fileId
+        p.load(source, startMs)
         p.play()
     }
 
@@ -212,6 +229,7 @@ class VideoPlayerState(private val newPlayer: () -> VideoPlayer) {
 
     /** Frees the player whatever it holds (the chat closed). */
     fun releaseAll() {
+        attachments.clear()
         freePlayer()
         _now.value = null
     }

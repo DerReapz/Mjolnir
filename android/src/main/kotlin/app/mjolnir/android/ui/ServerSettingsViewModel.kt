@@ -147,6 +147,10 @@ class ServerSettingsViewModel(
     fun deleteConfirm(chat: ChatSummary): String = Messages.deleteChannelConfirm(chat.name, core.value.space?.name ?: chat.spaceName)
     fun deleteConfirm(room: VoiceRoom): String = Messages.deleteVoiceRoomConfirm(room.name)
     /** Deletes the channel; people in a voice channel are disconnected by the relay (`room_deleted`). */
+    /** The channel menu's Edit channel: a new name for a text or voice channel. */
+    fun renameChat(chat: ChatSummary, name: String) = change { api.renameChat(chat.id, name.trim()) }
+    fun renameRoom(room: VoiceRoom, name: String) = change { api.renameVoiceRoom(room.id, name.trim()) }
+
     fun deleteChat(chat: ChatSummary) = change { api.deleteChat(chat.id) }
     fun deleteRoom(room: VoiceRoom) = change { api.deleteVoiceRoom(room.id) }
 

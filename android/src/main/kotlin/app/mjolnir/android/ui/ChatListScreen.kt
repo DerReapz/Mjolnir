@@ -186,8 +186,10 @@ private fun InviteCard(text: androidx.compose.ui.text.AnnotatedString, yes: Stri
 fun NewChatDialog(
     spaces: List<Space>, onCreate: (Space, String, Boolean) -> Unit, onClose: () -> Unit, canMakeChannel: (Space) -> Boolean = { true },
     channelsOnly: Boolean = false, onCreateVoice: ((Space, String) -> Unit)? = null, voiceFirst: Boolean = false,
+    /** The category a server's New channel goes in (null: the relay's first); its hint says who will see it. */
+    category: String? = null,
 ) {
-    if (channelsOnly) return NewChannelDialog(spaces.firstOrNull(), onCreateText = { s, n -> onCreate(s, n, true) }, onCreateVoice, voiceFirst, onClose)
+    if (channelsOnly) return NewChannelDialog(spaces.firstOrNull(), category, onCreateText = { s, n -> onCreate(s, n, true) }, onCreateVoice, voiceFirst, onClose)
     var chosenChannel by rememberSaveable { mutableStateOf(false) }
     var pickedId by rememberSaveable { mutableStateOf(spaces.firstOrNull()?.id) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -242,7 +244,7 @@ fun NewChatDialog(
 
 /** A server's *New channel*: Text channel or Voice channel, who will see it ([newChannelHint]), and its name. */
 @Composable
-private fun NewChannelDialog(space: Space?, onCreateText: (Space, String) -> Unit, onCreateVoice: ((Space, String) -> Unit)?, voiceFirst: Boolean, onClose: () -> Unit) {
+private fun NewChannelDialog(space: Space?, category: String?, onCreateText: (Space, String) -> Unit, onCreateVoice: ((Space, String) -> Unit)?, voiceFirst: Boolean, onClose: () -> Unit) {
     val kinds = app.mjolnir.client.newChannelKinds(onCreateVoice != null)
     var voice by rememberSaveable { mutableStateOf(voiceFirst && onCreateVoice != null) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -268,7 +270,7 @@ private fun NewChannelDialog(space: Space?, onCreateText: (Space, String) -> Uni
                             }
                         }
                     }
-                    Text(app.mjolnir.client.newChannelHint(space, null), color = Forge.Muted, fontSize = 12.sp)
+                    Text(app.mjolnir.client.newChannelHint(space, category), color = Forge.Muted, fontSize = 12.sp)
                     OutlinedTextField(
                         name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
                         label = { Text(Messages.CHANNEL_NAME) },

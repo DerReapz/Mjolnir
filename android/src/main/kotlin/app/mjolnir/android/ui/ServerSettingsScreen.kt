@@ -510,3 +510,130 @@ private fun RoleDialog(role: Role?, vm: ServerSettingsViewModel, done: () -> Uni
         dismissButton = { TextButton(onClick = done) { Text(Messages.CANCEL) } },
     )
 }
+
+/**
+ * The channel menu's dialogs on the phone ([picked], for the server [vm] has open): *New category* (a name), *Edit
+ * channel* (rename, category, Lock… / Unlock, Delete with the existing confirmation), *Edit category* (rename, Lock… /
+ * Unlock) and *Delete category* (the existing confirmation). A lock saves from its own dialog, as in Server settings.
+ */
+@Composable
+fun ChannelEditDialogs(picked: app.mjolnir.client.ChannelMenuOpen, vm: ServerSettingsViewModel, onClose: () -> Unit) {
+    val ui by vm.state.collectAsState()
+    var sub by remember(picked) { mutableStateOf<Sub?>(null) }
+    val space = ui.space
+    val open = sub
+    if (open != null && space != null) {
+        SubDialog(open, ui, space, vm, done = { sub = null })
+        return
+    }
+    when (picked) {
+        app.mjolnir.client.ChannelMenuOpen.NewCategory -> NameAlert(Messages.NEW_CATEGORY, "", "Create", onClose) { vm.createCategory(it); onClose() }
+        is app.mjolnir.client.ChannelMenuOpen.DeleteCategory -> AlertDialog(
+            onDismissRequest = onClose, title = { Text(Messages.deleteCategoryConfirm(picked.category.name)) },
+            confirmButton = { TextButton(onClick = { vm.deleteCategory(picked.category); onClose() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.DELETE) } },
+            dismissButton = { TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CANCEL) } },
+        )
+        is app.mjolnir.client.ChannelMenuOpen.EditCategory -> {
+            val c = space?.categories?.firstOrNull { it.id == picked.category.id } ?: picked.category
+            var name by rememberSaveable { mutableStateOf(c.name) }
+            AlertDialog(
+                onDismissRequest = onClose, title = { Text(Messages.EDIT_CATEGORY) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            name, { name = it.take(Limits.MAX_CATEGORY_NAME_LENGTH) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
+                            label = { Text(Messages.CATEGORY_NAME) }, modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (space != null) LockRow(space, c.access) { sub = Sub.Lock(c.name, c.access) { a -> vm.lockCategory(c, a) } }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = name.isNotBlank(), onClick = { if (name.trim() != c.name) vm.renameCategory(c, name); onClose() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.SAVE) }
+                },
+                dismissButton = { TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CANCEL) } },
+            )
+        }
+        is app.mjolnir.client.ChannelMenuOpen.EditChat -> {
+            val chat = ui.tree.flatMap { it.chats }.firstOrNull { it.id == picked.chat.id } ?: picked.chat
+            EditChannelAlert(
+                space, chat.name, chat.categoryId, chat.access, chatTitle(chat),
+                onLock = { sub = Sub.Lock(chatTitle(chat), chat.access) { a -> vm.lockChat(chat, a) } },
+                onDelete = if (vm.canDelete(chat)) ({ sub = Sub.Confirm(vm.deleteConfirm(chat), Messages.DELETE) { vm.deleteChat(chat); onClose() } }) else null,
+                onClose = onClose,
+            ) { name, category ->
+                if (name != chat.name) vm.renameChat(chat, name)
+                if (category != null && category != chat.categoryId) vm.moveChat(chat, category)
+            }
+        }
+        is app.mjolnir.client.ChannelMenuOpen.EditRoom -> {
+            val room = ui.tree.flatMap { it.rooms }.firstOrNull { it.id == picked.room.id } ?: picked.room
+            EditChannelAlert(
+                space, room.name, room.categoryId, room.access, room.name,
+                onLock = { sub = Sub.Lock(room.name, room.access) { a -> vm.lockRoom(room, a) } },
+                onDelete = if (vm.canDelete(room)) ({ sub = Sub.Confirm(vm.deleteConfirm(room), Messages.DELETE) { vm.deleteRoom(room); onClose() } }) else null,
+                onClose = onClose,
+            ) { name, category ->
+                if (name != room.name) vm.renameRoom(room, name)
+                if (category != null && category != room.categoryId) vm.moveRoom(room, category)
+            }
+        }
+        else -> LaunchedEffect(picked) { onClose() }
+    }
+}
+
+@Composable
+private fun NameAlert(title: String, initial: String, confirm: String, onClose: () -> Unit, onSave: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onClose, title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                name, { name = it.take(Limits.MAX_CATEGORY_NAME_LENGTH) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
+                placeholder = { Text(Messages.CATEGORY_NAME, color = Forge.Muted) }, modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim()) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(confirm) } },
+        dismissButton = { TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CANCEL) } },
+    )
+}
+
+/** Who sees the item now, with *Lock…*. */
+@Composable
+private fun LockRow(space: Space, access: Access?, onLock: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(access?.let { lockedNote(space, it) } ?: Messages.channelHint(space.name), Modifier.weight(1f), color = Forge.Muted, fontSize = 12.sp)
+        SmallButton(Messages.LOCK, onClick = onLock)
+    }
+}
+
+/** *Edit channel*: name, category (one choice), the lock, Delete; Save applies the name and the category. */
+@Composable
+private fun EditChannelAlert(
+    space: Space?, currentName: String, currentCategory: String?, access: Access?, title: String,
+    onLock: () -> Unit, onDelete: (() -> Unit)?, onClose: () -> Unit, onSave: (String, String?) -> Unit,
+) {
+    var name by rememberSaveable { mutableStateOf(currentName) }
+    var category by rememberSaveable { mutableStateOf(currentCategory) }
+    AlertDialog(
+        onDismissRequest = onClose, title = { Text(Messages.EDIT_CHANNEL) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, color = Forge.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                OutlinedTextField(
+                    name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, singleLine = true, shape = FieldShape, colors = forgeFieldColors(),
+                    label = { Text(Messages.CHANNEL_NAME) }, modifier = Modifier.fillMaxWidth(),
+                )
+                if (space != null) {
+                    SectionHeading(Messages.CATEGORY)
+                    Choices(space.categories.sortedBy { it.position }.map { it.id }, category, { id -> space.categories.firstOrNull { it.id == id }?.name.orEmpty() }) { category = it }
+                    LockRow(space, access, onLock)
+                }
+                onDelete?.let { SmallButton(Messages.DELETE, muted = true, onClick = it) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim(), category); onClose() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.SAVE) }
+        },
+        dismissButton = { TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CANCEL) } },
+    )
+}

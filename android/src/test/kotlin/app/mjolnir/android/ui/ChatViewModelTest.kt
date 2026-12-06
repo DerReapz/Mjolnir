@@ -406,7 +406,7 @@ class ChatViewModelTest {
         val server = vm.list.value.servers.getValue("s1")
         val rows = vm.list.value.groups.single().channels
         assertEquals(listOf("General", chat), serverItems(server, rows, emptyList(), emptySet()).map {
-            when (it) { is ServerItem.Heading -> it.category.name; is ServerItem.Chat -> it.row.chat.id; is ServerItem.Room -> it.room.id }
+            when (it) { is ServerItem.PinnedHeading -> "Pinned"; is ServerItem.Heading -> it.category.name; is ServerItem.Chat -> it.row.chat.id; is ServerItem.Room -> it.room.id }
         })
     }
 
@@ -428,5 +428,35 @@ class ChatViewModelTest {
         api.asMemberOf("s2", admin, name = "Old")
         vm.refresh(); advanceUntilIdle()
         assertTrue(vm.canCreateChannels("s2"))
+    }
+
+    // Item 3: Pin to top / Unpin from the long-press menu go to the relay, and the list carries this person's pins.
+    @Test fun pinAndUnpinFromTheMenu() = runTest {
+        val pins = app.mjolnir.client.PinsController({ api }, CoroutineScope(main.dispatcher))
+        val chat = api.addChannel("s1", "general", owner = admin)
+        val vm = ChatViewModel(controller, api, nicknames, { me.deviceId }, foreground, chatsVisible, SavedStateHandle(), io = main.dispatcher, pins = pins)
+        vm.refresh(); controller.refresh(); advanceUntilIdle()
+        vm.pin("s1", chat); advanceUntilIdle()
+        assertEquals(listOf(chat), api.pins("s1"))
+        assertEquals(mapOf("s1" to listOf(chat)), vm.list.value.pins)
+        vm.unpin("s1", chat); advanceUntilIdle()
+        assertEquals(emptyList(), api.pins("s1"))
+        // Another device's pins arrive as an event (MjolnirApp feeds every event to the PinsController).
+        pins.onEvent(app.mjolnir.protocol.RelayEvent.PinsChanged("s1", listOf(chat))); advanceUntilIdle()
+        assertEquals(listOf(chat), vm.list.value.pins["s1"])
+        assertTrue(vm.list.value.pinsAvailable)
+    }
+
+    // Item 1 / 3: New channel from a category (the link, the menu) places the channel there; a voice channel too.
+    @Test fun newChannelsGoInTheCategoryAsked() = runTest {
+        api.spaceList[0] = api.spaceList[0].copy(categories = listOf(app.mjolnir.protocol.Category("g", "General", 0), app.mjolnir.protocol.Category("t", "Tabletop", 1)))
+        val vm = newVm()
+        vm.refresh(); controller.refresh(); advanceUntilIdle()
+        vm.createChannel(api.spaceList[0], "dice", categoryId = "t"); advanceUntilIdle()
+        val made = controller.chats.value.single { it.name == "dice" }
+        assertEquals("t", api.placements.single { it.id == made.id }.categoryId)
+        val room = api.createVoiceRoom("s1", "Table")
+        vm.placeRoom(room.id, "t"); advanceUntilIdle()
+        assertEquals("t", api.placements.single { it.id == room.id }.categoryId)
     }
 }

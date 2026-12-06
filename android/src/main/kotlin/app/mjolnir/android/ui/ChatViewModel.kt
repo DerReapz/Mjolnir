@@ -97,16 +97,26 @@ data class ChatListUi(
     val direct: List<ChatRow> = emptyList(),
     /** On a relay with friends: the Friends button, New DM and the Direct messages section show. */
     val friends: Boolean = false,
+    /** This person's pins by server ([app.mjolnir.client.PinsController]): each server's Pinned group, in pin order. */
+    val pins: Map<String, List<String>> = emptyMap(),
+    /** False on an older relay without pins: the long-press menu has no Pin to top. */
+    val pinsAvailable: Boolean = true,
 )
 
 /** One line of a server's part of the chat list. [lockNote] is set on a locked item: who may see it (the lock's description). */
 sealed interface ServerItem {
     val lockNote: String?
 
-    /** A category heading: `▾ NAME` expanded, `› NAME` collapsed. Its lock is the category's own. */
-    data class Heading(val category: Category, val collapsed: Boolean, override val lockNote: String?) : ServerItem
-    data class Chat(val row: ChatRow, override val lockNote: String?) : ServerItem
-    data class Room(val room: VoiceRoom, override val lockNote: String?) : ServerItem
+    /** This person's "Pinned" group heading, first when they pinned anything here. */
+    data object PinnedHeading : ServerItem { override val lockNote: String? get() = null }
+    /**
+     * A category heading: `▾ NAME` expanded, `› NAME` collapsed. Its lock is the category's own. [empty]: it holds no
+     * channel or voice channel the viewer sees (its menu offers Delete category).
+     */
+    data class Heading(val category: Category, val collapsed: Boolean, override val lockNote: String?, val empty: Boolean = false) : ServerItem
+    /** A channel; [pinned] when it shows in the Pinned group (and so not under its category). */
+    data class Chat(val row: ChatRow, override val lockNote: String?, val pinned: Boolean = false) : ServerItem
+    data class Room(val room: VoiceRoom, override val lockNote: String?, val pinned: Boolean = false) : ServerItem
 }
 
 /**
@@ -114,14 +124,25 @@ sealed interface ServerItem {
  * its voice rooms, in order. An item's lock is its own, else its category's. Chats and rooms of no category the phone
  * knows come last, without a heading.
  */
-fun serverItems(space: Space, rows: List<ChatRow>, rooms: List<VoiceRoom>, collapsed: Set<String>): List<ServerItem> {
+fun serverItems(space: Space, rows: List<ChatRow>, rooms: List<VoiceRoom>, collapsed: Set<String>, pins: List<String> = emptyList()): List<ServerItem> {
     val byId = rows.associateBy { it.chat.id }
+    val categoryOf = space.categories.associateBy { it.id }
+    val tree = categoryTree(space, rows.map { it.chat }, rooms)
+    val pinned = app.mjolnir.client.pinnedItems(pins, rows.map { it.chat }, rooms)
     return buildList {
-        for (group in categoryTree(space, rows.map { it.chat }, rooms)) {
+        // This person's Pinned group first, in pin order; its items leave their categories.
+        if (pinned.isNotEmpty()) add(ServerItem.PinnedHeading)
+        for (p in pinned) when (p) {
+            is app.mjolnir.client.PinnedItem.Channel -> add(ServerItem.Chat(byId.getValue(p.chat.id), (p.chat.access ?: categoryOf[p.chat.categoryId]?.access)?.let { lockedNote(space, it) }, pinned = true))
+            is app.mjolnir.client.PinnedItem.Room -> add(ServerItem.Room(p.room, (p.room.access ?: categoryOf[p.room.categoryId]?.access)?.let { lockedNote(space, it) }, pinned = true))
+        }
+        val shown = app.mjolnir.client.withoutPinned(tree, pinned.mapTo(HashSet()) { it.id })
+        for ((i, group) in shown.withIndex()) {
             val category = group.category
             if (category != null) {
                 val shut = category.id in collapsed
-                add(ServerItem.Heading(category, shut, category.access?.let { lockedNote(space, it) }))
+                val empty = tree[i].chats.isEmpty() && tree[i].rooms.isEmpty() // pinned items still count: they are in it
+                add(ServerItem.Heading(category, shut, category.access?.let { lockedNote(space, it) }, empty))
                 if (shut) continue
             }
             for (chat in group.chats) add(ServerItem.Chat(byId.getValue(chat.id), (chat.access ?: category?.access)?.let { lockedNote(space, it) }))
@@ -219,6 +240,8 @@ class ChatViewModel(
     private val saveCollapsedCategories: (Set<String>) -> Unit = {},
     /** A relay with friends (protocol 4, signed in): DMs and group DMs show, and calls. */
     val friendFeatures: StateFlow<Boolean> = MutableStateFlow(false),
+    /** This person's pins (app-wide, fed every relay event); null: no Pinned group. */
+    private val pins: app.mjolnir.client.PinsController? = null,
 ) : ViewModel() {
     private val _spaces = MutableStateFlow<List<Space>>(emptyList())
     /** The spaces this phone is in: who administers them, who could be invited, where a new chat can go. */
@@ -298,7 +321,7 @@ class ChatViewModel(
         )
     }
 
-    val list: StateFlow<ChatListUi> = combine(baseList, _spaces, serverFeatures, collapsed, friendFeatures) { base, spaces, servers, shut, friends ->
+    private val serverList = combine(baseList, _spaces, serverFeatures, collapsed, friendFeatures) { base, spaces, servers, shut, friends ->
         val withFriends = base.copy(friends = friends)
         if (!servers) withFriends
         else spaces.filter { it.categories.isNotEmpty() }.let { shown ->
@@ -307,7 +330,36 @@ class ChatViewModel(
                 canCreateIn = shown.filter { Permissions.canCreateChannels(it, selfId()) }.mapTo(HashSet()) { it.id },
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatListUi())
+    }
+
+    val list: StateFlow<ChatListUi> = combine(
+        serverList, pins?.pins ?: MutableStateFlow(emptyMap()), pins?.available ?: MutableStateFlow(false),
+    ) { ui, pinned, available -> ui.copy(pins = pinned, pinsAvailable = available) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ChatListUi())
+
+    /** Who "me" is now (the channel menu's permission rules). */
+    fun selfIdNow(): String? = selfId()
+
+    /** *Pin to top* of channel or voice channel [itemId] in [spaceId] (personal; it follows the account). */
+    fun pin(spaceId: String, itemId: String) {
+        val p = pins ?: return
+        viewModelScope.launch { pinsCall { p.pin(spaceId, itemId) } }
+    }
+
+    fun unpin(spaceId: String, itemId: String) {
+        val p = pins ?: return
+        viewModelScope.launch { pinsCall { p.unpin(spaceId, itemId) } }
+    }
+
+    /** Reads this person's pins in [spaceId] (its column is on screen). */
+    fun refreshPins(spaceId: String) {
+        val p = pins ?: return
+        viewModelScope.launch { p.refresh(spaceId) }
+    }
+
+    private suspend fun pinsCall(block: suspend () -> Unit) {
+        try { block() } catch (e: CancellationException) { throw e } catch (e: RelayException) { _notice.value = Messages.serverError(e) }
+    }
 
     /** Collapses or expands category [id] in the list; this phone remembers it. */
     fun toggleCategory(id: String) {
@@ -337,6 +389,7 @@ class ChatViewModel(
         object : ChatMediaSource {
             override suspend fun thumbnail(att: Attachment): File? = m.cache.thumbnail(att, api)
             override suspend fun file(att: Attachment): File = m.cache.get(att, api)
+            override suspend fun poster(att: Attachment): File? = m.cache.poster(att, api)
             override fun pin(fileId: String) = m.cache.pin(fileId)
             override fun unpin(fileId: String) = m.cache.unpin(fileId)
             override val connects: StateFlow<Int> get() = controller.connects
@@ -709,9 +762,18 @@ class ChatViewModel(
         viewModelScope.launch { call { controller.createChat(space.id, name.trim()) }?.let { open(it.id) } }
     }
 
-    /** Creates an open channel in [space] (every member of the space is in it) and opens it. */
-    fun createChannel(space: Space, name: String) {
-        viewModelScope.launch { call { controller.createChannel(space.id, name.trim()) }?.let { open(it.id) } }
+    /** Creates an open channel in [space] (every member of the space is in it) and opens it; [categoryId] places it there. */
+    fun createChannel(space: Space, name: String, categoryId: String? = null) {
+        viewModelScope.launch {
+            val made = call { controller.createChannel(space.id, name.trim()) } ?: return@launch
+            open(made.id)
+            if (categoryId != null && made.categoryId != categoryId) call { api.placeChat(made.id, categoryId = categoryId); controller.refresh() }
+        }
+    }
+
+    /** Moves voice channel [roomId] into [categoryId] (a voice channel made from a category's New channel). */
+    fun placeRoom(roomId: String, categoryId: String) {
+        viewModelScope.launch { call { api.placeRoom(roomId, categoryId = categoryId) } }
     }
 
     /** *Mute* (true) or *Unmute* (false) [chatId]: a muted chat only notifies for an @mention. */

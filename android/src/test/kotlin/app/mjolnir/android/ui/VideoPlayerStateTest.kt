@@ -35,7 +35,7 @@ class VideoPlayerStateTest {
         override var durationMs: Long? = null
         private var listener: VideoPlayerListener? = null
 
-        override fun load(fileId: String, startMs: Long) { check(!released); loads += fileId to startMs; positionMs = startMs }
+        override fun load(source: String, startMs: Long) { check(!released); loads += source to startMs; positionMs = startMs }
         override fun play() { check(!released); playing = true }
         override fun pause() { check(!released); playing = false; emit(VideoPhase.READY) }
         override fun seek(ms: Long) { check(!released); seeks += ms; positionMs = ms }
@@ -53,6 +53,23 @@ class VideoPlayerStateTest {
 
     private fun msg(id: String, deleted: Boolean = false) =
         ChatMessage(id, "c", Peer("p", "P", DeviceKind.PHONE), rev = 1, sentAtEpochMs = 0, deleted = deleted)
+
+    // Item 2: the player is given the local streaming URL (the range server over the cache), not the relay's address.
+    @Test fun playerSourceIsTheLocalStreamingUrl() {
+        val streamed = VideoPlayerState(sourceOf = { att -> "http://127.0.0.1:4100/secret/${att.fileId}" }) { FakePlayer().also { players += it } }
+        val att = app.mjolnir.protocol.Attachment("f1", app.mjolnir.protocol.AttachmentKind.VIDEO, "clip.mp4", 200L shl 20, "video/mp4")
+        streamed.play(a, att)
+        assertEquals(listOf("http://127.0.0.1:4100/secret/f1" to 0L), players.single().loads)
+        // A retry after a failure asks the same server again, where it stopped.
+        players.single().positionMs = 12_000
+        players.single().failNow()
+        streamed.retry()
+        assertEquals("http://127.0.0.1:4100/secret/f1" to 12_000L, players.single().loads.last())
+        // Without the attachment (or a source), the relay's stand-in address as before.
+        streamed.releaseAll()
+        streamed.play(b)
+        assertEquals("f2" to 0L, players.last().loads.single())
+    }
 
     @Test fun authHeaderOnDataSource() {
         val seen = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String?, String?>>())

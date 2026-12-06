@@ -298,13 +298,13 @@ private fun dmLine(chat: ChatSummary, last: ChatMessage?, selfId: String?, membe
 }
 
 /** The parts of today's Settings, each under one of You's rows. */
-enum class SettingsPart { ACCOUNT, RELAY, DEVICE_NAME, BLOCKED, FLICK, LARGE_FILES, VOICE, UPDATES, LICENCES }
+enum class SettingsPart { ACCOUNT, RELAY, DEVICE_NAME, BLOCKED, FLICK, LARGE_FILES, CLIPS, VOICE, UPDATES, LICENCES }
 
 /** You's rows (profile and status above them); each opens its part of today's Settings. */
 enum class YouItem(val label: String, val parts: Set<SettingsPart>) {
     ACCOUNT(Messages.ACCOUNT, setOf(SettingsPart.ACCOUNT, SettingsPart.RELAY, SettingsPart.DEVICE_NAME, SettingsPart.BLOCKED)),
     VOICE(Messages.VOICE_SETTINGS, setOf(SettingsPart.VOICE)),
-    SENDING(Messages.SEND_SETTINGS, setOf(SettingsPart.FLICK, SettingsPart.LARGE_FILES)),
+    SENDING(Messages.SEND_SETTINGS, setOf(SettingsPart.FLICK, SettingsPart.LARGE_FILES, SettingsPart.CLIPS)),
     UPDATES(Messages.CHECK_FOR_UPDATES, setOf(SettingsPart.UPDATES)),
     ABOUT(Messages.ABOUT, setOf(SettingsPart.LICENCES)),
 }

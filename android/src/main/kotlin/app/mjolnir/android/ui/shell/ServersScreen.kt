@@ -3,6 +3,9 @@ package app.mjolnir.android.ui.shell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +45,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mjolnir.android.ui.AddServerDialog
 import app.mjolnir.android.ui.ApprovalCard
+import app.mjolnir.android.ui.ChannelEditDialogs
 import app.mjolnir.android.ui.ChatRow
 import app.mjolnir.android.ui.ChatViewModel
 import app.mjolnir.android.ui.Forge
@@ -74,7 +80,13 @@ import app.mjolnir.android.ui.VoiceRoomDialog
 import app.mjolnir.android.ui.VoiceRoomRow
 import app.mjolnir.android.ui.VoiceViewModel
 import app.mjolnir.android.ui.serverItems
+import app.mjolnir.client.ChannelMenuItem
+import app.mjolnir.client.ChannelMenuOpen
+import app.mjolnir.client.ChannelMenuTarget
 import app.mjolnir.client.Messages
+import app.mjolnir.client.NewChannelKind
+import app.mjolnir.client.channelMenu
+import app.mjolnir.client.channelMenuOpen
 import app.mjolnir.client.ServerSettingsTab
 import app.mjolnir.protocol.ChatKind
 import app.mjolnir.protocol.Peer
@@ -127,6 +139,9 @@ fun ServersScreen(
     var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
     var newChatIn by rememberSaveable { mutableStateOf<String?>(null) }
     var newChannelVoice by rememberSaveable { mutableStateOf(false) } // the New channel dialog opens on Voice channel
+    var newChannelCategory by rememberSaveable { mutableStateOf<String?>(null) } // where it goes (null: the relay's first)
+    var menuFor by remember { mutableStateOf<ChannelMenuTarget?>(null) } // a long-press: the channel menu
+    var editing by remember { mutableStateOf<Pair<String, ChannelMenuOpen>?>(null) } // the menu's New category / Edit dialogs
     var newRoomIn by rememberSaveable { mutableStateOf<String?>(null) }
     var managing by rememberSaveable { mutableStateOf<String?>(null) }
     var membersOpen by rememberSaveable { mutableStateOf(false) }
@@ -144,6 +159,9 @@ fun ServersScreen(
         ServerSettingsScreen(settingsVm, openSettings, settingsTab, onBack = { settingsFor = null; settingsVm.close(); spacesVm.refresh() }, modifier)
         return
     }
+
+    // The server on screen: this person's pins there, read fresh (another device may have changed them meanwhile).
+    LaunchedEffect(selectedId, spacesUi.serverFeatures) { val id = selectedId; if (id != null && spacesUi.serverFeatures) chatVm.refreshPins(id) }
 
     val voiceActions = voiceVm?.let { v ->
         PhoneVoiceActions(
@@ -192,8 +210,28 @@ fun ServersScreen(
                 space, list, spacesUi.pinResetNotices(space), voice, voiceActions, nameOf, chatVm,
                 knownNames = spaces.mapTo(HashSet()) { it.name },
                 membersTitle = spacesUi.membersTitle(space), onMembers = { membersOpen = true },
-                onNewRoom = { if (spacesUi.serverFeatures) { newChannelVoice = true; newChatIn = space.id } else newRoomIn = space.id },
+                onNewRoom = { if (spacesUi.serverFeatures) { newChannelVoice = true; newChannelCategory = null; newChatIn = space.id } else newRoomIn = space.id },
+                // Item 1: one way in, the New channel dialog (Text channel first), in the last category, the one it sits under.
+                onNewChannel = { newChannelVoice = false; newChannelCategory = space.categories.maxByOrNull { it.position }?.id; newChatIn = space.id },
+                onMenu = if (spacesUi.serverFeatures) ({ target -> menuFor = target }) else null,
             )
+            menuFor?.let { target ->
+                val items = channelMenu(target, space, chatVm.selfIdNow(), voice.supported, list.pinsAvailable, isPinned(list, space.id, target))
+                if (items.isEmpty()) LaunchedEffect(target) { menuFor = null }
+                else ChannelMenuSheet(items, onDismiss = { menuFor = null }) { item ->
+                    menuFor = null
+                    when (val picked = channelMenuOpen(item, target, space)) {
+                        null -> {}
+                        is ChannelMenuOpen.NewChannel -> {
+                            newChannelVoice = picked.kind == NewChannelKind.VOICE; newChannelCategory = picked.categoryId; newChatIn = space.id
+                        }
+                        ChannelMenuOpen.Invite -> invite(space)
+                        is ChannelMenuOpen.Pin -> chatVm.pin(space.id, picked.itemId)
+                        is ChannelMenuOpen.Unpin -> chatVm.unpin(space.id, picked.itemId)
+                        else -> { settingsVm?.open(space.id); editing = space.id to picked }
+                    }
+                }
+            }
         }
     }
 
@@ -210,12 +248,21 @@ fun ServersScreen(
     }
     newChatIn?.let { id ->
         val s = spaces.filter { it.id == id }
+        val category = newChannelCategory
         NewChatDialog(
-            s, onCreate = { sp, name, channel -> if (channel) chatVm.createChannel(sp, name) else chatVm.createChat(sp, name); newChatIn = null },
+            s, onCreate = { sp, name, channel -> if (channel) chatVm.createChannel(sp, name, category) else chatVm.createChat(sp, name); newChatIn = null },
             canMakeChannel = { chatVm.canCreateChannels(it.id) }, onClose = { newChatIn = null },
-            channelsOnly = spacesUi.serverFeatures, voiceFirst = newChannelVoice,
-            onCreateVoice = if (voice.supported && voiceVm != null) ({ sp, name -> voiceVm.createRoom(sp.id, name); newChatIn = null }) else null,
+            channelsOnly = spacesUi.serverFeatures, voiceFirst = newChannelVoice, category = category,
+            onCreateVoice = if (voice.supported && voiceVm != null) ({ sp, name ->
+                voiceVm.createRoom(sp.id, name) { room -> if (category != null && room.categoryId != category) chatVm.placeRoom(room.id, category) }
+                newChatIn = null
+            }) else null,
         )
+    }
+    editing?.let { (id, picked) ->
+        val close = { editing = null; settingsVm?.close(); spacesVm.refresh() }
+        if (settingsVm == null) LaunchedEffect(id) { editing = null }
+        else ChannelEditDialogs(picked, settingsVm, onClose = close)
     }
     newRoomIn?.let { id ->
         NewVoiceRoomDialog(spaces.firstOrNull { it.id == id }?.name.orEmpty(), onCreate = { name -> voiceVm?.createRoom(id, name); newRoomIn = null }, onClose = { newRoomIn = null })
@@ -328,6 +375,9 @@ private fun NoServers(onCreate: () -> Unit, onJoin: () -> Unit) {
 private fun ChannelList(
     space: Space, list: app.mjolnir.android.ui.ChatListUi, notices: List<String>, voice: PhoneVoiceUi, actions: PhoneVoiceActions,
     nameOf: (Peer) -> String, chatVm: ChatViewModel, knownNames: Set<String>, membersTitle: String, onMembers: () -> Unit, onNewRoom: () -> Unit,
+    onNewChannel: () -> Unit = onNewRoom,
+    /** A long-press on a row, a heading or the empty space (a relay with servers): the channel menu. */
+    onMenu: ((ChannelMenuTarget) -> Unit)? = null,
 ) {
     val group = list.groups.firstOrNull { it.spaceId == space.id }
     val rows = group?.let { it.channels + it.privateChats }.orEmpty()
@@ -339,11 +389,13 @@ private fun ChannelList(
         for (invite in list.approvals.filter { mine(it.spaceName) }) item(key = "approve-${invite.id}") { ApprovalCard(invite, nameOf, chatVm::approve, chatVm::deny) }
         for (invite in list.invitations.filter { mine(it.spaceName) }) item(key = "invite-${invite.id}") { InvitationCard(invite, chatVm::join, chatVm::decline) }
         if (server != null) {
-            for (entry in serverItems(server, rows, rooms, list.collapsed)) {
+            for (entry in serverItems(server, rows, rooms, list.collapsed, list.pins[space.id].orEmpty())) {
+                val hold = onMenu?.let { m -> menuTarget(entry)?.let { t -> { m(t) } } }
                 when (entry) {
-                    is ServerItem.Heading -> item(key = "category-${entry.category.id}") { CategoryHeading(entry, chatVm::toggleCategory) }
-                    is ServerItem.Chat -> item(key = entry.row.chat.id) { ChannelRow(entry.row, entry.lockNote) { chatVm.open(entry.row.chat.id) } }
-                    is ServerItem.Room -> item(key = "room-${entry.room.id}") { VoiceRoomRow(entry.room, voice, nameOf, actions, entry.lockNote) }
+                    ServerItem.PinnedHeading -> item(key = "pinned") { Heading(Messages.PINNED) }
+                    is ServerItem.Heading -> item(key = "category-${entry.category.id}") { CategoryHeading(entry, chatVm::toggleCategory, hold) }
+                    is ServerItem.Chat -> item(key = (if (entry.pinned) "pinned-" else "") + entry.row.chat.id) { ChannelRow(entry.row, entry.lockNote, hold) { chatVm.open(entry.row.chat.id) } }
+                    is ServerItem.Room -> item(key = (if (entry.pinned) "pinned-room-" else "room-") + entry.room.id) { VoiceRoomRow(entry.room, voice, nameOf, actions, entry.lockNote, hold) }
                 }
             }
         } else {
@@ -363,7 +415,13 @@ private fun ChannelList(
         if (rows.isEmpty() && rooms.isEmpty()) item(key = "empty") {
             Text(if (server != null) Messages.noChannelsYet(space.id in list.canCreateIn) else Messages.noChatsYet(Messages.NEW_CHAT_PHONE), color = Forge.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
         }
-        if (voice.supported && (server == null || space.id in list.canCreateIn)) item(key = "new-room") {
+        if (server != null && space.id in list.canCreateIn) item(key = "new-channel") {
+            // Item 1: New channel, opening the New channel dialog (Text channel | Voice channel).
+            Text(
+                Messages.NEW_CHANNEL, color = Forge.Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onNewChannel).padding(horizontal = 10.dp, vertical = 12.dp),
+            )
+        } else if (voice.supported && server == null) item(key = "new-room") {
             Text(
                 Messages.NEW_VOICE_CHANNEL, color = Forge.Accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onNewRoom).padding(horizontal = 10.dp, vertical = 12.dp),
@@ -383,6 +441,36 @@ private fun ChannelList(
                 contentAlignment = Alignment.Center,
             ) { Text(membersTitle, color = Forge.Muted, fontSize = 14.sp) }
         }
+        // The empty space below: a long-press there opens the menu's New items and Invite people.
+        if (onMenu != null) item(key = "empty-space") {
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 160.dp).semantics { contentDescription = Messages.CHANNEL_OPTIONS }
+                    .pointerInput(Unit) { detectTapGestures(onLongPress = { onMenu(ChannelMenuTarget.Empty) }) },
+            )
+        }
+    }
+}
+
+/** Whether [target] is in this person's Pinned group of [spaceId]. */
+private fun isPinned(list: app.mjolnir.android.ui.ChatListUi, spaceId: String, target: ChannelMenuTarget): Boolean = when (target) {
+    is ChannelMenuTarget.Channel -> target.chat.id in list.pins[spaceId].orEmpty()
+    is ChannelMenuTarget.Room -> target.room.id in list.pins[spaceId].orEmpty()
+    else -> false
+}
+
+/** The channel menu (a long-press), as a sheet: its items in order, a danger item in red. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ChannelMenuSheet(items: List<ChannelMenuItem>, onDismiss: () -> Unit, onPick: (ChannelMenuItem) -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Forge.Column) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp).semantics { contentDescription = Messages.CHANNEL_OPTIONS }) {
+            for (item in items) {
+                Text(
+                    item.label, color = if (item.danger) Forge.Danger else Forge.Text, fontSize = 16.sp,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) { onPick(item) }.padding(horizontal = 20.dp, vertical = 15.dp),
+                )
+            }
+        }
     }
 }
 
@@ -394,11 +482,11 @@ private fun Heading(text: String) {
     )
 }
 
-/** A category heading per the artboard: ▾ NAME (› while collapsed) with the 🔒 of a locked category; a tap toggles it. */
+/** A category heading per the artboard: ▾ NAME (› while collapsed) with the 🔒 of a locked category; a tap toggles it, a long-press opens the menu. */
 @Composable
-private fun CategoryHeading(heading: ServerItem.Heading, onToggle: (String) -> Unit) {
+private fun CategoryHeading(heading: ServerItem.Heading, onToggle: (String) -> Unit, onLongPress: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { onToggle(heading.category.id) }.padding(start = 6.dp, end = 6.dp, top = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).combinedClickable(role = Role.Button, onLongClick = onLongPress) { onToggle(heading.category.id) }.padding(start = 6.dp, end = 6.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(if (heading.collapsed) ShellIcons.chevronRight else ShellIcons.chevronDown, contentDescription = null, tint = Forge.Muted, modifier = Modifier.size(12.dp))
@@ -415,11 +503,11 @@ private fun CategoryHeading(heading: ServerItem.Heading, onToggle: (String) -> U
  * count when muted is off, Muted, `admin view` and the 🔒 of a locked one.
  */
 @Composable
-private fun ChannelRow(row: ChatRow, lockNote: String?, onClick: () -> Unit) {
+private fun ChannelRow(row: ChatRow, lockNote: String?, onLongPress: (() -> Unit)? = null, onClick: () -> Unit) {
     val unread = row.unread > 0
     val channel = row.chat.kind == ChatKind.OPEN
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp)).combinedClickable(role = Role.Button, onLongClick = onLongPress, onClick = onClick)
             .semantics(mergeDescendants = true) { if (unread) contentDescription = "${row.title}, ${row.unread} unread" }.padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
