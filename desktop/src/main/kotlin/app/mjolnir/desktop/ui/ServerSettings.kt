@@ -92,6 +92,9 @@ class ServerSettingsActions(
     /** Deletes a text channel / a voice channel (people in it are disconnected by the relay, `room_deleted`). */
     val onDeleteChat: (ChatSummary) -> Unit = {},
     val onDeleteRoom: (VoiceRoom) -> Unit = {},
+    /** The channel menu's Edit channel: a new name for a text / voice channel. */
+    val onRenameChat: (ChatSummary, String) -> Unit = { _, _ -> },
+    val onRenameRoom: (VoiceRoom, String) -> Unit = { _, _ -> },
     val onCreateRole: (CreateRoleRequest) -> Unit = {},
     val onUpdateRole: (Role, UpdateRoleRequest) -> Unit = { _, _ -> },
     val onDeleteRole: (Role) -> Unit = {},
@@ -498,5 +501,110 @@ private fun RoleEditor(role: Role?, ui: ServerSettingsUi, actions: ServerSetting
                 permissions = perms.takeIf { it != role.permissions }, showSeparately = separate.takeIf { !everyone && it != role.showSeparately },
             ),
         )
+    }
+}
+
+/**
+ * The channel menu's dialogs ([picked]): *New category* (a name), *Edit channel* (rename, move to a category, Lock… /
+ * Unlock, Delete with the existing confirmation) and *Edit category* (rename, Lock… / Unlock). A lock is saved as soon as
+ * its editor's Save is pressed, as in Server settings; the name and the category on Save.
+ */
+@Composable
+fun ChannelEditDialog(picked: app.mjolnir.client.ChannelMenuOpen, ui: ServerSettingsUi, actions: ServerSettingsActions, onClose: () -> Unit) {
+    var sub by remember(picked) { mutableStateOf<Sub?>(null) }
+    ForgeModal(onDismiss = onClose, scrollable = true) {
+        val open = sub
+        if (open != null) {
+            SubScreen(open, ui, actions, done = { sub = null })
+            return@ForgeModal
+        }
+        when (picked) {
+            app.mjolnir.client.ChannelMenuOpen.NewCategory -> {
+                var name by remember { mutableStateOf("") }
+                Text(Messages.NEW_CATEGORY, style = MaterialTheme.typography.titleMedium)
+                ForgeInput(name, { name = it.take(Limits.MAX_CATEGORY_NAME_LENGTH) }, placeholder = Messages.CATEGORY_NAME, onEnter = {
+                    if (name.isNotBlank()) { actions.onCreateCategory(name.trim()); onClose() }
+                })
+                Buttons(onClose, "Create", enabled = name.isNotBlank()) { actions.onCreateCategory(name.trim()) }
+            }
+            is app.mjolnir.client.ChannelMenuOpen.EditCategory -> {
+                val c = ui.space.categories.firstOrNull { it.id == picked.category.id } ?: picked.category
+                var name by remember { mutableStateOf(c.name) }
+                Text(Messages.EDIT_CATEGORY, style = MaterialTheme.typography.titleMedium)
+                ForgeInput(name, { name = it.take(Limits.MAX_CATEGORY_NAME_LENGTH) }, placeholder = Messages.CATEGORY_NAME)
+                LockLine(ui.space, c.access) { sub = Sub.Lock(c.name, c.access) { a -> actions.onLockCategory(c, a) } }
+                Buttons(onClose, Messages.SAVE, enabled = name.isNotBlank()) { if (name.trim() != c.name) actions.onRenameCategory(c, name.trim()) }
+            }
+            is app.mjolnir.client.ChannelMenuOpen.EditChat -> {
+                val chat = ui.chats.firstOrNull { it.id == picked.chat.id } ?: picked.chat
+                EditItem(
+                    ui, chat.name, chat.categoryId, chat.access, chatTitle(chat),
+                    onLock = { sub = Sub.Lock(chatTitle(chat), chat.access) { a -> actions.onLockChat(chat, a) } },
+                    onDelete = if (app.mjolnir.client.canDeleteChannel(chat, ui.selfId, ui.space)) ({
+                        sub = Sub.Confirm(Messages.deleteChannelConfirm(chat.name, ui.space.name), Messages.DELETE) { actions.onDeleteChat(chat); onClose() }
+                    }) else null,
+                    onCancel = onClose,
+                ) { name, category ->
+                    if (name != chat.name) actions.onRenameChat(chat, name)
+                    if (category != null && category != chat.categoryId) actions.onMoveChat(chat, category)
+                }
+            }
+            is app.mjolnir.client.ChannelMenuOpen.EditRoom -> {
+                val room = ui.rooms.firstOrNull { it.id == picked.room.id } ?: picked.room
+                EditItem(
+                    ui, room.name, room.categoryId, room.access, room.name,
+                    onLock = { sub = Sub.Lock(room.name, room.access) { a -> actions.onLockRoom(room, a) } },
+                    onDelete = if (app.mjolnir.client.canDeleteVoiceChannel(room, ui.selfId, ui.space)) ({
+                        sub = Sub.Confirm(Messages.deleteVoiceRoomConfirm(room.name), Messages.DELETE) { actions.onDeleteRoom(room); onClose() }
+                    }) else null,
+                    onCancel = onClose,
+                ) { name, category ->
+                    if (name != room.name) actions.onRenameRoom(room, name)
+                    if (category != null && category != room.categoryId) actions.onMoveRoom(room, category)
+                }
+            }
+            else -> onClose()
+        }
+    }
+}
+
+/** The lock's state with *Lock…* (and *Unlock* via the editor). */
+@Composable
+private fun LockLine(space: Space, access: Access?, onLock: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(access?.let { lockedNote(space, it) } ?: Messages.channelHint(space.name), Modifier.weight(1f), style = small(12, Forge.muted))
+        ForgeTextButton(Messages.LOCK, onClick = onLock)
+    }
+}
+
+/** *Edit channel*: the name, the category (one choice), the lock, Delete; Save applies the name and the category. */
+@Composable
+private fun EditItem(
+    ui: ServerSettingsUi, currentName: String, currentCategory: String?, access: Access?, title: String,
+    onLock: () -> Unit, onDelete: (() -> Unit)?, onCancel: () -> Unit, onSave: (String, String?) -> Unit,
+) {
+    var name by remember { mutableStateOf(currentName) }
+    var category by remember { mutableStateOf(currentCategory) }
+    Text(Messages.EDIT_CHANNEL, style = MaterialTheme.typography.titleMedium)
+    Text(title, style = small(13, Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(Messages.CHANNEL_NAME, style = small(12, Forge.muted))
+    ForgeInput(name, { name = it.take(Limits.MAX_SPACE_NAME_LENGTH) }, placeholder = "general")
+    Text(Messages.CATEGORY, style = small(12, Forge.muted))
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (c in ui.space.categories.sortedBy { it.position }) {
+            val on = c.id == category
+            Text(
+                c.name, style = small(12, if (on) Forge.onAccent else Forge.text, if (on) ForgeFonts.inter600 else ForgeFonts.inter400), maxLines = 1,
+                modifier = Modifier.background(if (on) Forge.accent else Color.Transparent, Forge.buttonShape).border(1.dp, Forge.border, Forge.buttonShape)
+                    .clickable(role = SemanticsRole.RadioButton) { category = c.id }.padding(horizontal = 8.dp, vertical = 5.dp),
+            )
+        }
+    }
+    LockLine(ui.space, access, onLock)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        onDelete?.let { ForgeTextButton(Messages.DELETE, muted = true, onClick = it) }
+        Spacer(Modifier.weight(1f))
+        ForgeSecondaryButton(Messages.CANCEL, onClick = onCancel)
+        ForgePrimaryButton(Messages.SAVE, enabled = name.isNotBlank(), onClick = { onSave(name.trim(), category); onCancel() })
     }
 }

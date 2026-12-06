@@ -247,6 +247,9 @@ class SpacesController(
 
     fun dismissNotice() { _notice.value = null }
 
+    /** Shows a refusal of a server action taken elsewhere (the channel menu's pins) as the notice. */
+    fun report(e: RelayException) { _notice.value = Messages.serverError(e) }
+
     private fun change(action: suspend (RelayApi) -> Unit): Job = scope.launch {
         if (guarded { action(requireApi()) }) { quietly { fetch() }; onPeersAffected() }
     }

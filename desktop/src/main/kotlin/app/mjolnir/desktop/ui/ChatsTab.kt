@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import app.mjolnir.client.MentionPicks
 import app.mjolnir.client.PendingSend
 import app.mjolnir.client.Messages
+import app.mjolnir.client.ServerSettingsTab
 import app.mjolnir.client.presenceDisplay
 import app.mjolnir.client.presenceOf
 import app.mjolnir.client.dmPartner
@@ -213,6 +214,10 @@ class ChatsUi(
     val partnerOf: (ChatSummary) -> Peer? = { null },
     /** A group DM's avatar: two of its other members ([groupFaces]); empty before its members are known. */
     val groupFaces: (ChatSummary) -> List<Peer> = { emptyList() },
+    /** This person's pins by server ([app.mjolnir.client.PinsController.pins]): the "Pinned" group, in pin order. */
+    val pins: Map<String, List<String>> = emptyMap(),
+    /** False on an older relay without pins: no *Pin to top*. */
+    val pinsAvailable: Boolean = true,
 ) {
     val selected: ChatSummary? get() = chats.firstOrNull { it.id == selectedId }
 
@@ -271,6 +276,13 @@ class ChatsActions(
     /** *New chat…* in a server: a private chat, or (with Manage channels) a channel placed in [categoryId]. */
     val onCreateChat: (Space, String) -> Unit = { _, _ -> },
     val onCreateChannel: (Space, String, String?) -> Unit = { _, _, _ -> },
+    /** A voice channel made in the New channel dialog, placed in the category given; null: [VoiceActions.onCreateRoom]. */
+    val onCreateVoiceChannel: ((Space, String, String?) -> Unit)? = null,
+    /** The channel menu's *Pin to top* / *Unpin* of a channel or voice channel (personal; follows the account). */
+    val onPin: (Space, String) -> Unit = { _, _ -> },
+    val onUnpin: (Space, String) -> Unit = { _, _ -> },
+    /** What the channel menu's New category, Edit channel and Edit category dialogs act through, for a server. */
+    val serverEdits: (Space) -> ServerSettingsActions = { ServerSettingsActions() },
     val home: app.mjolnir.desktop.ui.shell.HomeActions = app.mjolnir.desktop.ui.shell.HomeActions(),
 )
 
@@ -394,12 +406,25 @@ fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System
     var newChannelVoice by remember { mutableStateOf(false) } // *New voice channel*: the dialog opens on Voice channel
     var spaceDialog by remember { mutableStateOf<SpaceDialog?>(null) }
     var finding by remember { mutableStateOf(false) } // Home's *Find a conversation*
-    val covered = managedRoom != null || newRoomIn != null || newChatIn != null || spaceDialog != null || finding
+    var edit by remember { mutableStateOf<Pair<Space, app.mjolnir.client.ChannelMenuOpen>?>(null) } // the channel menu's New category / Edit dialogs
+    val covered = managedRoom != null || newRoomIn != null || newChatIn != null || spaceDialog != null || finding || edit != null
     val openDialog = { d: SpaceDialog -> actions.onSpaceDialog(d); spaceDialog = d }
     val open = app.mjolnir.desktop.ui.shell.ServerOpeners(
         onSpaceDialog = openDialog, onNewChat = { s, cat -> newChannelVoice = false; newChatIn = s to cat },
         // On a relay with servers, a voice channel is made in the same New channel dialog.
         onNewRoom = { if (ui.servers) { newChannelVoice = true; newChatIn = it to null } else newRoomIn = it }, onManageRoom = { managedRoom = it },
+        onMenu = { s, picked ->
+            when (picked) {
+                is app.mjolnir.client.ChannelMenuOpen.NewChannel -> { newChannelVoice = picked.kind == app.mjolnir.client.NewChannelKind.VOICE; newChatIn = s to picked.categoryId }
+                app.mjolnir.client.ChannelMenuOpen.Invite -> openDialog(SpaceDialog.Settings(s, ServerSettingsTab.INVITES))
+                is app.mjolnir.client.ChannelMenuOpen.Pin -> actions.onPin(s, picked.itemId)
+                is app.mjolnir.client.ChannelMenuOpen.Unpin -> actions.onUnpin(s, picked.itemId)
+                is app.mjolnir.client.ChannelMenuOpen.DeleteCategory -> openDialog(
+                    SpaceDialog.Confirm(Messages.deleteCategoryConfirm(picked.category.name), Messages.DELETE) { actions.serverEdits(s).onDeleteCategory(picked.category) },
+                )
+                else -> edit = s to picked
+            }
+        },
     )
     val clock = rememberMinuteClock(now)
     Box(Modifier.fillMaxSize()) {
@@ -427,8 +452,20 @@ fun ChatsTabContent(ui: ChatsUi, actions: ChatsActions, now: () -> Long = System
                 onCreateChannel = { s, name -> actions.onCreateChannel(s, name, category); newChatIn = null },
                 canMakeChannel = { !ui.servers || Permissions.canCreateChannels(it, ui.selfId) }, channelFirst = category != null,
                 channelsOnly = ui.servers, category = category, voiceFirst = newChannelVoice,
-                onCreateVoice = if (ui.voice.supported) ({ s, name -> actions.voice.onCreateRoom(s.id, name); newChatIn = null }) else null,
+                onCreateVoice = if (ui.voice.supported) ({ s, name ->
+                    actions.onCreateVoiceChannel?.invoke(s, name, category) ?: actions.voice.onCreateRoom(s.id, name); newChatIn = null
+                }) else null,
                 onClose = { newChatIn = null },
+            )
+        }
+        edit?.let { (s, picked) ->
+            // The live server (the menu's copy goes stale after each change); gone (left, deleted): the dialog closes.
+            val space = ui.spaces.firstOrNull { it.id == s.id }
+            if (space == null) LaunchedEffect(s.id) { edit = null }
+            else ChannelEditDialog(
+                picked,
+                ServerSettingsUi(space, ui.selfId, ui.chats.filter { it.spaceId == space.id }, ui.voice.rooms[space.id].orEmpty(), emptyList(), null, now(), ui.nicknameOf),
+                actions.serverEdits(space), onClose = { edit = null },
             )
         }
         SpaceDialogHost(
@@ -942,6 +979,10 @@ fun ChatsTab(
     val spaceNotice by c.spaces.notice.collectAsState()
     val serverInvites by c.spaces.serverInvites.collectAsState()
     val createdLink by c.spaces.createdLink.collectAsState()
+    val pins by c.pins.pins.collectAsState()
+    val pinsAvailable by c.pins.available.collectAsState()
+    // The server on screen: this person's pins there, read fresh (another device may have changed them while offline).
+    LaunchedEffect(server, serverFeatures) { val s = server; if (s != null && serverFeatures) c.refreshPins(s) }
     var friendsTab by remember { mutableStateOf(app.mjolnir.client.FriendsTab.ONLINE) }
     var accountNotice by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<ChatDialog?>(null) }
@@ -1041,6 +1082,10 @@ fun ChatsTab(
         },
         onCreateChat = c::createChat,
         onCreateChannel = c::createChannel,
+        onCreateVoiceChannel = { space, name, category -> c.createVoiceRoom(space.id, name, category) },
+        onPin = { space, item -> c.pin(space.id, item) },
+        onUnpin = { space, item -> c.unpin(space.id, item) },
+        serverEdits = { space -> serverSettingsActions(c, space) },
         home = app.mjolnir.desktop.ui.shell.HomeActions(
             friends = FriendsActions(
                 onTab = { friendsTab = it },
@@ -1089,6 +1134,7 @@ fun ChatsTab(
                 memberCount = { chat -> (if (chat.id == id) members else c.chats.members(chat.id).value).size.takeIf { it > 0 } },
                 partnerOf = { chat -> dmPartner(chat, if (chat.id == id) members else c.chats.members(chat.id).value, selfId) },
                 groupFaces = { chat -> app.mjolnir.client.groupFaces(if (chat.id == id) members else c.chats.members(chat.id).value, selfId) },
+                pins = pins, pinsAvailable = pinsAvailable,
             ),
             actions,
         )
@@ -1150,6 +1196,8 @@ internal fun serverSettingsActions(c: AppController, space: Space): ServerSettin
         onLockRoom = { room, access -> s.placeRoom(room.id, access = access) },
         onDeleteChat = { chat -> c.scope.launch { c.chatCall { deleteChat(chat.id) } } },
         onDeleteRoom = { room -> c.deleteVoiceRoom(room.id) },
+        onRenameChat = { chat, name -> c.scope.launch { c.chatCall { renameChat(chat.id, name) } } },
+        onRenameRoom = { room, name -> c.renameVoiceRoom(room.id, name) },
         onCreateRole = { s.createRole(space.id, it) },
         onUpdateRole = { role, req -> s.updateRole(space.id, role.id, req) },
         onDeleteRole = { s.deleteRole(space.id, it.id) },

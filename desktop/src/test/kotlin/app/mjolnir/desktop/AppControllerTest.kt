@@ -1292,6 +1292,57 @@ class AppControllerTest {
 
     private fun audioOf(c: AppController): FakeVoiceAudio = lastAudio ?: error("no audio")
     private var lastAudio: FakeVoiceAudio? = null
+
+    // Item 3: Pin to top / Unpin go to the relay (personal, they follow the account) and show as this person's pins.
+    @Test fun pinAndUnpinGoToTheRelay() = runTest {
+        val fake = FakeRelayApi()
+        val (c, scope) = controller(fake)
+        c.pin("s1", "c1"); runCurrent()
+        c.pin("s1", "v2"); runCurrent()
+        assertEquals(listOf("c1", "v2"), fake.pins("s1"))
+        assertEquals(listOf("c1", "v2"), c.pins.pinsOf("s1"))
+        c.unpin("s1", "c1"); runCurrent()
+        assertEquals(listOf("v2"), fake.pins("s1"))
+        // Another device's change arrives as an event; refreshing reads the relay's list.
+        c.pins.onEvent(RelayEvent.PinsChanged("s1", listOf("v2", "c3")))
+        assertEquals(listOf("v2", "c3"), c.pins.pinsOf("s1"))
+        scope.cancel()
+    }
+
+    // Item 2: Keep recent clips is saved, and applied to the media cache at start-up and on change.
+    @Test fun keepRecentClipsIsSavedAndApplied() = runTest {
+        val gb = 1L shl 30
+        val (c, scope) = controller(
+            FakeRelayApi(),
+            config = """{"relayUrl":"https://a.example","deviceId":"d","token":"t","deviceName":"PC","clipCacheBytes":${2 * gb}}""",
+        )
+        assertEquals(2 * gb, c.clipCacheBytes.value)
+        assertEquals(2 * gb, c.chatMediaCapBytes())
+        c.setClipCacheBytes(512L shl 20); runCurrent()
+        assertEquals(512L shl 20, c.chatMediaCapBytes())
+        assertEquals(512L shl 20, c.config.value.clipCacheBytes)
+        assertTrue(File(dir, "config.json").readText().contains("\"clipCacheBytes\":${512L shl 20}"))
+        scope.cancel()
+    }
+
+    // Item 2: without a choice the cache keeps 1 GB.
+    @Test fun keepRecentClipsDefaultsTo1Gb() = runTest {
+        val (c, scope) = controller(FakeRelayApi())
+        assertEquals(ChatMediaCache.DEFAULT_CAP_BYTES, c.chatMediaCapBytes())
+        assertEquals(1L shl 30, c.clipCacheBytes.value)
+        scope.cancel()
+    }
+
+    // Item 2: the player streams a clip from the local range server (backed by the cache), not a whole-file download.
+    @Test fun videosPlayFromTheLocalStreamingUrl() = runTest {
+        val (c, scope) = controller(FakeRelayApi())
+        val att = Attachment("f1", AttachmentKind.VIDEO, "clip.mp4", 200L shl 20, "video/mp4")
+        val url = c.chatMediaSource.streamUrl(att)
+        assertNotNull(url)
+        assertTrue(url.startsWith("http://127.0.0.1:") && url.endsWith("/f1"), url)
+        c.shutdown()
+        scope.cancel()
+    }
 }
 
 private object DesktopConfigStoreReader {

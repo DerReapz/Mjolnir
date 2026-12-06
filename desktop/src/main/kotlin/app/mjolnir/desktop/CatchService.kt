@@ -34,6 +34,8 @@ class CatchService(
     private val onFriendsEvent: (RelayEvent) -> Unit = {},
     /** Runs for the call events: ringing, answered, ended and group calls in progress. */
     private val onCallEvent: (RelayEvent) -> Unit = {},
+    /** Every event, for this person's pins ([app.mjolnir.client.PinsController.onEvent]): their changes, deletions, reconnects. */
+    private val onPinsEvent: (RelayEvent) -> Unit = {},
 ) {
     /** Collects relay events until cancelled; RelayException(UNAUTHORIZED) and any drain failure propagate. */
     suspend fun run() {
@@ -46,6 +48,7 @@ class CatchService(
 
     private suspend fun collect() {
         api.events().collect { event ->
+            onPinsEvent(event)
             when (event) {
                 // The calls first: the relay's replay of the calls going on follows the connect at once.
                 is RelayEvent.Connected -> { onCallEvent(event); onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event); onFriendsEvent(event) }
@@ -68,7 +71,7 @@ class CatchService(
                 // The friends list, and the DM list (a block hides a DM, an unblock brings it back).
                 is RelayEvent.FriendsChanged -> { onFriendsEvent(event); onChatEvent(event) }
                 is RelayEvent.CallRinging, is RelayEvent.CallAnswered, is RelayEvent.CallEnded, is RelayEvent.CallInProgress -> onCallEvent(event)
-                // Personal pins from another of this person's devices: the channel column's PinsController takes these.
+                // Personal pins from another of this person's devices: onPinsEvent (above) took it.
                 is RelayEvent.PinsChanged -> Unit
             }
         }

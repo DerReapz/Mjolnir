@@ -29,6 +29,8 @@ data class DesktopConfig(
     val session: SavedSession = SavedSession(),
     /** The server categories collapsed in the Chats tab's list, by category id (remembered on this PC only). */
     val collapsedCategories: Set<String> = emptySet(),
+    /** Settings → Keep recent clips: the chat media cache's cap in bytes (one of [app.mjolnir.client.ChatMediaCache.CAP_CHOICES]). */
+    val clipCacheBytes: Long = app.mjolnir.client.ChatMediaCache.DEFAULT_CAP_BYTES,
 )
 
 /** The save folder: the configured one, else `%USERPROFILE%\Downloads\Mjolnir`; created on demand. */

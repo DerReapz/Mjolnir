@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,12 +23,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -38,7 +42,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mjolnir.client.ChannelMenuOpen
+import app.mjolnir.client.ChannelMenuTarget
 import app.mjolnir.client.Messages
+import app.mjolnir.client.PinnedItem
+import app.mjolnir.client.channelMenu
+import app.mjolnir.client.channelMenuOpen
+import app.mjolnir.client.pinnedItems
+import app.mjolnir.client.withoutPinned
 import app.mjolnir.client.Permissions
 import app.mjolnir.client.ServerSettingsTab
 import app.mjolnir.client.canManageRoom
@@ -53,7 +64,6 @@ import app.mjolnir.desktop.ui.Forge
 import app.mjolnir.desktop.ui.ForgeFonts
 import app.mjolnir.desktop.ui.ForgeIcon
 import app.mjolnir.desktop.ui.LockIcon
-import app.mjolnir.desktop.ui.NewVoiceRoomButton
 import app.mjolnir.desktop.ui.SpaceDialog
 import app.mjolnir.desktop.ui.VoiceConnectedBar
 import app.mjolnir.desktop.ui.VoiceNotice
@@ -77,6 +87,8 @@ internal class ServerOpeners(
     val onNewChat: (Space, categoryId: String?) -> Unit,
     val onNewRoom: (Space) -> Unit,
     val onManageRoom: (VoiceRoom) -> Unit,
+    /** An item of the channel column's right-click menu was chosen ([channelMenuOpen]). */
+    val onMenu: (Space, ChannelMenuOpen) -> Unit = { _, _ -> },
 )
 
 /** Who may invite to [server], and how: a link on a relay with servers, the admin's code before. */
@@ -128,8 +140,20 @@ internal fun ChannelColumn(server: Space, ui: ChatsUi, actions: ChatsActions, op
             for (invite in ui.invites.filter { it.state == app.mjolnir.protocol.InviteState.PENDING_APPROVAL && it.chatId in ids }) {
                 app.mjolnir.desktop.ui.ApprovalCard(invite, ui.nicknameOf, actions)
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
-                channelItems(server, ui, actions, open)
+            val menu = remember(server.id) { ChannelMenuState() }
+            // On a relay with servers, a right-click on a row, a heading or the empty space opens the channel menu.
+            Box(Modifier.weight(1f).fillMaxWidth().testTag(CHANNEL_LIST_TAG).then(if (ui.servers) Modifier.channelMenuArea(menu) else Modifier)) {
+                LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
+                    channelItems(server, ui, actions, open, menu)
+                }
+                menu.open?.let { (target, at) ->
+                    val items = channelMenu(target, server, ui.selfId, ui.voice.supported, ui.pinsAvailable, isPinned(ui, server, target))
+                    if (items.isEmpty()) LaunchedEffect(target, at) { menu.open = null }
+                    else ChannelContextMenu(items, at, onClose = { menu.open = null }) { item ->
+                        menu.open = null
+                        channelMenuOpen(item, target, server)?.let { open.onMenu(server, it) }
+                    }
+                }
             }
             for (invite in ui.invites.filter { it.state == app.mjolnir.protocol.InviteState.APPROVED && invitationServer(it, ui) == server.id }) {
                 app.mjolnir.desktop.ui.InvitationCard(invite, actions)
@@ -204,19 +228,57 @@ internal fun ColumnNotice(text: String, color: Color, onDismiss: () -> Unit) {
     }
 }
 
-/** The list's rows: each category (collapsible, its lock and "+") with its channels then voice rooms; flat sections before servers. */
-private fun LazyListScope.channelItems(server: Space, ui: ChatsUi, actions: ChatsActions, open: ServerOpeners) {
+/** Whether [target] (a channel or voice channel) is in this person's Pinned group of [server]. */
+private fun isPinned(ui: ChatsUi, server: Space, target: ChannelMenuTarget): Boolean = when (target) {
+    is ChannelMenuTarget.Channel -> target.chat.id in ui.pins[server.id].orEmpty()
+    is ChannelMenuTarget.Room -> target.room.id in ui.pins[server.id].orEmpty()
+    else -> false
+}
+
+/**
+ * The list's rows: this person's Pinned group (in pin order), then each category (collapsible, its lock and "+") with its
+ * channels then voice rooms (pinned ones leave their category), then *New channel*; flat sections before servers.
+ */
+private fun LazyListScope.channelItems(server: Space, ui: ChatsUi, actions: ChatsActions, open: ServerOpeners, menu: ChannelMenuState) {
     val chats = ui.chats.filter { it.spaceId == server.id && !app.mjolnir.client.isDirect(it) }
     val rooms = if (ui.voice.supported) ui.voice.rooms[server.id].orEmpty() else emptyList()
     val canManage = { r: VoiceRoom -> r.creatorId == ui.selfId || server.adminId == ui.selfId || canManageRoom(r, ui.selfId, server) }
     if (ui.servers && server.categories.isNotEmpty()) {
         val canCreate = Permissions.canCreateChannels(server, ui.selfId)
-        for (group in categoryTree(server, chats, rooms)) {
+        val categoryOf = server.categories.associateBy { it.id }
+        val pinned = pinnedItems(ui.pins[server.id].orEmpty(), chats, rooms)
+        if (pinned.isNotEmpty()) {
+            item(key = "pinned") {
+                Text(
+                    Messages.PINNED.uppercase(), style = shellText(11, Forge.muted, ForgeFonts.inter600).copy(letterSpacing = 1.sp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(start = 6.dp, top = 10.dp),
+                )
+            }
+            for (p in pinned) when (p) {
+                is PinnedItem.Channel -> item(key = "pinned-${p.id}") {
+                    val chat = p.chat
+                    Box(Modifier.channelMenuTarget(menu, ChannelMenuTarget.Channel(chat))) {
+                        ChannelRow(chat, ui, actions, lockNote = (chat.access ?: categoryOf[chat.categoryId]?.access)?.let { lockedNote(server, it) })
+                    }
+                }
+                is PinnedItem.Room -> item(key = "pinned-room-${p.id}") {
+                    val room = p.room
+                    Box(Modifier.channelMenuTarget(menu, ChannelMenuTarget.Room(room))) {
+                        VoiceRoomRow(room, ui.voice, ui.nicknameOf, actions.voice, canManage(room), open.onManageRoom, lockNote = (room.access ?: categoryOf[room.categoryId]?.access)?.let { lockedNote(server, it) }, selfId = ui.selfId)
+                    }
+                }
+            }
+        }
+        val tree = categoryTree(server, chats, rooms)
+        for (group in withoutPinned(tree, pinned.mapTo(HashSet()) { it.id })) {
             val category = group.category
             val collapsed = category != null && category.id in ui.collapsedCategories
+            // Delete category is offered only for one that holds nothing (pinned items still count: they are in it).
+            val holdsNothing = tree.firstOrNull { it.category?.id == category?.id }?.let { it.chats.isEmpty() && it.rooms.isEmpty() } ?: true
             if (category != null) item(key = "category-${category.id}") {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Forge.rowShape).clickable(role = Role.Button) { actions.onToggleCategory(category.id) }
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(Forge.rowShape).channelMenuTarget(menu, ChannelMenuTarget.Category(category, holdsNothing))
+                        .clickable(role = Role.Button) { actions.onToggleCategory(category.id) }
                         .padding(start = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -232,13 +294,20 @@ private fun LazyListScope.channelItems(server: Space, ui: ChatsUi, actions: Chat
             }
             if (collapsed) continue
             items(group.chats, key = { it.id }) { chat ->
-                ChannelRow(chat, ui, actions, lockNote = (chat.access ?: category?.access)?.let { lockedNote(server, it) })
+                Box(Modifier.channelMenuTarget(menu, ChannelMenuTarget.Channel(chat))) {
+                    ChannelRow(chat, ui, actions, lockNote = (chat.access ?: category?.access)?.let { lockedNote(server, it) })
+                }
             }
             items(group.rooms, key = { "room-${it.id}" }) { room ->
-                VoiceRoomRow(room, ui.voice, ui.nicknameOf, actions.voice, canManage(room), open.onManageRoom, lockNote = (room.access ?: category?.access)?.let { lockedNote(server, it) }, selfId = ui.selfId)
+                Box(Modifier.channelMenuTarget(menu, ChannelMenuTarget.Room(room))) {
+                    VoiceRoomRow(room, ui.voice, ui.nicknameOf, actions.voice, canManage(room), open.onManageRoom, lockNote = (room.access ?: category?.access)?.let { lockedNote(server, it) }, selfId = ui.selfId)
+                }
             }
         }
-        if (ui.voice.supported && canCreate) item(key = "new-room") { NewVoiceRoomButton { open.onNewRoom(server) } }
+        // Item 1: one way in, the New channel dialog (Text channel first), in the last category, the one it sits under.
+        if (canCreate) item(key = "new-channel") {
+            NewChannelLink { open.onNewChat(server, server.categories.maxByOrNull { it.position }?.id) }
+        }
         return
     }
     // Before servers (protocol 2, device mode): Channels, Private chats, Voice.

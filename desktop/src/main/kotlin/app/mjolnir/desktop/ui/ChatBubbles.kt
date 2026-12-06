@@ -84,6 +84,13 @@ interface ChatMediaSource {
     suspend fun file(att: Attachment): File
     /** A video's file, as [file], reporting (bytes so far, total) while it downloads. */
     suspend fun video(att: Attachment, onProgress: (Long, Long) -> Unit): File = file(att)
+    /**
+     * Where a player streams the video [att] from as it plays, by byte range (the local server over the cache), so it
+     * starts without the whole file; null: no streaming here, [video] downloads it first.
+     */
+    fun streamUrl(att: Attachment): String? = null
+    /** A video's poster frame (bigger than its thumbnail), shown before it plays; null when it has none. */
+    suspend fun poster(att: Attachment): File? = null
     /** Keeps [fileId] in the cache while a bubble shows it; matched by [unpin]. */
     fun pin(fileId: String) {}
     fun unpin(fileId: String) {}

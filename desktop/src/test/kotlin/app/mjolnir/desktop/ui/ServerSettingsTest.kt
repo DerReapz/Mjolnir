@@ -153,11 +153,12 @@ class ServerSettingsTest {
         onNodeWithText(Messages.NEW_CHAT_PC).assertDoesNotExist()
         onNodeWithText(Messages.LEAVE_SERVER).assertExists() // the menu is open
         space = server(setOf(Permission.CREATE_INVITES, Permission.MANAGE_CHANNELS))
-        onAllNodesWithText(Messages.NEW_VOICE_CHANNEL).assertCountEquals(2) // the menu's, and the list's link
+        onAllNodesWithText(Messages.NEW_VOICE_CHANNEL).assertCountEquals(1) // the menu's; the list's link is New channel now (item 1)
+        onNodeWithText(Messages.NEW_CHANNEL).assertExists()
         onNodeWithText(Messages.NEW_CHAT_PC).assertDoesNotExist()
         onNodeWithText(Messages.NEW_TEXT_CHANNEL).performClick()
         // New channel: Text channel | Voice channel, who will see it, a name. No Chat choice.
-        onNodeWithText(Messages.NEW_CHANNEL).assertExists()
+        onAllNodesWithText(Messages.NEW_CHANNEL).assertCountEquals(2) // the dialog's title over the list's link
         onNodeWithText(Messages.CHANNEL_NAME).assertExists()
         onNodeWithText(Messages.TEXT_CHANNEL).assertExists()
         onNodeWithText("Chat").assertDoesNotExist()
@@ -168,7 +169,7 @@ class ServerSettingsTest {
         // The menu's New voice channel opens the same dialog on Voice channel.
         onNodeWithContentDescription(Messages.SERVER_MENU).performClick()
         onAllNodesWithText(Messages.NEW_VOICE_CHANNEL).onLast().performClick()
-        onNodeWithText(Messages.NEW_CHANNEL).assertExists()
+        onAllNodesWithText(Messages.NEW_CHANNEL).assertCountEquals(2)
         onNode(hasSetTextAction()).performTextInput("Lounge 2")
         onNodeWithText("Create").performClick()
         assertEquals(listOf("text games", "voice s1 Lounge 2"), made)

@@ -72,6 +72,18 @@ class CatchServiceTest {
         assertEquals(Presence(true, 5L), chats.presence.value["ph"])
         job.cancel(); dir.deleteRecursively()
     }
+    // personal pins: every event reaches the PinsController (PinsChanged from another device, deletions, reconnects)
+    @Test fun pinsEventsReachThePinsController() = runTest {
+        val api = FakeRelayApi()
+        val pins = PinsController({ api }, this)
+        val svc = CatchService(api, InboxDrainer(api, MemorySeen()) {}, {}, {}, onPinsEvent = pins::onEvent)
+        val job = launch { svc.run() }; runCurrent()
+        api.events.emit(RelayEvent.PinsChanged("s1", listOf("c2", "v1"))); runCurrent()
+        assertEquals(listOf("c2", "v1"), pins.pinsOf("s1"))
+        api.events.emit(RelayEvent.ChatDeleted("c2")); runCurrent()
+        assertEquals(listOf("v1"), pins.pinsOf("s1"))
+        job.cancel()
+    }
     // R15: a rejected token ends run() with UNAUTHORIZED so Main can re-register
     @Test fun unauthorizedFromEventsPropagates() = runTest {
         val fake = FakeRelayApi()

@@ -4,6 +4,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import app.mjolnir.client.ChatController
 import app.mjolnir.client.ChatMediaCache
+import app.mjolnir.client.ChatMediaServer
+import app.mjolnir.client.PinsController
 import app.mjolnir.client.ChatOutbox
 import app.mjolnir.client.uniqueTarget
 import app.mjolnir.desktop.media.DesktopVideoThumbnailer
@@ -300,7 +302,43 @@ class AppController(
     )
 
     /** Chat photos, GIFs and files fetched from the relay: an LRU cache in the app data folder `chat-media/`. */
-    private val chatMedia = ChatMediaCache(File(dataDir, "chat-media"))
+    private val chatMedia = ChatMediaCache(File(dataDir, "chat-media")).also { it.setCapBytes(_config.value.clipCacheBytes) }
+
+    private val _clipCacheBytes = MutableStateFlow(_config.value.clipCacheBytes)
+    /** Settings → Keep recent clips: the cache's cap, saved in the config and applied at start-up. */
+    val clipCacheBytes: StateFlow<Long> = _clipCacheBytes.asStateFlow()
+
+    /** Keep recent clips changed: saved, and the cache trims to it at once. */
+    fun setClipCacheBytes(bytes: Long) {
+        writeConfig { it.copy(clipCacheBytes = bytes) }
+        chatMedia.setCapBytes(bytes)
+        _clipCacheBytes.value = bytes
+    }
+
+    /** The cache's cap in force (what [setClipCacheBytes] last applied). */
+    fun chatMediaCapBytes(): Long = chatMedia.capBytes
+
+    /** What the cache holds now ("Using 300 MB"). */
+    fun chatMediaUsedBytes(): Long = chatMedia.totalBytes()
+
+    /** Settings' *Clear clips*: empties the media cache (what is playing or shown is kept). */
+    fun clearChatMedia() = chatMedia.clear()
+
+    /** Plays chat clips to the player as they stream ([ChatMediaServer]): 127.0.0.1 only, made on first use, closed in [shutdown]. */
+    private val mediaServerLock = Any()
+    private var mediaServer: ChatMediaServer? = null
+    private fun mediaServer(): ChatMediaServer = synchronized(mediaServerLock) { mediaServer ?: ChatMediaServer(chatMedia, ::api).also { mediaServer = it } }
+
+    /** This person's pins in each server (the channel column's "Pinned" group), fed every relay event. */
+    val pins = PinsController(::api, scope)
+
+    /** *Pin to top* of channel or voice channel [itemId] in [spaceId]; a refusal shows as the server notice. */
+    fun pin(spaceId: String, itemId: String): Job = scope.launch { try { pins.pin(spaceId, itemId) } catch (e: RelayException) { spaces.report(e) } }
+
+    fun unpin(spaceId: String, itemId: String): Job = scope.launch { try { pins.unpin(spaceId, itemId) } catch (e: RelayException) { spaces.report(e) } }
+
+    /** Reads this person's pins in [spaceId] (its column is on screen). */
+    fun refreshPins(spaceId: String): Job = scope.launch { pins.refresh(spaceId) }
 
     /**
      * The chats of this device's spaces; their cache lives in the app data folder `chats/`, sends with files queue in
@@ -487,7 +525,11 @@ class AppController(
     /** A member adds their friends [people] to group DM [chatId]. */
     fun addToGroupDm(chatId: String, people: List<Peer>): Job = friendsCall { people.forEach { chats.addGroupDmMember(chatId, it.deviceId) } }
 
-    fun createVoiceRoom(spaceId: String, name: String) = voiceCall { voice.createRoom(spaceId, name) }
+    /** Makes a voice channel; from the New channel dialog of a category ([categoryId]) it then moves into that category. */
+    fun createVoiceRoom(spaceId: String, name: String, categoryId: String? = null) = voiceCall {
+        val made = voice.createRoom(spaceId, name)
+        if (categoryId != null && made.categoryId != categoryId) spaces.placeRoom(made.id, categoryId = categoryId)
+    }
     fun renameVoiceRoom(id: String, name: String) = voiceCall { voice.renameRoom(id, name) }
     fun deleteVoiceRoom(id: String) = voiceCall { voice.deleteRoom(id) }
 
@@ -509,6 +551,8 @@ class AppController(
         override suspend fun thumbnail(att: Attachment): File? = chatMedia.thumbnail(att, relay())
         override suspend fun file(att: Attachment): File = chatMedia.get(att, relay())
         override suspend fun video(att: Attachment, onProgress: (Long, Long) -> Unit): File = chatMedia.get(att, relay(), onProgress)
+        override fun streamUrl(att: Attachment): String? = try { mediaServer().url(att) } catch (_: Exception) { null }
+        override suspend fun poster(att: Attachment): File? = chatMedia.poster(att, relay())
         override fun pin(fileId: String) = chatMedia.pin(fileId)
         override fun unpin(fileId: String) = chatMedia.unpin(fileId)
         override val connects: StateFlow<Int> get() = chats.connects
@@ -681,6 +725,7 @@ class AppController(
     /** Forgets the chats here; [keepQueue] keeps the queued sends (a forced sign-out, ruling R-F-A1). */
     private fun clearChats(keepQueue: Boolean = false) {
         chats.clear(keepQueue)
+        pins.clear()
         friends.clear()
         calls.clear()
         deletePlayerCopies(playerCopies)
@@ -926,6 +971,7 @@ class AppController(
                     onVoiceEvent = voice::onEvent,
                     onFriendsEvent = friends::onEvent,
                     onCallEvent = ::onCallEvent,
+                    onPinsEvent = pins::onEvent,
                     onSpaceDeleted = { onSpaceDeleted(it.space) },
                     onGuestRoomEvent = ::onGuestRoomEvent,
                     onUpdateAvailable = updater::onUpdateAvailable,
@@ -1585,6 +1631,7 @@ class AppController(
         audioPool.shutdown()
         if (!audioPool.awaitTermination(SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) audioPool.shutdownNow()
         synchronized(clientLock) { (client as? AutoCloseable)?.close(); client = null }
+        synchronized(mediaServerLock) { mediaServer?.close(); mediaServer = null }
         scope.coroutineContext[Job]?.cancel()
     }
 }
