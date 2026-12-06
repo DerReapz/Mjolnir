@@ -2294,7 +2294,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
     }
 
     /**
-     * Stamps the files of [attachments] (and their thumbnails) onto message [messageId] and returns the attachments as
+     * Stamps the files of [attachments] (and their thumbnails and poster frames) onto message [messageId] and returns the attachments as
      * stored: name length, size and mime come from the file rows, not the client. Every file must be a complete, unsent
      * upload of [ownerId] not yet attached anywhere, used once; throws [AttachmentsRejected] otherwise (or when one is
      * larger than [maxFileBytes]). Call inside a transaction.
@@ -2315,6 +2315,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         val stored = attachments.map { a ->
             val file = claim(a.fileId)
             a.thumbFileId?.let { claim(it) }
+            a.posterFileId?.let { claim(it) } // stamped like the thumbnail: seen with the clip, freed with it
             // A media's shape and length come from the sender: out-of-range values are dropped, never the message (ruling CV-R1).
             val sized = a.width in 1..Limits.MAX_MEDIA_SIDE_PX && a.height in 1..Limits.MAX_MEDIA_SIDE_PX
             a.copy(

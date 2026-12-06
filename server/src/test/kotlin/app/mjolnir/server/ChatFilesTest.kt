@@ -267,6 +267,71 @@ class ChatFilesTest {
         })
     }
 
+    /** Uploads a 10-byte clip and its poster frame, returns the attachment describing them. */
+    private suspend fun RelayTestScope.clipWithPoster(d: RegisterResponse): Attachment {
+        val f = upload(d, "clip.mp4", ByteArray(10) { 3 }, "video/mp4")
+        val p = upload(d, "poster.jpg", ByteArray(4) { 9 }, "image/jpeg")
+        return Attachment(f.id, AttachmentKind.VIDEO, "clip.mp4", 10, "video/mp4", 640, 360, 5_000, posterFileId = p.id)
+    }
+
+    @Test fun posterFrameTravelsWithTheClip() = relayTest {
+        val k = cast()
+        val clip = clipWithPoster(k.owner)
+        val poster = clip.posterFileId!!
+        // Before it is sent only its uploader sees it.
+        assertEquals(HttpStatusCode.NotFound, fetch(k.member, poster).status)
+        val sent = postOk(k.owner, k.chat.id, null, clip).attachments.single()
+        assertEquals(poster, sent.posterFileId)
+        assertEquals(poster, sync(k.member, k.chat.id).messages.single { it.attachments.isNotEmpty() }.attachments.single().posterFileId)
+        // Exactly who can see the clip can see its poster.
+        for (d in listOf(k.owner, k.member, k.admin)) {
+            val r = fetch(d, poster)
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertContentEquals(ByteArray(4) { 9 }, r.body<ByteArray>())
+        }
+        for (d in listOf(k.outsider, register("Stranger"))) assertEquals(HttpStatusCode.NotFound, fetch(d, poster).status)
+        // It survives the purges, and goes with its message.
+        clock.now += 8 * 86_400_000L
+        purge(deps)
+        assertTrue(blobExists(poster))
+        val msgId = sync(k.owner, k.chat.id).messages.single { it.attachments.isNotEmpty() }.id
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${k.chat.id}/messages/$msgId") { bearerAuth(k.owner.token) }.status)
+        assertFalse(blobExists(poster))
+        assertEquals(HttpStatusCode.NotFound, fetch(k.owner, poster).status)
+    }
+
+    @Test fun posterFrameFollowsLocksAndChatDeletion() = relayTest {
+        val a = register("A"); val b = register("B"); val c = register("C")
+        val sid = spaceOf(a, b, c)
+        val channel = newChannelIn(a, sid, "clips")
+        val clip = clipWithPoster(b)
+        postOk(b, channel.id, null, clip)
+        assertEquals(HttpStatusCode.OK, fetch(c, clip.posterFileId!!).status)
+        val crew = newRole(a, sid, "Crew")
+        grant(a, sid, b, crew.id)
+        lock(a, "chats", channel.id, roleIds = listOf(crew.id))
+        assertEquals(HttpStatusCode.NotFound, fetch(c, clip.posterFileId!!).status)
+        assertEquals(HttpStatusCode.OK, fetch(b, clip.posterFileId!!).status)
+        assertEquals(HttpStatusCode.NoContent, client.delete("/v1/chats/${channel.id}") { bearerAuth(a.token) }.status)
+        assertFalse(blobExists(clip.posterFileId!!))
+        assertFalse(blobExists(clip.fileId))
+    }
+
+    @Test fun posterFrameMustBeTheSendersOwnUnusedFile() = relayTest {
+        val k = cast()
+        val mine = clipWithPoster(k.owner)
+        val theirs = clipWithPoster(k.member)
+        assertEquals(HttpStatusCode.BadRequest, postWith(k.owner, k.chat.id, null, mine.copy(posterFileId = theirs.posterFileId)).status)
+        assertEquals(HttpStatusCode.BadRequest, postWith(k.owner, k.chat.id, null, mine.copy(posterFileId = mine.fileId)).status)
+        assertEquals(HttpStatusCode.BadRequest, postWith(k.owner, k.chat.id, null, mine.copy(thumbFileId = mine.posterFileId)).status)
+        assertEquals(HttpStatusCode.BadRequest, postWith(k.owner, k.chat.id, null, mine.copy(posterFileId = "nope")).status)
+        postOk(k.owner, k.chat.id, null, mine)
+        val again = upload(k.owner, "c2.mp4", ByteArray(10), "video/mp4")
+        assertEquals(HttpStatusCode.BadRequest, postWith(k.owner, k.chat.id, null, Attachment(again.id, AttachmentKind.VIDEO, "c2.mp4", 10, "video/mp4", posterFileId = mine.posterFileId)).status)
+        // An attachment without one posts as before.
+        assertNull(postOk(k.owner, k.chat.id, null, Attachment(again.id, AttachmentKind.VIDEO, "c2.mp4", 10, "video/mp4")).attachments.single().posterFileId)
+    }
+
     @Test fun twentyAttachmentsAccepted() = relayTest {
         val k = cast()
         val atts = (1..Limits.MAX_ATTACHMENTS_PER_MESSAGE).map {

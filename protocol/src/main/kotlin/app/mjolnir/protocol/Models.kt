@@ -325,7 +325,10 @@ object CallEndReason {
 /** `POST /v1/chats/{id}/call` (and `/call/accept`): the call's voice room, joined through `/v1/voice/{roomId}`. */
 @Serializable data class CallResponse(val roomId: String)
 @Serializable enum class AttachmentKind { IMAGE, GIF, VIDEO, FILE }
-/** A file attached to a chat message: [fileId] (and [thumbFileId]) name relay files downloadable by the chat's members. */
+/**
+ * A file attached to a chat message: [fileId] (and [thumbFileId], [posterFileId]) name relay files downloadable by the
+ * chat's members.
+ */
 @Serializable data class Attachment(
     val fileId: String,
     val kind: AttachmentKind,
@@ -338,6 +341,11 @@ object CallEndReason {
     val thumbFileId: String? = null,
     /** Path inside a sent folder (top folder first); null for a single file. */
     val relativePath: String? = null,
+    /**
+     * A video's poster frame: a small JPEG made on the sender's device and uploaded as its own file in the same send, so a
+     * chat shows it before the clip plays. Seen by exactly who sees the clip, deleted with it. Null from older apps.
+     */
+    val posterFileId: String? = null,
 )
 @Serializable data class ChatMessage(
     val id: String,
