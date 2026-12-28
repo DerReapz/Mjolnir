@@ -28,6 +28,12 @@ class ShareMenuTest {
         assertFalse("RunAs" in script(shareMenuCommand(true, mayAsk = false, dir = File("d"), installDir = File("i"), version = "1.0.7")))
     }
 
+    // Test-Path Cert:\\… quietly says no when PowerShell can't load its certificate module (PowerShell 7's module path inherited).
+    @Test fun looksForTheCertificateWithoutThePowerShellDrive() {
+        val s = script(shareMenuCommand(true, mayAsk = false, dir = File("d"), installDir = File("i"), version = "1.0.7"))
+        assertFalse("Cert:" in s); assertContains(s, "X509Store")
+    }
+
     @Test fun removesThePackage() {
         val s = script(shareMenuCommand(false, mayAsk = true, dir = File("d"), installDir = File("i"), version = "1.0.7"))
         assertContains(s, "Remove-AppxPackage"); assertFalse("RunAs" in s)

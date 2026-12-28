@@ -18,10 +18,10 @@ class ShareMenuWindowsTest {
         if (on) assertEquals(ShareMenuResult.OK, set(true, mayAsk = false))
     }
 
-    /** As [runProcess], but what PowerShell said (why it failed) lands in the test's output. */
+    /** As [runProcess], but what PowerShell said (why it failed) lands in a file that run.ps1 prints. */
     private fun runAndPrint(command: List<String>): Int {
         val p = ProcessBuilder(command).redirectErrorStream(true).start()
-        File(System.getenv("RUNNER_TEMP"), "share-menu.log").appendText(p.inputStream.readBytes().decodeToString() + "\n")
-        return p.waitFor().also { println("exit $it") }
+        val said = p.inputStream.readBytes().decodeToString().trim()
+        return p.waitFor().also { File(System.getenv("RUNNER_TEMP"), "share-menu.log").appendText("exit $it $said\n") }
     }
 }

@@ -18,8 +18,10 @@ function Save-Screen([string] $name) {
 function Set-ShareMenu([string] $on) {
     $env:MJOLNIR_SHARE_TEST_APP = $app; $env:MJOLNIR_SHARE_TEST_ON = $on
     Remove-Item "$tmp\share-menu.log" -ErrorAction Ignore
-    try { Invoke-Tool "$root\gradlew.bat" -p $root :desktop:test --tests '*ShareMenuWindowsTest*' --rerun }
+    # --no-daemon: on ARM, a running Gradle daemon doesn't take over these variables and the test would be skipped.
+    try { Invoke-Tool "$root\gradlew.bat" --no-daemon -p $root :desktop:test --tests '*ShareMenuWindowsTest*' --rerun }
     finally { "PowerShell said: $(Get-Content -Raw "$tmp\share-menu.log" -ErrorAction Ignore)" | Out-Host }
+    if (-not (Test-Path "$tmp\share-menu.log")) { throw 'The test did not run' }
 }
 
 # Windows PowerShell, as the app uses: PowerShell 7 can't be relied on to list packages.

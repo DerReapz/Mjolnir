@@ -35,7 +35,9 @@ internal fun shareMenuCommand(enabled: Boolean, mayAsk: Boolean, dir: File, inst
     val body = if (!enabled) remove else """
         |${'$'}cer = ${quoted(File(dir, "Mjolnir.cer"))}
         |${'$'}id = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 ${'$'}cer).Thumbprint
-        |if (-not (Test-Path "Cert:\LocalMachine\TrustedPeople\${'$'}id")) {
+        |${'$'}store = New-Object System.Security.Cryptography.X509Certificates.X509Store 'TrustedPeople', 'LocalMachine'
+        |${'$'}store.Open('ReadOnly')
+        |if (-not ${'$'}store.Certificates.Find('FindByThumbprint', ${'$'}id, ${'$'}false).Count) {
         |${trust}
         |}
         |${if (mayAsk) remove else ""}
