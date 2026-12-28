@@ -9,6 +9,8 @@ import app.mjolnir.client.Updater
 import app.mjolnir.protocol.RelayEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,21 +111,25 @@ class UpdateFlow(
      * The user asked to check now (Settings). Unlike the start check it ignores [StartCheckGate]; a found update also
      * raises the usual banner through the updater's state.
      */
-    fun checkNow(): Job = scope.launch {
-        // One check at a time, however close together the taps: the flag is taken atomically and always given back.
-        if (!checking.compareAndSet(false, true)) return@launch
-        val before = _lastCheck.value
-        try {
-            _lastCheck.value = Messages.CHECKING_FOR_UPDATES
-            _lastCheck.value = when (val r = updater.checkNow()) {
-                is CheckResult.Available -> Messages.updateAvailable(r.version)
-                CheckResult.UpToDate -> Messages.upToDate(appVersion)
-                CheckResult.Failed -> Messages.CHECK_FAILED
+    @OptIn(ExperimentalCoroutinesApi::class) // CoroutineStart.ATOMIC
+    fun checkNow(): Job {
+        // One check at a time, however close together the taps: the flag is taken at the tap, not once its coroutine gets
+        // a thread. ATOMIC: a job cancelled before it began still runs to its first suspension, so the flag is always given back.
+        if (!checking.compareAndSet(false, true)) return Job().apply { complete() }
+        return scope.launch(start = CoroutineStart.ATOMIC) {
+            val before = _lastCheck.value
+            try {
+                _lastCheck.value = Messages.CHECKING_FOR_UPDATES
+                _lastCheck.value = when (val r = updater.checkNow()) {
+                    is CheckResult.Available -> Messages.updateAvailable(r.version)
+                    CheckResult.UpToDate -> Messages.upToDate(appVersion)
+                    CheckResult.Failed -> Messages.CHECK_FAILED
+                }
+            } finally {
+                // Cancelled midway: not left on Checking…, which would read as a check still running.
+                _lastCheck.compareAndSet(Messages.CHECKING_FOR_UPDATES, before)
+                checking.set(false)
             }
-        } finally {
-            // Cancelled midway: not left on Checking…, which would read as a check still running.
-            _lastCheck.compareAndSet(Messages.CHECKING_FOR_UPDATES, before)
-            checking.set(false)
         }
     }
 

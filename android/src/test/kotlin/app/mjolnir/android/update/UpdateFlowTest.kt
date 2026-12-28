@@ -368,6 +368,36 @@ class UpdateFlowTest {
         assertEquals(2, latest.get())
     }
 
+    // M3: a tap made while a check runs is ignored even when its coroutine only gets a thread after that check is done
+    @Test fun aTapDuringACheckIsIgnoredHoweverLateItRuns() {
+        val latest = java.util.concurrent.atomic.AtomicInteger()
+        val client = HttpClient(MockEngine) {
+            installMjolnirDefaults()
+            engine {
+                addHandler { req ->
+                    if (req.url.encodedPath.endsWith("/releases/latest")) latest.incrementAndGet()
+                    respondError(HttpStatusCode.InternalServerError)
+                }
+            }
+        }
+        val held = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        val slow = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { held.put(block) }
+        }
+        val updater = Updater(client, Platform.ANDROID_APK, "1.0.5", File(temp.root, "updates"), scope)
+        val flow = UpdateFlow(updater, FakeInstall().installer, CoroutineScope(SupervisorJob() + slow), MutableStateFlow(true), "1.0.5")
+        val before = held.size // the flow's own collectors
+        val first = flow.checkNow()
+        val second = flow.checkNow()
+        val queued = List(held.size) { held.take() }
+        val late = queued.drop(before + 1)
+        queued.take(before + 1).forEach { it.run() }
+        while (!first.isCompleted) held.poll(5, java.util.concurrent.TimeUnit.SECONDS)?.run() ?: error("the first check never finished")
+        late.forEach { it.run() }
+        while (!second.isCompleted) held.poll(5, java.util.concurrent.TimeUnit.SECONDS)?.run() ?: error("the second tap never finished")
+        assertEquals(1, latest.get())
+    }
+
     // M3: a check that is cancelled midway doesn't leave "Checking…" behind, blocking every later tap
     @Test fun aCancelledCheckDoesNotBlockTheNextTap() {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
