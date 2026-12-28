@@ -253,3 +253,12 @@ Needs a phone and another paired device, and a server where you may create invit
 - **Letting go:** hold the hammer and let go without moving: `Not sent. Swipe up or tap Send.` shows and nothing is sent. Slide the finger sideways off the hammer first: it stays armed until you lift.
 - **Small phone:** the *Send* button is whole on screen, with at least one tray row above the hammer.
 - **Invite link (PC and phone):** *Create link* shows the whole `https://…/i/…` link, wrapped if long; *Copy* reads *Copied* for a moment and pastes that exact link. Each link in the list below has its own *Copy*.
+
+## Large files and the offline queue
+
+Needs a relay with `MJOLNIR_MAX_STORAGE_MB` and `MJOLNIR_MAX_FILE_MB` raised (e.g. both `20480`) and `MJOLNIR_QUEUE_DAYS: "0"`.
+
+- **Over 100 MB:** send a video over 100 MB from the phone to the PC and back. Both arrive and open. The phone copies a shared file into its own storage first, so it needs that much free space.
+- **The apps follow the relay's limit:** set `MJOLNIR_MAX_FILE_MB` to `50`, redeploy and reopen the apps: a 60 MB file is refused with `(max 50 MB)`.
+- **Offline PC:** quit Mjolnir on the PC, send it a photo and a link, restart the relay, then start Mjolnir: both arrive.
+- **A download doesn't hold up the PC:** while the PC receives a file of several GB, call it from another account: it rings at once, and chat messages appear.

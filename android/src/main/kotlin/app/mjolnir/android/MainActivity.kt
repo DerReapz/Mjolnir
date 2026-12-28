@@ -216,7 +216,7 @@ class MainActivity : ComponentActivity() {
     private val voiceVm: VoiceViewModel by viewModels { factory }
     private val accountVm: AccountViewModel by viewModels { factory }
     private val friendsVm: FriendsViewModel by viewModels { factory }
-    private val importer by lazy { UriImporter(applicationContext, container.outboxDir) } // never captures the Activity
+    private val importer by lazy { UriImporter(applicationContext, container.outboxDir, container::maxFileBytes) } // never captures the Activity
 
     private var requested by mutableStateOf<NavRequest?>(null)
 

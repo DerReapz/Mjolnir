@@ -50,13 +50,13 @@ data class SendState(
 
     /**
      * Files become one upload each (relativePath = name); folders are walked. Duplicates (same path) are skipped,
-     * files over MAX_FILE_BYTES are left out, and a folder over MAX_FILES_PER_SEND files is refused whole.
+     * files over the relay's limit are left out, and a folder over MAX_FILES_PER_SEND files is refused whole.
      * Does disk I/O: the UI calls [scanFiles] off the UI thread and then [withScanned].
      */
     fun withFiles(added: List<File>): SendState = withScanned(scanFiles(added))
 
-    /** Merges the result of [scanFiles] (no I/O). */
-    fun withScanned(scan: List<ScannedItem>): SendState {
+    /** Merges the result of [scanFiles] (no I/O). [maxFileBytes]: the relay's per-file limit; null while unknown (the relay decides). */
+    fun withScanned(scan: List<ScannedItem>, maxFileBytes: Long? = Limits.MAX_FILE_BYTES): SendState {
         val known = files.mapTo(HashSet()) { it.path }
         val result = files.toMutableList()
         var leftOut = 0
@@ -65,14 +65,14 @@ data class SendState(
             if (item.refusal != null) { notice = item.refusal; continue }
             for (u in item.uploads) {
                 if (u.path in known) continue
-                if (u.sizeBytes > Limits.MAX_FILE_BYTES) { leftOut++; continue }
+                if (maxFileBytes != null && u.sizeBytes > maxFileBytes) { leftOut++; continue }
                 known += u.path
                 result += u
             }
         }
-        if (leftOut > 0) {
+        if (leftOut > 0 && maxFileBytes != null) {
             val single = scan.singleOrNull()
-            notice = if (single != null && single.isFile) Messages.tooBig(single.name) else Messages.leftOut(leftOut)
+            notice = if (single != null && single.isFile) Messages.tooBig(single.name, maxFileBytes) else Messages.leftOut(leftOut, maxFileBytes)
         }
         val added = result.drop(files.size).mapTo(HashSet()) { uploadUnitKey(it) }
         return copy(files = result, selected = selected + added, notice = notice)

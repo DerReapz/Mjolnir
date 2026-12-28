@@ -352,7 +352,12 @@ data class MergeResult(
 /** Unaccepted pairing and invite rows are kept this long past their expiry, then purged. */
 private const val STALE_PAIRING_MS = 86_400_000L
 
-class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
+class Store(
+    jdbcUrl: String,
+    dataDir: File? = dataDirOf(jdbcUrl),
+    /** How long a delivery waits for its device (`MJOLNIR_QUEUE_DAYS`); null: until it is received. */
+    private val deliveryTtlMs: Long? = Limits.DELIVERY_TTL_MS,
+) {
     private val conn: Connection = DriverManager.getConnection(jdbcUrl)
     /** Blob ids staged by the running transaction, and those released by commits awaiting [takeFreedBlobs]. */
     private val stagedBlobs = ArrayList<String>()
@@ -2668,11 +2673,14 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         return id
     }
 
+    /** Deliveries sent at or before this have expired. */
+    private fun deliveryCutoff(nowMs: Long): Long = deliveryTtlMs?.let { nowMs - it } ?: Long.MIN_VALUE
+
     /** Unexpired deliveries for [toId], oldest first, with their files. */
     @Synchronized
     fun inbox(toId: String, nowMs: Long): List<DeliveryRow> {
         val rows = conn.prepareStatement("SELECT * FROM deliveries WHERE to_id=? AND sent_at>? ORDER BY sent_at, rowid").use {
-            it.setString(1, toId); it.setLong(2, nowMs - Limits.DELIVERY_TTL_MS)
+            it.setString(1, toId); it.setLong(2, deliveryCutoff(nowMs))
             it.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(
@@ -2869,7 +2877,8 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
 
         val uploadCutoff = nowMs - Limits.INCOMPLETE_UPLOAD_TTL_MS
         val unsentCutoff = nowMs - Limits.UNSENT_FILE_TTL_MS
-        val deliveryCutoff = nowMs - Limits.DELIVERY_TTL_MS
+        val deliveryCutoff = deliveryCutoff(nowMs)
+        val tombstoneCutoff = nowMs - Limits.DELIVERY_TTL_MS
         val out = buildList {
             addAll(ids("SELECT id FROM uploads WHERE created_at<=?", uploadCutoff))
             addAll(ids("SELECT id FROM files WHERE delivery_id IS NULL AND acked_at IS NULL AND chat_message_id IS NULL AND created_at<=?", unsentCutoff))
@@ -2877,7 +2886,7 @@ class Store(jdbcUrl: String, dataDir: File? = dataDirOf(jdbcUrl)) {
         }
         exec("DELETE FROM uploads WHERE created_at<=?", uploadCutoff)
         exec("DELETE FROM files WHERE delivery_id IS NULL AND acked_at IS NULL AND chat_message_id IS NULL AND created_at<=?", unsentCutoff)
-        exec("DELETE FROM files WHERE acked_at IS NOT NULL AND acked_at<=?", deliveryCutoff) // blobs went on ack
+        exec("DELETE FROM files WHERE acked_at IS NOT NULL AND acked_at<=?", tombstoneCutoff) // blobs went on ack
         exec("DELETE FROM files WHERE delivery_id IN (SELECT id FROM deliveries WHERE sent_at<=?)", deliveryCutoff)
         exec("DELETE FROM deliveries WHERE sent_at<=?", deliveryCutoff)
         exec("DELETE FROM pairings WHERE state<>'ACCEPTED' AND expires_at<?", nowMs - STALE_PAIRING_MS)

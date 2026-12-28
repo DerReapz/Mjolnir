@@ -43,6 +43,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -349,6 +350,23 @@ class UpdatesTest {
         val gone = assertFailsWith<RelayException> { client.chats("gone") }
         assertEquals(RelayErrorKind.NOT_FOUND, gone.kind)
         assertEquals("That chat is no longer there.", Messages.chatError(gone))
+    }
+
+    @Test fun learnsTheRelaysFileLimit() = runTest {
+        suspend fun limitFrom(vararg headers: Pair<String, List<String>>): Long? {
+            val http = HttpClient(MockEngine) {
+                installMjolnirDefaults()
+                engine { addHandler { respond("[]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType to listOf("application/json"), *headers)) } }
+            }
+            val client = RelayClient(http, "http://relay.test", "1.0.5", token = { "t" })
+            assertNull(client.maxFileBytes.value)
+            client.chats("s1")
+            return client.maxFileBytes.value
+        }
+        val version = RELAY_VERSION_HEADER to listOf("1.0.3")
+        assertEquals(5_000_000_000_000L, limitFrom(version, app.mjolnir.protocol.MAX_FILE_BYTES_HEADER to listOf("5000000000000")))
+        assertEquals(app.mjolnir.protocol.Limits.MAX_FILE_BYTES, limitFrom(version)) // a relay from before the setting
+        assertNull(limitFrom()) // a proxy's own page says nothing
     }
 
     @Test fun errorsFromAnOlderRelaySayItNeedsUpdating() = runTest {

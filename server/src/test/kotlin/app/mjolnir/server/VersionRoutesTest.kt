@@ -2,6 +2,7 @@ package app.mjolnir.server
 
 import app.mjolnir.protocol.APP_VERSION_HEADER
 import app.mjolnir.protocol.DeviceKind
+import app.mjolnir.protocol.MAX_FILE_BYTES_HEADER
 import app.mjolnir.protocol.RELAY_VERSION_HEADER
 import app.mjolnir.protocol.RelayEvent
 import io.ktor.client.plugins.websocket.webSocket
@@ -27,6 +28,10 @@ class VersionRoutesTest {
         val r = client.get("/version")
         assertEquals("""{"version":"1.0.7","protocol":4}""", r.bodyAsText())
         assertEquals("1.0.7", r.headers[RELAY_VERSION_HEADER])
+    }
+
+    @Test fun everyResponseCarriesTheFileLimit() = relayTest(files = FileStorage(kotlin.io.path.createTempDirectory("v").toFile(), maxFileBytes = 123)) {
+        assertEquals("123", client.get("/version").headers[MAX_FILE_BYTES_HEADER])
     }
 
     @Test fun olderAppGetsUpdateAvailableOnConnect() = relayTest(version = "1.0.10") {

@@ -14,7 +14,12 @@ import java.io.File
 data class Imported(val items: List<TrayItem>, val notices: List<String>)
 
 /** Android-side glue for [importFile] and [importFolder]. Blocking: call it on an IO dispatcher. */
-class UriImporter(private val context: Context, private val outboxDir: File) {
+class UriImporter(
+    private val context: Context,
+    private val outboxDir: File,
+    /** The relay's per-file limit, null while unknown. */
+    private val maxFileBytes: () -> Long? = { null },
+) {
     private val resolver: ContentResolver get() = context.contentResolver
 
     fun importUris(uris: List<Uri>): Imported = importUris(uris, outboxDir, keepName = false)
@@ -41,7 +46,7 @@ class UriImporter(private val context: Context, private val outboxDir: File) {
             } catch (_: Exception) {
                 // Name and size are best effort; the copy below decides.
             }
-            val result = importFile(name, size, resolver.getType(uri), { resolver.openInputStream(uri) }, dir, keepName)
+            val result = importFile(name, size, resolver.getType(uri), { resolver.openInputStream(uri) }, dir, keepName, maxFileBytes())
             when (result) {
                 is ImportResult.Ok -> { items += result.item; result.notice?.let(notices::add) }
                 is ImportResult.Rejected -> notices += result.notice
@@ -56,7 +61,7 @@ class UriImporter(private val context: Context, private val outboxDir: File) {
         val name = root?.name ?: return Imported(emptyList(), listOf(app.mjolnir.client.Messages.unreadable("that folder")))
         val entries = mutableListOf<FolderEntry>()
         walk(root, name, 0, entries)
-        return when (val r = importFolder(name, entries)) {
+        return when (val r = importFolder(name, entries, maxFileBytes())) {
             is ImportResult.Ok -> Imported(listOf(r.item), listOfNotNull(r.notice))
             is ImportResult.Rejected -> Imported(emptyList(), listOf(r.notice))
         }

@@ -3,6 +3,9 @@ package app.mjolnir.desktop
 import app.mjolnir.client.InboxDrainer
 import app.mjolnir.client.RelayApi
 import app.mjolnir.protocol.RelayEvent
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 class CatchService(
     private val api: RelayApi,
@@ -11,7 +14,7 @@ class CatchService(
     private val onPeersChanged: suspend () -> Unit,
     /** Runs after every drain (e.g. to clean the staging folder). */
     private val afterDrain: suspend () -> Unit = {},
-    /** Runs after the drain that follows each (re)connect; should return quickly (launch long work elsewhere). */
+    /** Runs on each (re)connect, not waiting for its drain; should return quickly (launch long work elsewhere). */
     private val onConnected: suspend () -> Unit = {},
     /** True as soon as the events stream says it is connected, false when it drops or this service stops. */
     private val onConnectionChange: (Boolean) -> Unit = {},
@@ -40,20 +43,27 @@ class CatchService(
     /** Collects relay events until cancelled; RelayException(UNAUTHORIZED) and any drain failure propagate. */
     suspend fun run() {
         try {
-            collect()
+            coroutineScope {
+                // Downloads run beside the events: a huge file must not hold up a ringing call or the chats. One at a time;
+                // arrivals meanwhile ask for one more drain after it. A failed drain ends the events too.
+                val drains = Channel<Unit>(Channel.CONFLATED)
+                launch { for (request in drains) drain() }
+                collect { drains.trySend(Unit) }
+                drains.close()
+            }
         } finally {
             onConnectionChange(false)
         }
     }
 
-    private suspend fun collect() {
+    private suspend fun collect(requestDrain: () -> Unit) {
         api.events().collect { event ->
             onPinsEvent(event)
             when (event) {
                 // The calls first: the relay's replay of the calls going on follows the connect at once.
-                is RelayEvent.Connected -> { onCallEvent(event); onConnectionChange(true); drain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event); onFriendsEvent(event) }
+                is RelayEvent.Connected -> { onCallEvent(event); onConnectionChange(true); requestDrain(); onConnected(); onChatEvent(event); onVoiceEvent(event); onAccountEvent(event); onFriendsEvent(event) }
                 is RelayEvent.Disconnected -> onConnectionChange(false)
-                is RelayEvent.DeliveryArrived -> drain()
+                is RelayEvent.DeliveryArrived -> requestDrain()
                 is RelayEvent.PairRequested -> onPairRequest(event)
                 is RelayEvent.Paired -> onPeersChanged()
                 is RelayEvent.Unpaired -> { onUnpaired(event.deviceId); onPeersChanged() }

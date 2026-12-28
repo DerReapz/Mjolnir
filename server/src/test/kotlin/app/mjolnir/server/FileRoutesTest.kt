@@ -18,10 +18,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.runBlocking
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -63,6 +66,69 @@ class FileRoutesTest {
         val phone = register()
         assertEquals(HttpStatusCode.PayloadTooLarge, createUploadResponse(phone, "a.bin", "application/octet-stream", 11).status)
         assertEquals(HttpStatusCode.Created, createUploadResponse(phone, "a.bin", "application/octet-stream", 10).status)
+    }
+
+    /** The checksum is taken as the chunks arrive, so finishing a huge file never makes the last chunk time out re-reading it. */
+    @Test fun checksumIsTakenAsChunksArrive() = runBlocking {
+        val files = storage(); val bytes = ByteArray(20) { it.toByte() }
+        files.create("f", 20)
+        files.append("f", 0, ByteReadChannel(bytes.copyOfRange(0, 8)), 8)
+        // A chunk cut short is sent again and must not count twice.
+        assertFailsWith<IllegalArgumentException> { files.append("f", 8, ByteReadChannel(bytes.copyOfRange(8, 10)), 12) }
+        files.append("f", 8, ByteReadChannel(bytes.copyOfRange(8, 20)), 12)
+        java.io.File(files.dir, "f.part").writeBytes(ByteArray(20)) // shows whether the file is read back
+        assertEquals(sha256Hex(bytes), files.complete("f"))
+    }
+
+    @Test fun checksumSurvivesARelayRestart() = runBlocking {
+        val first = storage(); val bytes = ByteArray(20) { (it * 3).toByte() }
+        first.create("f", 20)
+        first.append("f", 0, ByteReadChannel(bytes.copyOfRange(0, 8)), 8)
+        val second = FileStorage(first.dir)
+        second.append("f", 8, ByteReadChannel(bytes.copyOfRange(8, 20)), 12)
+        assertEquals(sha256Hex(bytes), second.complete("f"))
+    }
+
+    @Test fun fileSizeSettingCanRaiseTheLimit() {
+        val mib = 1024L * 1024
+        assertEquals(100 * mib, maxFileBytesFrom(null))
+        assertEquals(100 * mib, maxFileBytesFrom("lots"))
+        assertEquals(10 * mib, maxFileBytesFrom("10"))
+        assertEquals(5_242_880 * mib, maxFileBytesFrom("5242880"))
+        assertTrue(maxFileBytesFrom(Long.MAX_VALUE.toString()) > 0)
+    }
+
+    @Test fun queueSetting() {
+        val day = 86_400_000L
+        assertEquals(7 * day, queueTtlMsFrom(null))
+        assertEquals(7 * day, queueTtlMsFrom("-1"))
+        assertEquals(30 * day, queueTtlMsFrom("30"))
+        assertEquals(null, queueTtlMsFrom("0"))
+    }
+
+    /** `MJOLNIR_QUEUE_DAYS=0`: a delivery waits for its device however long that is offline. */
+    @Test fun deliveriesCanWaitForever() = relayTest(store = Store("jdbc:sqlite::memory:", deliveryTtlMs = null)) {
+        val (pc, phone) = pairedPcAndPhone()
+        val ref = upload(phone, "a.bin", ByteArray(3))
+        sendFiles(phone, pc.deviceId, listOf(ref.id))
+        clock.now += 400L * 86_400_000
+        purge(deps)
+        assertEquals(listOf(ref.id), inbox(pc).single().files.map { it.id })
+        assertTrue(deps.files.file(ref.id).isFile)
+        // Its tombstone still goes after the usual time once received.
+        client.delete("/v1/inbox/${inbox(pc).single().id}") { bearerAuth(pc.token) }
+        clock.now += Limits.DELIVERY_TTL_MS
+        purge(deps)
+        assertEquals(0, store.rowCount("files"))
+    }
+
+    /** A send of several huge files takes hours; its first file must still be there when the last is up. */
+    @Test fun finishedFilesWaitForTheRestOfASlowSend() = relayTest {
+        val (pc, phone) = pairedPcAndPhone()
+        val ref = upload(phone, "a.bin", ByteArray(3))
+        clock.now += 12L * 3_600_000
+        purge(deps)
+        assertEquals(HttpStatusCode.Accepted, sendFiles(phone, pc.deviceId, listOf(ref.id)).status)
     }
 
     @Test fun fullRelayCountsOpenUploads() = relayTest(files = storage(maxTotalBytes = 10)) {
@@ -200,10 +266,10 @@ class FileRoutesTest {
         assertEquals(0, store.rowCount("uploads"))
     }
 
-    @Test fun unsentFilesArePurgedAfterAnHour() = relayTest {
+    @Test fun unsentFilesArePurgedAfterADay() = relayTest {
         val phone = register()
         val ref = upload(phone, "a.bin", ByteArray(3))
-        clock.now += 3_599_999
+        clock.now += 86_399_999
         purge(deps)
         assertTrue(deps.files.file(ref.id).exists())
         clock.now += 2

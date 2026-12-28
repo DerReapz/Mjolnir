@@ -858,6 +858,9 @@ class AppController(
         client
     }
 
+    /** The relay's per-file limit, null until it has answered. */
+    fun maxFileBytes(): Long? = (api() as? RelayClient)?.maxFileBytes?.value
+
     /**
      * An auth refusal from the relay client built for [url]: ignored once the relay address changed, so a late refusal
      * from the old relay can't revoke a session made on the new one.
@@ -1174,7 +1177,7 @@ class AppController(
         val guest = (guestRoom.state.value as? GuestRoomUi.Open)?.guest ?: return@launch
         val scan = withContext(Dispatchers.IO) { scanFiles(files) }
         // The queue's own rules (duplicates, size limit) apply, but to this send alone, not to what is queued on the Send tab.
-        val staged = SendState().withScanned(scan)
+        val staged = SendState().withScanned(scan, maxFileBytes())
         staged.notice?.let { notify(it) }
         if (staged.files.isEmpty()) return@launch
         val result = send(guest, emptyList(), staged.files)
@@ -1235,7 +1238,7 @@ class AppController(
         val scan = withContext(Dispatchers.IO) { scanFiles(paths) }
         updateSend { s ->
             val last = _config.value.lastPhoneId
-            (if (last != null) s.selectTarget(last, _config.value.lastSpaceId) else s).withScanned(scan)
+            (if (last != null) s.selectTarget(last, _config.value.lastSpaceId) else s).withScanned(scan, maxFileBytes())
         }
         openWindow(MainTab.SEND)
     }

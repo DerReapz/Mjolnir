@@ -6,6 +6,9 @@ const val APP_VERSION_HEADER = "Mjolnir-App-Version"
 /** Carried by every relay response. */
 const val RELAY_VERSION_HEADER = "Mjolnir-Relay-Version"
 
+/** Carried by every relay response: its per-file limit for a delivery, in bytes (`MJOLNIR_MAX_FILE_MB`). */
+const val MAX_FILE_BYTES_HEADER = "Mjolnir-Max-File-Bytes"
+
 /** Sent by every app request (sockets included); a relay with accounts answers 426 `update_required` without it. */
 const val PROTOCOL_HEADER = "Mjolnir-Protocol"
 
@@ -42,12 +45,15 @@ object Limits {
     const val CHAT_INVITE_TTL_MS = 7L * 24 * 60 * 60 * 1000
     const val ADMIN_SILENT_TAKEOVER_MS = 2_592_000_000L
     const val PAIRING_TTL_MS = 300_000L
+    /** How long a delivery waits for its device unless `MJOLNIR_QUEUE_DAYS` says otherwise. */
     const val DELIVERY_TTL_MS = 604_800_000L
     const val MAX_BODY_BYTES = 1_048_576L
     const val MAX_FILES_PER_SEND = 1000
+    /** The per-file limit unless `MJOLNIR_MAX_FILE_MB` says otherwise. */
     const val MAX_FILE_BYTES = 104_857_600L
     const val MAX_FILE_NAME_LENGTH = 200
-    const val UNSENT_FILE_TTL_MS = 3_600_000L
+    /** Uploaded but not sent yet: long enough for the rest of a send of huge files to finish uploading. */
+    const val UNSENT_FILE_TTL_MS = 86_400_000L
     const val UPLOAD_CHUNK_BYTES = 8_388_608L
     const val INCOMPLETE_UPLOAD_TTL_MS = 86_400_000L
     const val MAX_PATH_DEPTH = 16

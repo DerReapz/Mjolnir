@@ -458,6 +458,9 @@ class AppContainer(context: Context) {
     private var client: RelayClient? = null
     private var relayVersionJob: Job? = null
 
+    /** The relay's per-file limit, null until it has answered. */
+    fun maxFileBytes(): Long? = synchronized(clientLock) { client?.maxFileBytes?.value }
+
     /** Cached so calls never read config.json; rebuilt (old client closed) after [invalidateRelayClient]. */
     private fun currentClient(): RelayApi = synchronized(clientLock) {
         val existing = client

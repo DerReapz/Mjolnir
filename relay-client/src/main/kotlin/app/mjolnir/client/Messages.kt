@@ -29,7 +29,7 @@ object Messages {
     fun thrown(tabs: Int, files: Int, to: String, space: String? = null) = tagged("Thrown ${items(tabs, files)} to $to", space)
     fun notThrown(reason: String) = "Not thrown: $reason. Your tabs are still here."
     fun sent(tabs: Int, files: Int, to: String, space: String? = null) = tagged("Sent ${items(tabs, files)} to $to", space)
-    fun tooBig(name: String) = "$name is too big (max 100 MB)"
+    fun tooBig(name: String, maxBytes: Long) = "$name is too big (max ${size(maxBytes)})"
     fun unreadable(name: String) = "Couldn't read $name"
 
     // Settings → Keep recent clips (the chat media cache's cap).
@@ -65,7 +65,7 @@ object Messages {
     fun filesBack(reason: String) = "Not thrown: $reason. Your files are back in the tray."
     fun tooManyFiles(folder: String) = "$folder has too many files (max 1000)"
     fun emptyFolder(folder: String) = "$folder has no files"
-    fun leftOut(n: Int) = if (n == 1) "1 file over 100 MB was left out" else "$n files over 100 MB were left out"
+    fun leftOut(n: Int, maxBytes: Long) = if (n == 1) "1 file over ${size(maxBytes)} was left out" else "$n files over ${size(maxBytes)} were left out"
     fun notSent(reason: String) = "Not sent: $reason."
 
     // ---- The phone's Send tab ----

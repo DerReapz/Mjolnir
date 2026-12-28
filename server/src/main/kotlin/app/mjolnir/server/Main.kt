@@ -30,7 +30,7 @@ fun main(args: Array<String>) {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
     val db = System.getenv("MJOLNIR_DB") ?: "./mjolnir.db"
     val dataDir = File(db).absoluteFile.parentFile
-    val store = Store("jdbc:sqlite:$db")
+    val store = Store("jdbc:sqlite:$db", deliveryTtlMs = queueTtlMsFrom(System.getenv("MJOLNIR_QUEUE_DAYS")))
     val pepper = try {
         startupPepper(store, dataDir, System::getenv)
     } catch (e: IllegalStateException) {
@@ -41,13 +41,11 @@ fun main(args: Array<String>) {
     val pins = PinHasher(pepper)
     if (args.firstOrNull() == "--reset-pin") exitProcess(resetPinCommand(args.toList(), store, pins, ::println))
     val filesDir = System.getenv("MJOLNIR_FILES") ?: "./files"
-    val maxFileMb = System.getenv("MJOLNIR_MAX_FILE_MB")?.toLongOrNull() ?: 100L
     val maxStorageMb = System.getenv("MJOLNIR_MAX_STORAGE_MB")?.toLongOrNull() ?: 2048L
     val maxChatFileBytes = System.getenv("MJOLNIR_MAX_CHAT_FILE_MB")?.toLongOrNull()?.coerceAtLeast(1)?.let { it * MIB }
-    val maxFileBytes = (maxFileMb * MIB).coerceIn(0L, Limits.MAX_FILE_BYTES)
+    val maxFileBytes = maxFileBytesFrom(System.getenv("MJOLNIR_MAX_FILE_MB"))
     val files = FileStorage(
         dir = File(filesDir),
-        // The env var can only lower the protocol cap, never raise it.
         maxFileBytes = maxFileBytes,
         maxTotalBytes = maxStorageMb * MIB,
         maxUploadBytes = maxOf(maxFileBytes, maxChatFileBytes ?: 0L),
@@ -77,3 +75,16 @@ fun main(args: Array<String>) {
     val deps = RelayDeps(store = store, pins = pins, limits = limits, files = files, push = push, relayUpdates = relayUpdatesFrom(System::getenv))
     embeddedServer(Netty, port = port, host = "0.0.0.0") { relayModule(deps) }.start(wait = true)
 }
+
+/** The per-file limit from `MJOLNIR_MAX_FILE_MB`; 100 MB when unset or not a number. */
+internal fun maxFileBytesFrom(mb: String?): Long = (mb?.trim()?.toLongOrNull() ?: 100L).coerceIn(0L, Long.MAX_VALUE / MIB) * MIB
+
+/** How long the relay queues a delivery, from `MJOLNIR_QUEUE_DAYS`: 7 days when unset or invalid, null (no end) for 0. */
+internal fun queueTtlMsFrom(days: String?): Long? = when (val n = days?.trim()?.toLongOrNull()) {
+    null, !in 0L..MAX_QUEUE_DAYS -> Limits.DELIVERY_TTL_MS
+    0L -> null
+    else -> n * DAY_MS
+}
+
+private const val DAY_MS = 86_400_000L
+private const val MAX_QUEUE_DAYS = 36_500L

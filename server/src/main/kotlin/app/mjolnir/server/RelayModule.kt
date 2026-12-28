@@ -31,6 +31,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.pingPeriod
 import app.mjolnir.protocol.Limits
+import app.mjolnir.protocol.MAX_FILE_BYTES_HEADER
 import app.mjolnir.protocol.RELAY_VERSION_HEADER
 import app.mjolnir.protocol.PROTOCOL_VERSION
 import io.ktor.http.content.OutgoingContent
@@ -178,7 +179,10 @@ val RelayUpdateLimit = RateLimitName("relay-update")
 
 fun Application.relayModule(deps: RelayDeps) {
     install(ContentNegotiation) { json(MjolnirJson) }
-    intercept(ApplicationCallPipeline.Plugins) { call.response.headers.append(RELAY_VERSION_HEADER, deps.version) }
+    intercept(ApplicationCallPipeline.Plugins) {
+        call.response.headers.append(RELAY_VERSION_HEADER, deps.version)
+        call.response.headers.append(MAX_FILE_BYTES_HEADER, deps.files.maxFileBytes.toString())
+    }
     install(GuestGuard) { this.deps = deps }
     // Only the last X-Forwarded-For hop is added by our own proxy; earlier entries are whatever the client sent.
     install(XForwardedHeaders) { useLastProxy() }

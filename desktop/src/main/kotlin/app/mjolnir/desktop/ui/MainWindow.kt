@@ -166,7 +166,7 @@ fun MainWindow(c: AppController, tab: MainTab, onTab: (MainTab) -> Unit, onClose
         if (files.isEmpty()) return
         scope.launch {
             val scan = withContext(Dispatchers.IO) { scanFiles(files) }
-            c.updateSend { it.withScanned(scan) }
+            c.updateSend { it.withScanned(scan, c.maxFileBytes()) }
         }
     }
     fun addText(text: String) {

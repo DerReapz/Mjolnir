@@ -117,6 +117,8 @@ import io.ktor.client.request.HttpRequestPipeline
 import app.mjolnir.protocol.APP_VERSION_HEADER
 import app.mjolnir.protocol.PROTOCOL_HEADER
 import app.mjolnir.protocol.PROTOCOL_VERSION
+import app.mjolnir.protocol.Limits
+import app.mjolnir.protocol.MAX_FILE_BYTES_HEADER
 import app.mjolnir.protocol.RELAY_VERSION_HEADER
 import app.mjolnir.protocol.Versions
 import io.ktor.client.plugins.HttpSend
@@ -258,6 +260,14 @@ class RelayClient(
      */
     val relayVersion: StateFlow<String?> = _relayVersion.asStateFlow()
 
+    private val _maxFileBytes = MutableStateFlow<Long?>(null)
+
+    /**
+     * The relay's per-file limit for a delivery, from its latest response; [Limits.MAX_FILE_BYTES] for a relay from before
+     * it said so, null until the relay has answered (the relay then decides).
+     */
+    val maxFileBytes: StateFlow<Long?> = _maxFileBytes.asStateFlow()
+
     init {
         installRelayInterceptors(http)
         if (voiceHttp !== http) installRelayInterceptors(voiceHttp)
@@ -275,7 +285,10 @@ class RelayClient(
         }
         client.plugin(HttpSend).intercept { request ->
             execute(request).also { call ->
-                call.response.headers[RELAY_VERSION_HEADER]?.let { _relayVersion.value = it }
+                call.response.headers[RELAY_VERSION_HEADER]?.let {
+                    _relayVersion.value = it
+                    _maxFileBytes.value = call.response.headers[MAX_FILE_BYTES_HEADER]?.toLongOrNull() ?: Limits.MAX_FILE_BYTES
+                }
             }
         }
     }

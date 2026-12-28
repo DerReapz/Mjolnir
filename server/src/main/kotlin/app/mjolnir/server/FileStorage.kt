@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Blob storage for uploads. An open upload lives at `<id>.part`, preallocated to its declared size so
@@ -28,6 +29,12 @@ class FileStorage(
         dir.mkdirs()
         require(dir.isDirectory) { "not a directory: $dir" }
     }
+
+    /** SHA-256 of the first [position] bytes of an open upload. */
+    private class Running(val digest: MessageDigest, val position: Long)
+
+    /** Checksums of the open uploads, kept as their chunks arrive; lost on a restart, then [complete] reads the file back. */
+    private val running = ConcurrentHashMap<String, Running>()
 
     private fun part(id: String) = File(dir, "$id.part")
 
@@ -53,6 +60,8 @@ class FileStorage(
      */
     suspend fun append(id: String, start: Long, body: ByteReadChannel, length: Long): Long {
         val buf = ByteArray(64 * 1024)
+        // A copy, kept only once the whole chunk is written: a chunk cut short is sent again from [start].
+        val digest = if (start == 0L) MessageDigest.getInstance("SHA-256") else running[id]?.takeIf { it.position == start }?.digest?.clone() as MessageDigest?
         RandomAccessFile(part(id).also { require(it.exists()) { "not_found" } }, "rw").use { raf ->
             val ch = raf.channel
             var pos = start
@@ -61,20 +70,23 @@ class FileStorage(
                 val n = body.readAvailable(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
                 if (n == -1) throw IllegalArgumentException("short_body")
                 if (n == 0) continue
+                digest?.update(buf, 0, n)
                 val bb = ByteBuffer.wrap(buf, 0, n)
                 withContext(Dispatchers.IO) { while (bb.hasRemaining()) pos += ch.write(bb, pos) }
                 remaining -= n
             }
             if (body.readAvailable(buf, 0, 1) != -1) throw IllegalArgumentException("long_body")
             withContext(Dispatchers.IO) { ch.force(false) }
+            if (digest != null) running[id] = Running(digest, pos) else running.remove(id)
             return pos
         }
     }
 
-    /** Renames the part to the final file and returns its SHA-256 hex, computed by reading it back. */
+    /** Renames the part to the final file and returns its SHA-256 hex, reading it back only if the checksum was not kept as it arrived. */
     fun complete(id: String): String {
         val target = file(id)
         Files.move(part(id).toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        running.remove(id)?.takeIf { it.position == target.length() }?.let { return hex(it.digest) }
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(64 * 1024)
         target.inputStream().use { input ->
@@ -84,12 +96,15 @@ class FileStorage(
                 md.update(buf, 0, n)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return hex(md)
     }
+
+    private fun hex(md: MessageDigest) = md.digest().joinToString("") { "%02x".format(it) }
 
     fun file(id: String): File = File(dir, id)
 
     fun delete(id: String) {
+        running.remove(id)
         file(id).delete()
         part(id).delete()
     }

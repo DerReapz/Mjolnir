@@ -92,6 +92,13 @@ class FileImportTest {
         importFolder("Photos", (1..1001).map { entry("Photos/$it.jpg") }),
     )
 
+    @Test fun followsTheRelaysFileLimit() {
+        val over = Limits.MAX_FILE_BYTES + 1
+        assertIs<ImportResult.Ok>(importFile("clip.mp4", over, null, { byteArrayOf(1).inputStream() }, outbox, maxBytes = null))
+        assertEquals(ImportResult.Rejected("clip.mp4 is too big (max 50 MB)"), importFile("clip.mp4", over, null, { error("must not read") }, outbox, maxBytes = 50L * 1024 * 1024))
+        assertEquals(null, assertIs<ImportResult.Ok>(importFolder("Photos", listOf(entry("Photos/big.mov", over)), maxBytes = 2 * over)).notice)
+    }
+
     @Test fun emptyFolderIsRejected() = assertEquals(ImportResult.Rejected("Photos has no files"), importFolder("Photos", emptyList()))
 
     @Test fun unsafeRelativePathsAreCleaned() {

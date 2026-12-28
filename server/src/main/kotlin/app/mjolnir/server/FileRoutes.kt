@@ -33,6 +33,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.RandomAccessFile
 import java.net.URLEncoder
@@ -218,9 +219,10 @@ fun Route.fileRoutes(deps: RelayDeps) {
 }
 
 /** Turns the fully written upload [id] into a file; null when it was purged meanwhile (its blob is then dropped too). */
-internal suspend fun finishUpload(deps: RelayDeps, id: String): FileRef? {
+internal suspend fun finishUpload(deps: RelayDeps, id: String): FileRef? = withContext(NonCancellable) {
+    // Not cancellable: an app that gave up waiting must find the file finished, not renamed with its upload still open.
     val sha = withContext(Dispatchers.IO) { deps.files.complete(id) }
-    return try {
+    try {
         deps.store.completeUpload(id, sha, deps.clock.nowMs())
     } catch (e: IllegalStateException) {
         // The upload row was purged meanwhile (e.g. its guest room ended): drop the blob it left behind.

@@ -105,7 +105,7 @@ class CatchServiceTest {
         fake.events.emit(RelayEvent.Connected); runCurrent()
         assertEquals(RelayErrorKind.NETWORK, (result.await().exceptionOrNull() as RelayException).kind)
     }
-    // each drain is followed by afterDrain; Connected also calls onConnected after draining
+    // each drain is followed by afterDrain; Connected also calls onConnected without waiting for the drain
     @Test fun afterDrainAndOnConnectedHooks() = runTest {
         val api = FakeRelayApi().apply { inbox += delivery("d1") }; val log = mutableListOf<String>()
         val svc = CatchService(api, InboxDrainer(api, MemorySeen()) { log += "handle ${it.id}" }, {}, {},
@@ -113,7 +113,22 @@ class CatchServiceTest {
         val job = launch { svc.run() }; runCurrent()
         api.events.emit(RelayEvent.Connected); runCurrent()
         api.events.emit(RelayEvent.DeliveryArrived(delivery("d1"))); runCurrent()
-        assertEquals(listOf("handle d1", "afterDrain", "connected", "afterDrain"), log); job.cancel()
+        assertEquals(listOf("connected", "handle d1", "afterDrain", "afterDrain"), log); job.cancel()
+    }
+    // a huge download never holds up the other events (a ringing call, chats); a delivery that came meanwhile follows it
+    @Test fun aLongDownloadDoesNotBlockEvents() = runTest {
+        val api = FakeRelayApi().apply { inbox += delivery("d1") }
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); val handled = mutableListOf<String>(); val chat = mutableListOf<RelayEvent>()
+        val svc = CatchService(api, InboxDrainer(api, MemorySeen()) { gate.await(); handled += it.id }, {}, {}, onChatEvent = { chat += it })
+        val job = launch { svc.run() }; runCurrent()
+        api.events.emit(RelayEvent.Connected); runCurrent()
+        api.events.emit(RelayEvent.ChatChanged("c1", 3)); runCurrent()
+        assertEquals(listOf(RelayEvent.Connected, RelayEvent.ChatChanged("c1", 3)), chat)
+        val d2 = delivery("d2"); api.inbox += d2
+        api.events.emit(RelayEvent.DeliveryArrived(d2)); runCurrent()
+        assertEquals(emptyList(), handled)
+        gate.complete(Unit); runCurrent()
+        assertEquals(listOf("d1", "d2"), handled); job.cancel()
     }
     // the connection callback follows Connected and Disconnected, and goes false when the stream ends
     @Test fun reportsConnectionChanges() = runTest {

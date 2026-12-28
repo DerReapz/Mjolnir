@@ -86,7 +86,7 @@ class ChatFilesTest {
         assertTrue(blobExists(att.fileId))
         // an unsent upload still goes
         val stray = upload(k.owner, "stray.bin", ByteArray(5))
-        clock.now += 2 * 3_600_000L
+        clock.now += 25 * 3_600_000L
         purge(deps)
         assertFalse(blobExists(stray.id))
     }

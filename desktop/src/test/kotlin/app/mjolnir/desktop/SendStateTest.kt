@@ -13,6 +13,15 @@ import kotlin.test.*
 import org.junit.jupiter.api.io.TempDir
 
 class SendStateTest {
+    // the relay's own limit replaces the usual 100 MB: raised, lowered, or not known yet (then the relay decides)
+    @Test fun followsTheRelaysFileLimit() {
+        val dir = kotlin.io.path.createTempDirectory("limit").toFile()
+        val big = File(dir, "big.iso").apply { RandomAccessFile(this, "rw").use { it.setLength(Limits.MAX_FILE_BYTES + 1) } }
+        assertEquals(1, SendState().withScanned(scanFiles(listOf(big)), 5L * 1024 * 1024 * 1024 * 1024).files.size)
+        assertEquals(1, SendState().withScanned(scanFiles(listOf(big)), null).files.size)
+        assertEquals("big.iso is too big (max 50 MB)", SendState().withScanned(scanFiles(listOf(big)), 50L * 1024 * 1024).notice)
+    }
+
     @Test fun pastedTextSelectsAllLinks() = assertEquals(setOf("https://a.com", "https://b.com"),
         SendState().withText("see https://a.com and https://b.com").selected)
 

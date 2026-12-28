@@ -95,7 +95,7 @@ class Outbox(
         var item = get(id) ?: return OutboxResult.Retry
         val api = api()
 
-        // The relay drops unsent files after an hour: re-upload any finished file it no longer has.
+        // The relay drops unsent files after a day: re-upload any finished file it no longer has.
         for ((index, file) in item.files.withIndex()) {
             val ref = file.ref ?: continue
             try {
@@ -247,7 +247,7 @@ sealed interface ChatOutboxResult {
 /**
  * Persistent queue of chat sends with attachments in [dir], surviving restarts. Each message's files are uploaded (resuming
  * interrupted uploads) right before it is posted, and it is posted only once all of them are on the relay. The relay drops
- * unused uploads after an hour: a post refused with invalid_files uploads the expired files once more and posts again.
+ * unused uploads after a day: a post refused with invalid_files uploads the expired files once more and posts again.
  * A file the relay refuses as too large is left out and the rest goes on. Removing a send ([remove]) cancels it: its
  * processing stops at the next chunk and never posts.
  */
@@ -416,7 +416,7 @@ class ChatOutbox(
         return current
     }
 
-    /** True when the relay no longer has finished upload [file] (purged after an hour unused). */
+    /** True when the relay no longer has finished upload [file] (purged after a day unused). */
     private suspend fun gone(api: RelayApi, file: LocalUpload): Boolean {
         val ref = file.ref ?: return true
         return try {

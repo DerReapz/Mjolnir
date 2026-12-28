@@ -22,12 +22,13 @@ private const val DEFAULT_MIME = "application/octet-stream"
  * Copies one shared file into [outboxDir] (shares only grant temporary read access), so it can wait in the tray.
  * The copy is named by its id, or with [keepName] by its safe name in a folder of its own (`<id>/<name>`), for a chat
  * send that takes its name and type from the file. A chat send's copy has no size cap: the relay's own per-file limit
- * (`MJOLNIR_MAX_CHAT_FILE_MB`) decides, and a file it refuses fails alone (ruling CM-R7). Blocking: call it off the main thread.
+ * (`MJOLNIR_MAX_CHAT_FILE_MB`) decides, and a file it refuses fails alone (ruling CM-R7). Any other copy
+ * is held to [maxBytes], the relay's per-file limit (null while unknown: the relay decides). Blocking: call it off the main thread.
  */
-fun importFile(name: String?, sizeBytes: Long?, mimeType: String?, open: () -> InputStream?, outboxDir: File, keepName: Boolean = false): ImportResult {
+fun importFile(name: String?, sizeBytes: Long?, mimeType: String?, open: () -> InputStream?, outboxDir: File, keepName: Boolean = false, maxBytes: Long? = Limits.MAX_FILE_BYTES): ImportResult {
     val safeName = safeFileName(name ?: "file")
-    val max = if (keepName) Long.MAX_VALUE else Limits.MAX_FILE_BYTES
-    if (sizeBytes != null && sizeBytes > max) return ImportResult.Rejected(Messages.tooBig(safeName))
+    val max = if (keepName) Long.MAX_VALUE else maxBytes ?: Long.MAX_VALUE
+    if (sizeBytes != null && sizeBytes > max) return ImportResult.Rejected(Messages.tooBig(safeName, max))
     val id = UUID.randomUUID().toString()
     val target = if (keepName) File(File(outboxDir, id), safeName) else File(outboxDir, id)
     val copied = try {
@@ -43,7 +44,7 @@ fun importFile(name: String?, sizeBytes: Long?, mimeType: String?, open: () -> I
     }
     if (copied == null) {
         discard(target, keepName)
-        return ImportResult.Rejected(Messages.tooBig(safeName))
+        return ImportResult.Rejected(Messages.tooBig(safeName, max))
     }
     return ImportResult.Ok(TrayItem.LocalFile(id, target.path, safeName, copied, mimeType ?: DEFAULT_MIME))
 }
@@ -72,12 +73,12 @@ private fun copyAtMost(input: InputStream, target: File, max: Long): Long? = tar
 data class FolderEntry(val relativePath: String, val uri: String, val sizeBytes: Long, val mimeType: String)
 
 /** Turns a picked folder into one tray item; files over the size limit are left out. */
-fun importFolder(name: String, entries: List<FolderEntry>): ImportResult {
-    val kept = entries.filter { it.sizeBytes <= Limits.MAX_FILE_BYTES }
+fun importFolder(name: String, entries: List<FolderEntry>, maxBytes: Long? = Limits.MAX_FILE_BYTES): ImportResult {
+    val kept = entries.filter { maxBytes == null || it.sizeBytes <= maxBytes }
     val leftOut = entries.size - kept.size
     if (kept.isEmpty()) return ImportResult.Rejected(Messages.emptyFolder(name))
     if (kept.size > Limits.MAX_FILES_PER_SEND) return ImportResult.Rejected(Messages.tooManyFiles(name))
     val uploads = kept.map { LocalUpload(it.uri, safeRelativePath(it.relativePath), it.mimeType, it.sizeBytes) }
     val folder = TrayItem.Folder(UUID.randomUUID().toString(), name, uploads)
-    return ImportResult.Ok(folder, if (leftOut > 0) Messages.leftOut(leftOut) else null)
+    return ImportResult.Ok(folder, if (leftOut > 0 && maxBytes != null) Messages.leftOut(leftOut, maxBytes) else null)
 }

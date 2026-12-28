@@ -2,7 +2,7 @@
 
 ## What Mjolnir is
 
-Mjolnir sends browser tabs and files between your phone and your Windows PC through a small relay server that you host yourself. The relay holds a delivery until the other device picks it up (at most 7 days), and the phone is woken by an optional Firebase "doorbell" push that carries no content.
+Mjolnir sends browser tabs and files between your phone and your Windows PC through a small relay server that you host yourself. The relay holds a delivery until the other device picks it up (7 days unless you set `MJOLNIR_QUEUE_DAYS`), and the phone is woken by an optional Firebase "doorbell" push that carries no content.
 
 ## Pairing: any two devices
 
@@ -70,7 +70,7 @@ Chats are private conversations inside a server. Only the chat's members and the
 - **Attachments:** on the PC use *Attach* (files or folders), drag files onto an open chat, or copy files and press Ctrl+V in an open conversation; on the phone use *Attach*. Photos and GIFs show inline (a GIF animates; tap a picture to open it full screen, pinch to zoom on the phone). Other files show as a file bubble with the name and size; videos are described below. A folder shows as one `Folder · {n} files · {size}` bubble. Attach, drop and paste send immediately, with no caption step; type a separate message for a caption. A message holds up to 20 attachments: a bigger send (such as a large folder) is split into several messages, with any text on the first. A send that is interrupted (app closed, network lost) continues when the app or the network is back.
 - **Video:** a video shows as its poster frame (a sharp still the sender's app makes at upload; older clips show their small thumbnail) with a duration badge and a play button; a portrait (rotated) phone video displays upright on both apps. Both apps stream a clip through a small media server on the device (127.0.0.1 only) that reads it from the relay by byte range into the local media cache: playback starts after the first chunk, seeking fetches only where it lands, and a replay plays from the cache without the network. On the PC it plays inline (play/pause, a scrub bar, and `0:16 / 0:42`); if the stream can't be opened, the PC downloads the whole clip (with a progress ring) and plays the file. One video plays at a time; it pauses while a dialog or viewer covers the chat or when it is scrolled partly out of view, and leaving the chat stops it. A format the bundled player cannot decode (for example HEVC or WebM) shows `Can't play this video here` with *Open in player*; *Download* is in the ⋯ menu. On the phone tap to play inline, or open it full screen with ±10 s buttons, scrubbing and *Download*; the position is kept. It pauses when it scrolls off screen, under the long-press sheet, the viewer or *Info*, and when the app goes to the background. A playback error shows `Video unavailable` with *Retry*. Long-press has *Download* and *Share…*. A large video sent in the background shows a "sending" notification until it finishes.
 - **Download and share:** on the PC, a message's ⋯ menu has *Download*, which saves to your save folder (`Saved to {folder}`). On the phone, long-press a message for *Download* (`Saved to Downloads`) and *Share…*, which opens the system share sheet. Sharing files, images or text into Mjolnir from another app offers *Send to a chat*. Only the chat's members and the server admin can download a chat's files. The apps keep a cache of viewed media and played clips: Settings → *Keep recent clips* (PC; phone: You → Send settings) chooses 256 MB, 512 MB, 1 GB (the default), 2 GB or 5 GB, applies at once (the oldest go first) and shows how much it holds, with *Clear clips* (which keeps what is playing or on screen). Signing out, or switching accounts, empties the cache completely.
-- **File size and storage:** chat files use `MJOLNIR_MAX_CHAT_FILE_MB`, which defaults to the per-file limit and can raise it for chat files only (deliveries and guest rooms keep `MJOLNIR_MAX_FILE_MB`). They count against `MJOLNIR_MAX_STORAGE_MB`; when the relay is full the apps show the relay-is-full message (the relay answers 507). A file over the chat limit is left out of its message (the rest still goes) and the app says `{name} is too big for the relay`.
+- **File size and storage:** chat files use `MJOLNIR_MAX_CHAT_FILE_MB`, which defaults to the per-file limit and can raise it for chat files only (deliveries and guest rooms keep `MJOLNIR_MAX_FILE_MB`). They count against `MJOLNIR_MAX_STORAGE_MB`; when the relay is full, however much disk is free, the apps show the relay-is-full message (the relay answers 507). A file over the chat limit is left out of its message (the rest still goes) and the app says `{name} is too big for the relay`.
 - **@mentions:** type `@` and pick a person from the list. A name typed without picking stays plain text and mentions nobody. A mentioned person gets a notification (`{name} mentioned you in {chat}: …`) and an `@` marker on the chat in the list. Each device shows the mention by its own nickname for that person.
 - **Seen and read:** under your latest message you see `Read by … · Seen by …`, or `Read by everyone`. *Seen* means the message reached that person's device; *read* means it was on their screen. *Info* on your own message (PC: the message's ⋯ menu) shows per-person times for who has read and who has seen it.
 - **Edit and delete:** on the PC, the message's ⋯ menu has *Download* (for messages with attachments), *Copy link* (for messages with links), *Edit*, *Delete* and *Info*. On the phone, long-press a message for *Download*, *Share…*, *Edit*, *Delete* and *Info*. You can edit your own messages and delete your own (the server admin can delete any). An edited message shows `(edited)`; a deleted one is replaced by `Message deleted`.
@@ -82,7 +82,7 @@ Chats are private conversations inside a server. Only the chat's members and the
 - **Mute:** a chat's settings have *Mute* / *Unmute* for you only. A muted chat shows `Muted` and a grey unread count and doesn't notify, except for an @mention of you.
 - **Online status:** a green dot and `Online` next to each server member (and in a channel's member list); a grey dot and `Last seen 5m ago` once they are gone. A device goes grey about 30 seconds after its last app closes. On a relay with servers a yellow dot and `Away · active 12m ago` show someone whose every connected device is idle (a PC with no input for 10 minutes; a phone with Mjolnir in the background, or its screen off for 10 minutes) and who isn't in a voice room.
 - **Leaving the server:** a member who leaves or is removed from the server loses access to its chats.
-- **Retention:** messages are kept on the relay until the chat is deleted. Chat files are not removed by the 1-hour cleanup of unsent files or the 7-day cleanup of deliveries; an uploaded file that is never posted is still removed after 1 hour. Chat files are freed right away when their message, chat or server is deleted.
+- **Retention:** messages are kept on the relay until the chat is deleted. Chat files are not removed by the 24-hour cleanup of unsent files or the cleanup of old deliveries (`MJOLNIR_QUEUE_DAYS`); an uploaded file that is never posted is still removed after 24 hours. Chat files are freed right away when their message, chat or server is deleted.
 - **Relay update:** out-of-range media length, width or height is dropped (a video without a valid length shows no badge); the message still posts. Chats need the new relay. Rebuild with `./gradlew :server:buildFatJar` and replace the jar on your relay host (or `fly deploy`), then update the apps. Defaults: 60 messages a minute (`chatMessagesPerMinute`), 7-day invite expiry.
 
 ## Friends, DMs and calls
@@ -134,9 +134,10 @@ The relay listens on port 8080. Settings are environment variables:
 | `PORT` | `8080` | HTTP port |
 | `MJOLNIR_DB` | `./mjolnir.db` | SQLite database file |
 | `MJOLNIR_FILES` | `./files` | Directory for uploaded files |
-| `MJOLNIR_MAX_FILE_MB` | `100` | Per-file cap (can only lower the 100 MiB limit) |
+| `MJOLNIR_MAX_FILE_MB` | `100` | Per-file cap for files sent to a device, in chats and in guest rooms. Can be raised: set it to the same number as `MJOLNIR_MAX_STORAGE_MB` for no per-file limit in practice. The apps follow it |
 | `MJOLNIR_MAX_CHAT_FILE_MB` | per-file cap | Per-file cap for chat attachments; may be set above `MJOLNIR_MAX_FILE_MB` (e.g. for videos). Deliveries and guest rooms keep the per-file cap. Chat files count against `MJOLNIR_MAX_STORAGE_MB` |
-| `MJOLNIR_MAX_STORAGE_MB` | `2048` | Total storage cap for unsent and undelivered files and chat files |
+| `MJOLNIR_MAX_STORAGE_MB` | `2048` | Total storage cap for unsent and undelivered files and chat files. The relay stops here even with disk to spare, so raise it on a large disk (e.g. `1048576` for 1 TB) |
+| `MJOLNIR_QUEUE_DAYS` | `7` | How long tabs and files wait for a device that is offline. `0`: until it receives them, however long that takes. They count against `MJOLNIR_MAX_STORAGE_MB` meanwhile |
 | `MJOLNIR_MAX_SPACES` | `50` | Servers a device can be in (at least 1) |
 | `MJOLNIR_MAX_MEMBERS` | `50` | Members per server (at least 2) |
 | `MJOLNIR_MAX_VOICE` | `8` | People per voice room (1 to 16) |
@@ -398,6 +399,9 @@ services:
     volumes:
       - <host folder>:/data
     environment:
+      MJOLNIR_MAX_STORAGE_MB: "2048"   # total for waiting files and chat files; raise it on a large disk
+      MJOLNIR_MAX_FILE_MB: "100"       # per file; the same number as the total for no limit in practice
+      MJOLNIR_QUEUE_DAYS: "7"          # how long an offline device's items wait; "0" until it receives them
       MJOLNIR_ADMIN: your-username
       MJOLNIR_UPDATER_URL: http://watchtower:8080
       MJOLNIR_UPDATER_TOKEN: <long random secret>
