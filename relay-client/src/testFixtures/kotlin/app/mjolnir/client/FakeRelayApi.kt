@@ -21,6 +21,7 @@ import app.mjolnir.protocol.PairingState
 import app.mjolnir.protocol.PairingStatus
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RegisterResponse
+import app.mjolnir.protocol.RelayUpdateStatus
 import app.mjolnir.protocol.RelayEvent
 import app.mjolnir.protocol.RoomResponse
 import app.mjolnir.protocol.RoomStatus
@@ -218,6 +219,12 @@ class FakeRelayApi : RelayApi {
     override suspend fun signOutDevice(id: String) { check(); signedOutDevices += id; myDevicesList.removeAll { it.deviceId == id } }
 
     override suspend fun resetPin(spaceId: String, personId: String, pin: String) { check(); pinResets += Triple(spaceId, personId, pin) }
+
+    /** What [updateRelay] and [relayUpdateStatus] answer. */
+    var relayUpdate: () -> RelayUpdateStatus = { throw RelayException(RelayErrorKind.NOT_FOUND, "not_found") }
+    var relayUpdatesStarted = 0
+    override suspend fun updateRelay(): RelayUpdateStatus { check(); return relayUpdate().also { relayUpdatesStarted++ } }
+    override suspend fun relayUpdateStatus(): RelayUpdateStatus { check(); return relayUpdate() }
 
     private fun updateSpace(id: String, change: (Space) -> Space): Space {
         val index = spaceList.indexOfFirst { it.id == id }

@@ -341,6 +341,9 @@ class AppContainer(context: Context) {
     /** The update banner and its Install button; the install prompt opens only while the app is in the foreground. */
     val updateFlow = UpdateFlow(updater, ApkInstaller.forApp(appContext), updateScope, appForeground, BuildConfig.VERSION_NAME)
 
+    /** You → *Update relay* (the relay's admin only). */
+    val relayUpdate = app.mjolnir.client.RelayUpdateFlow({ try { currentClient() } catch (e: IOException) { null } }, updateScope)
+
     /**
      * Live chat updates and presence while the app is in the foreground, on any tab: it is the phone's one event socket, so
      * it also keeps this phone online for others and the Spaces member list current. Which chat counts as open (read, not

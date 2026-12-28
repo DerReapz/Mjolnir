@@ -47,7 +47,9 @@ import app.mjolnir.client.AccountState
 import app.mjolnir.client.Messages
 import app.mjolnir.desktop.appVersion
 import app.mjolnir.client.RelayCheck
+import app.mjolnir.client.RelayUpdateUi
 import app.mjolnir.client.RelayUrls
+import app.mjolnir.client.isRelayAdmin
 import app.mjolnir.client.voice.ClarityStatus
 import app.mjolnir.client.voice.clarity.VoiceClaritySettings
 import app.mjolnir.desktop.voice.listMicrophones
@@ -116,6 +118,10 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
     LaunchedEffect(friendFeatures) { if (friendFeatures) c.friends.refresh() }
     var accountMessage by remember { mutableStateOf<String?>(null) }
     val signedIn = accountState as? AccountState.SignedIn
+    val relayAdmin = accountState.isRelayAdmin
+    val relayUpdate by c.relayUpdate.state.collectAsState()
+    var confirmRelayUpdate by remember { mutableStateOf(false) }
+    LaunchedEffect(relayAdmin) { if (relayAdmin) c.relayUpdate.load() }
     LaunchedEffect(signedIn != null) { if (signedIn != null) c.loadMyDevices() }
     // The devices are listed when the tab opens, off the UI thread (the sound system can be slow to answer).
     var mics by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -176,6 +182,7 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             message = message, isError = messageIsError, saving = saving,
             onLicences = c::openLicences, onSave = ::save, liveStatus = liveStatus,
             version = remember { appVersion() }, updateCheck = updateCheck, onCheckUpdates = { c.checkForUpdates() },
+            relayUpdate = relayUpdate.takeIf { relayAdmin }, onUpdateRelay = { confirmRelayUpdate = true },
             accountCard = signedIn?.let { s ->
                 {
                     AccountSection(
@@ -209,6 +216,9 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             },
         )
         if (confirmRelay) ConfirmRelayChange(onCancel = { confirmRelay = false }, onConfirm = { confirmRelay = false; commit() })
+        if (confirmRelayUpdate && relayAdmin) {
+            ConfirmRelayUpdate(onCancel = { confirmRelayUpdate = false }, onConfirm = { confirmRelayUpdate = false; c.relayUpdate.update() })
+        }
     }
 }
 
@@ -222,6 +232,17 @@ private fun ConfirmRelayChange(onCancel: () -> Unit, onConfirm: () -> Unit) = Fo
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
         ForgeSecondaryButton("Cancel", onClick = onCancel)
         ForgePrimaryButton("Change relay", onClick = onConfirm)
+    }
+}
+
+/** Settings → *Update relay* asks first: a newer relay disconnects everyone while it restarts. */
+@Composable
+private fun ConfirmRelayUpdate(onCancel: () -> Unit, onConfirm: () -> Unit) = ForgeModal(onDismiss = onCancel) {
+    Text(Messages.UPDATE_RELAY_TITLE, style = MaterialTheme.typography.titleMedium)
+    Text(Messages.UPDATE_RELAY_WARNING, style = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 14.sp, color = Forge.muted))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+        ForgeSecondaryButton(Messages.CANCEL, onClick = onCancel)
+        ForgePrimaryButton(Messages.UPDATE, onClick = onConfirm)
     }
 }
 
@@ -243,6 +264,9 @@ fun SettingsTabContent(
     liveStatus: RelayStatus? = null,
     updateCheck: String? = null,
     onCheckUpdates: () -> Unit = {},
+    /** The relay's version and its own update, with *Update relay*; null (anyone but the relay's admin) hides the row. */
+    relayUpdate: RelayUpdateUi? = null,
+    onUpdateRelay: () -> Unit = {},
     /** The Voice card, under the others; it applies at once, not with Save. */
     voiceCard: (@Composable () -> Unit)? = null,
     /** *Privacy* (the people blocked, with *Unblock*) on a relay with friends; it applies at once, not with Save. */
@@ -322,6 +346,18 @@ fun SettingsTabContent(
                 }
             }
             ForgePrimaryButton("Save", onClick = onSave, enabled = !saving, big = true)
+        }
+        relayUpdate?.let { r ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val small = TextStyle(fontFamily = ForgeFonts.inter400, fontSize = 12.sp, color = Forge.muted)
+                Text("${Messages.relayVersion(r.version)} ·", style = small)
+                Text(
+                    Messages.UPDATE_RELAY,
+                    Modifier.clickable(enabled = !r.busy, onClick = onUpdateRelay).heightIn(min = 40.dp).padding(top = 12.dp),
+                    style = small.copy(color = if (r.busy) Forge.muted else Forge.accent),
+                )
+                r.message?.let { Text(it, Modifier.weight(1f), style = small.copy(fontSize = 13.sp), maxLines = 2) }
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ import app.mjolnir.protocol.PairingCodeResponse
 import app.mjolnir.protocol.PairingStatus
 import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.RegisterResponse
+import app.mjolnir.protocol.RelayUpdateStatus
 import app.mjolnir.protocol.RoomResponse
 import app.mjolnir.protocol.RoomStatus
 import app.mjolnir.protocol.SendResponse
@@ -116,6 +117,11 @@ interface RelayApi {
     suspend fun signOutDevice(id: String)
     /** A space admin sets [personId]'s PIN; they are signed out everywhere and must change it at next sign-in. */
     suspend fun resetPin(spaceId: String, personId: String, pin: String)
+
+    /** The relay admin only (NOT_FOUND to anyone else): starts the relay's own update, or joins the running one. See [RelayUpdateFlow]. */
+    suspend fun updateRelay(): RelayUpdateStatus
+    /** The relay admin only: how the relay's update went, and the version it runs. */
+    suspend fun relayUpdateStatus(): RelayUpdateStatus
 
     suspend fun register(name: String, kind: DeviceKind): RegisterResponse
     suspend fun me(): Peer

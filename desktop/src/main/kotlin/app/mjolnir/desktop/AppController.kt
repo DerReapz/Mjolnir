@@ -187,6 +187,9 @@ class AppController(
     private val _updateCheck = MutableStateFlow<String?>(null)
     /** The outcome of the last "Check for updates" as a sentence (Checking…, up to date, found, couldn't check); null before one. */
     val updateCheck: StateFlow<String?> = _updateCheck.asStateFlow()
+
+    /** Settings → *Update relay* (the relay's admin only). */
+    val relayUpdate = app.mjolnir.client.RelayUpdateFlow(::api, scope)
     private var relayVersionJob: Job? = null
 
     private val store = JsonFileStore(File(dataDir, "config.json"), DesktopConfig.serializer(), ::defaultDesktopConfig)

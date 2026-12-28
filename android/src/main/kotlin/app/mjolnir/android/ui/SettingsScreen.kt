@@ -44,6 +44,7 @@ import app.mjolnir.client.Messages
 import app.mjolnir.client.RelayApi
 import app.mjolnir.client.RelayErrorKind
 import app.mjolnir.client.RelayException
+import app.mjolnir.client.RelayUpdateUi
 import app.mjolnir.client.RelayUrls
 import app.mjolnir.android.ui.shell.SettingsPart
 import java.io.IOException
@@ -152,6 +153,9 @@ fun SettingsScreen(
     /** The *Check for updates* line (`Checking…`, `Up to date (…)`, …) and the tap that runs the check. */
     updateCheck: String? = null,
     onCheckUpdates: () -> Unit = {},
+    /** The relay's version and its own update, with *Update relay*; null (anyone but the relay's admin) hides it. */
+    relayUpdate: RelayUpdateUi? = null,
+    onUpdateRelay: () -> Unit = {},
     /** Privacy → Blocked, with Unblock (a relay with friends). */
     friends: FriendsViewModel? = null,
     /** The parts shown: one of You's pages ([YouItem.parts]); everything by default. */
@@ -251,6 +255,13 @@ fun SettingsScreen(
             val checking = updateCheck == Messages.CHECKING_FOR_UPDATES
             OutlinedButton(onClick = onCheckUpdates, enabled = !checking, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.CHECK_FOR_UPDATES) }
             updateCheck?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            relayUpdate?.let { r ->
+                Text(Messages.relayVersion(r.version), color = Forge.Muted)
+                ConfirmedRelayUpdate(onUpdateRelay) { ask ->
+                    OutlinedButton(onClick = ask, enabled = !r.busy, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(Messages.UPDATE_RELAY) }
+                }
+                r.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
         }
         if (SettingsPart.LICENCES in parts) OutlinedButton(onClick = { licences = true }, shape = ButtonShape, modifier = Modifier.heightIn(min = 48.dp)) { Text(OPEN_SOURCE_LICENCES) }
     }

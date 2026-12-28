@@ -92,6 +92,24 @@ object Messages {
     const val CHECK_FAILED = "Couldn't check for updates"
     fun downloadingUpdate(percent: Int) = "Downloading update… $percent%"
     fun updateFailed(reason: String) = "Update failed: $reason. Try again."
+    // The relay's own update, for its admin ([RelayUpdateFlow]).
+    const val UPDATE_RELAY = "Update relay"
+    const val UPDATE_RELAY_TITLE = "Update the relay?"
+    const val UPDATE_RELAY_WARNING = "If there is a new version, everyone is disconnected for a minute or two and calls end."
+    const val UPDATE = "Update"
+    fun relayVersion(version: String?) = if (version == null) "Relay" else "Relay $version"
+    const val CHECKING_FOR_RELAY_UPDATE = "Checking for a relay update…"
+    fun relayUpToDate(version: String) = "The relay is up to date ($version)"
+    const val RELAY_RESTARTING = "The relay is restarting…"
+    fun relayUpdated(version: String) = "Relay updated to $version"
+    const val RELAY_UPDATE_FAILED = "Couldn't update the relay. Check Watchtower on your relay host."
+    const val RELAY_NOT_BACK = "The relay hasn't come back yet. Check your relay host."
+    /** The relay didn't take the request. */
+    fun relayUpdateRefused(e: RelayException) = when (e.kind) {
+        RelayErrorKind.NETWORK -> "Can't reach the relay. Check your connection."
+        RelayErrorKind.RATE_LIMITED -> "Too many attempts. Try again later."
+        else -> RELAY_UPDATE_FAILED
+    }
     /** Phone only: Android refused an APK signed with another key; trying again can't help. */
     const val UPDATE_SIGNED_DIFFERENTLY = "Update failed: the update is signed differently. Reinstall once from the release page."
     /** Phone only: the app may not install packages yet; the system's setting for it has just been opened. */

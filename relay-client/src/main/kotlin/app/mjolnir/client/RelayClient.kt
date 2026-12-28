@@ -50,6 +50,7 @@ import app.mjolnir.protocol.Peer
 import app.mjolnir.protocol.PushTokenRequest
 import app.mjolnir.protocol.RegisterRequest
 import app.mjolnir.protocol.RegisterResponse
+import app.mjolnir.protocol.RelayUpdateStatus
 import app.mjolnir.protocol.RenameRequest
 import app.mjolnir.protocol.SendRequest
 import app.mjolnir.protocol.SendResponse
@@ -431,6 +432,10 @@ class RelayClient(
     override suspend fun resetPin(spaceId: String, personId: String, pin: String) {
         call { http.post("$base/v1/spaces/$spaceId/members/$personId/reset-pin") { auth(); jsonBody(ResetPinRequest(pin)) } }
     }
+
+    override suspend fun updateRelay(): RelayUpdateStatus = callBody { http.post("$base/v1/relay/update") { auth() } }
+
+    override suspend fun relayUpdateStatus(): RelayUpdateStatus = callBody { http.get("$base/v1/relay/update") { auth() } }
 
     /**
      * Names [selfId], else the signed-in account (asked of the relay when this client hasn't heard it yet), else, on a

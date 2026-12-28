@@ -50,6 +50,10 @@ fun Store.toAccount(row: AccountRow): Account = Account(
     pinResetBy = if (row.mustChangePin) row.pinResetBy?.let { account(it)?.displayName } else null,
 )
 
+/** [row] as its own person sees it: with whether they are the relay's admin, read from the relay's settings each time. */
+fun RelayDeps.accountOf(row: AccountRow): Account =
+    store.toAccount(row).copy(relayAdmin = relayUpdates?.isAdmin(row) == true)
+
 /**
  * The device of the bearer token on an account-entry request, when it is a non-guest device with no account yet (a
  * device from before accounts). Any other bearer (none, unknown, already signed in) is ignored: the request makes a new
@@ -137,12 +141,12 @@ fun Route.accountRoutes(deps: RelayDeps) {
                         ?: return@post call.error(HttpStatusCode.Conflict, "name_taken")
                     // Co-members still show it as a device that is not signed in: tell them it now has a username.
                     store.spacesOf(legacy.id).forEach { emitSpaceChanged(deps, it.id) }
-                    return@post call.respond(HttpStatusCode.Created, SessionResponse(legacy.id, null, store.toAccount(account)))
+                    return@post call.respond(HttpStatusCode.Created, SessionResponse(legacy.id, null, deps.accountOf(account)))
                 }
                 val token = newToken()
                 val (account, device) = store.createAccountWithNewDevice(username, displayName, hash, name, req.kind, sha256Hex(token), now)
                     ?: return@post call.error(HttpStatusCode.Conflict, "name_taken")
-                call.respond(HttpStatusCode.Created, SessionResponse(device.id, token, store.toAccount(account)))
+                call.respond(HttpStatusCode.Created, SessionResponse(device.id, token, deps.accountOf(account)))
             }
         }
 
@@ -171,18 +175,18 @@ fun Route.accountRoutes(deps: RelayDeps) {
                 val token = newToken()
                 store.reattachDevice(revoked.id, sha256Hex(token))
                 store.rename(revoked.id, name)
-                return@post call.respond(SessionResponse(revoked.id, token, store.toAccount(account)))
+                return@post call.respond(SessionResponse(revoked.id, token, deps.accountOf(account)))
             }
             val legacy = call.legacyDevice(deps)
             if (legacy != null) {
                 adoptLegacyDevice(deps, legacy, account.id)
                 store.rename(legacy.id, name)
-                return@post call.respond(SessionResponse(legacy.id, null, store.toAccount(account)))
+                return@post call.respond(SessionResponse(legacy.id, null, deps.accountOf(account)))
             }
             val token = newToken()
             val device = store.createDevice(name, req.kind, sha256Hex(token), now)
             store.setDeviceAccount(device.id, account.id)
-            call.respond(SessionResponse(device.id, token, store.toAccount(account)))
+            call.respond(SessionResponse(device.id, token, deps.accountOf(account)))
         }
     }
 
@@ -191,7 +195,7 @@ fun Route.accountRoutes(deps: RelayDeps) {
             val p = call.principal<DevicePrincipal>()!!
             val account = p.accountId?.let { store.account(it) }
                 ?: return@get call.error(HttpStatusCode.Forbidden, "sign_in_required")
-            call.respond(store.toAccount(account))
+            call.respond(deps.accountOf(account))
         }
 
         patch("/v1/accounts/me") {
@@ -200,7 +204,7 @@ fun Route.accountRoutes(deps: RelayDeps) {
             val displayName = Names.displayName(call.receive<RenameAccountRequest>().displayName)
                 ?: return@patch call.error(HttpStatusCode.BadRequest, "invalid_name")
             if (!store.setDisplayName(accountId, displayName)) return@patch call.error(HttpStatusCode.Conflict, "name_taken")
-            call.respond(store.toAccount(store.account(accountId)!!))
+            call.respond(deps.accountOf(store.account(accountId)!!))
         }
 
         post("/v1/accounts/me/pin") {

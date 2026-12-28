@@ -74,6 +74,6 @@ fun main(args: Array<String>) {
         maxVoicePerRoom = System.getenv("MJOLNIR_MAX_VOICE")?.toIntOrNull()?.coerceIn(1, 16) ?: defaults.maxVoicePerRoom,
         guestMaxBytes = System.getenv("MJOLNIR_GUEST_MAX_MB")?.toLongOrNull()?.coerceAtLeast(1)?.let { it * MIB },
     )
-    val deps = RelayDeps(store = store, pins = pins, limits = limits, files = files, push = push)
+    val deps = RelayDeps(store = store, pins = pins, limits = limits, files = files, push = push, relayUpdates = relayUpdatesFrom(System::getenv))
     embeddedServer(Netty, port = port, host = "0.0.0.0") { relayModule(deps) }.start(wait = true)
 }

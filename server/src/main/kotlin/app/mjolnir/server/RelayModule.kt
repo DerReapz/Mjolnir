@@ -79,6 +79,8 @@ data class RelayLimits(
     val maxVoicePerRoom: Int = 8,
     /** Admin PIN resets per admin per hour. */
     val pinResetsPerHourPerAdmin: Int = 10,
+    /** Updates of the relay itself its admin may ask for per hour. */
+    val relayUpdatesPerHour: Int = 6,
     /** New invite links per person per hour. */
     val invitesPerHourPerPerson: Int = 20,
     /** Attempts to join with an invite per IP per 15 minutes, whatever their outcome. */
@@ -120,6 +122,8 @@ data class RelayDeps(
     val callTimer: CallTimer = CoroutineCallTimer(asyncScope),
     /** The calls of DMs and group DMs going on now (in memory only). */
     val calls: CallService = CallService(),
+    /** The relay's own updates, asked for by its admin; null when not set up ([relayUpdatesFrom]). */
+    val relayUpdates: RelayUpdates? = null,
 )
 
 internal fun readRelayVersion(): String {
@@ -170,6 +174,7 @@ val ClaimLimit = RateLimitName("claim")
 val SendLimit = RateLimitName("send")
 val ChatMessageLimit = RateLimitName("chat-message")
 val PinResetLimit = RateLimitName("pin-reset")
+val RelayUpdateLimit = RateLimitName("relay-update")
 
 fun Application.relayModule(deps: RelayDeps) {
     install(ContentNegotiation) { json(MjolnirJson) }
@@ -250,6 +255,10 @@ fun Application.relayModule(deps: RelayDeps) {
             rateLimiter(limit = deps.limits.pinResetsPerHourPerAdmin, refillPeriod = 1.hours)
             requestKey { call -> call.principal<DevicePrincipal>()?.personId ?: call.request.origin.remoteHost }
         }
+        register(RelayUpdateLimit) {
+            rateLimiter(limit = deps.limits.relayUpdatesPerHour, refillPeriod = 1.hours)
+            requestKey { call -> call.principal<DevicePrincipal>()?.personId ?: call.request.origin.remoteHost }
+        }
         register(InviteCreateLimit) {
             rateLimiter(limit = deps.limits.invitesPerHourPerPerson, refillPeriod = 1.hours)
             requestKey { call -> call.principal<DevicePrincipal>()?.personId ?: call.request.origin.remoteHost }
@@ -304,6 +313,7 @@ fun Application.relayModule(deps: RelayDeps) {
             call.respondText("""{"version":"${deps.version}","protocol":$PROTOCOL_VERSION}""", ContentType.Application.Json)
         }
         accountRoutes(deps)
+        relayUpdateRoutes(deps)
         deviceRoutes(deps)
         pairingRoutes(deps)
         spaceRoutes(deps)

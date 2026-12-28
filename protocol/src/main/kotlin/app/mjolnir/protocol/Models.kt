@@ -63,7 +63,13 @@ object DeviceKindSerializer : KSerializer<DeviceKind> {
     val displayName: String,
     val mustChangePin: Boolean = false,
     val pinResetBy: String? = null,
+    /** This account runs the relay and may update it (`POST /v1/relay/update`); false on relays that aren't set up for it. */
+    val relayAdmin: Boolean = false,
 )
+/** The relay's own update: [IDLE] none since the relay started, [RUNNING], [UP_TO_DATE] nothing newer, or [FAILED]. One that finds a newer version restarts the relay, so it ends in [IDLE] with a newer [RelayUpdateStatus.version]. */
+@Serializable enum class RelayUpdateState { IDLE, RUNNING, UP_TO_DATE, FAILED }
+/** [version] is the relay's running version. */
+@Serializable data class RelayUpdateStatus(val state: RelayUpdateState, val version: String)
 /** [token] is null when the device keeps the token it already has (a device from before accounts that moved over). */
 @Serializable data class SessionResponse(val deviceId: String, val token: String?, val account: Account)
 /** [currentPin] is required unless the account must change its PIN. */

@@ -92,6 +92,7 @@ import app.mjolnir.android.ui.MustChangePinScreen
 import app.mjolnir.android.ui.WelcomeScreen
 import app.mjolnir.android.ui.accountGate
 import app.mjolnir.client.AccountState
+import app.mjolnir.client.isRelayAdmin
 import androidx.compose.runtime.remember
 import app.mjolnir.android.ui.VoiceSettingsViewModel
 import kotlinx.coroutines.flow.drop
@@ -308,6 +309,9 @@ class MainActivity : ComponentActivity() {
                 val spacesUi by spacesVm.state.collectAsState()
                 val deviceName = settingsVm.state.collectAsState().value.config?.deviceName ?: Build.MODEL
                 val presenceMap by chatVm.presence.collectAsState()
+                val relayAdmin = accountState.isRelayAdmin
+                val relayUpdateState by container.relayUpdate.state.collectAsState()
+                val relayUpdate = relayUpdateState.takeIf { relayAdmin }
                 val profile = youProfile(accountState, deviceName, voiceActive?.roomName, (voiceUi.selfId ?: spacesUi.selfId)?.let(presenceMap::get))
                 val activeSpace = voiceUi.activeRoom?.spaceId?.let { id -> (spacesUi.spaces + voiceUi.spaces).firstOrNull { it.id == id } }
                 Scaffold(
@@ -377,14 +381,20 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            PhoneTab.YOU -> youPage?.let { page ->
-                                SettingsScreen(
-                                    settingsVm, viewModel(factory = factory), account = accountVm, updateCheck = updateCheck,
-                                    onCheckUpdates = { container.updateFlow.checkNow() }, friends = friendsVm,
-                                    parts = page.parts, title = page.label, onBack = { youPage = null }, version = BuildConfig.VERSION_NAME,
-                                    clips = container.clipCache,
+                            PhoneTab.YOU -> {
+                                LaunchedEffect(relayAdmin) { if (relayAdmin) container.relayUpdate.load() } // each time You opens
+                                youPage?.let { page ->
+                                    SettingsScreen(
+                                        settingsVm, viewModel(factory = factory), account = accountVm, updateCheck = updateCheck,
+                                        onCheckUpdates = { container.updateFlow.checkNow() }, friends = friendsVm,
+                                        parts = page.parts, title = page.label, onBack = { youPage = null }, version = BuildConfig.VERSION_NAME,
+                                        clips = container.clipCache, relayUpdate = relayUpdate, onUpdateRelay = { container.relayUpdate.update() },
+                                    )
+                                } ?: YouScreen(
+                                    profile, profile.name, updateCheck, onOpen = { youPage = it }, onCheckUpdates = { container.updateFlow.checkNow() },
+                                    relayUpdate = relayUpdate, onUpdateRelay = { container.relayUpdate.update() },
                                 )
-                            } ?: YouScreen(profile, profile.name, updateCheck, onOpen = { youPage = it }, onCheckUpdates = { container.updateFlow.checkNow() })
+                            }
                         }
                     }
                 }

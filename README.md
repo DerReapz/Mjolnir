@@ -143,6 +143,9 @@ The relay listens on port 8080. Settings are environment variables:
 | `MJOLNIR_GUEST_MAX_MB` | unset | Cap on the total size of one guest room (at least 1); never above the relay's total storage cap |
 | `MJOLNIR_PIN_PEPPER` | unset | Secret mixed into every PIN hash (at least 32 characters). Unset: the relay keeps one in the `pin-pepper` file in the data folder. See *Accounts on the relay* |
 | `MJOLNIR_PIN_PEPPER_REGENERATE` | unset | Set to `1` only to let the relay make a new `pin-pepper` file when it is missing but the database has accounts (every PIN then stops working). See *Accounts on the relay* |
+| `MJOLNIR_ADMIN` | unset | Username of the account that runs the relay and may update it from the app. See *Update the relay from the app* |
+| `MJOLNIR_UPDATER_URL` | unset | Where the relay reaches Watchtower, e.g. `http://watchtower:8080` |
+| `MJOLNIR_UPDATER_TOKEN` | unset | The secret shared with Watchtower's HTTP API; never logged |
 | `GOOGLE_APPLICATION_CREDENTIALS` | unset | Path to a Firebase service-account JSON; enables push |
 
 Check it with `curl localhost:8080/health` (prints `ok`). Without Firebase credentials the log says `FCM disabled` and phones only get tabs while the app is open or on its periodic check.
@@ -379,6 +382,43 @@ docker run -d --name watchtower --restart unless-stopped \
 ```
 
 Check it works with `docker logs watchtower`: it should show its schedule (the first check) and no Docker API errors. (If you already run `containrrr/watchtower` on Docker Engine 25 or newer, adding `-e DOCKER_API_VERSION=1.44` to its `docker run` also gets it working.)
+
+#### Update the relay from the app
+
+Optional: an **Update relay** button in Settings (You on the phone), shown only to the account that runs the relay, so you needn't wait for Watchtower's next check. The relay passes the request on to Watchtower, so run both from one compose file:
+
+```yaml
+services:
+  mjolnir-relay:
+    image: ghcr.io/derreapz/mjolnir-relay:latest
+    container_name: mjolnir-relay
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - <host folder>:/data
+    environment:
+      MJOLNIR_ADMIN: your-username
+      MJOLNIR_UPDATER_URL: http://watchtower:8080
+      MJOLNIR_UPDATER_TOKEN: <long random secret>
+  watchtower:
+    image: nickfedor/watchtower
+    container_name: watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      WATCHTOWER_HTTP_API_ENDPOINTS: update
+      WATCHTOWER_HTTP_API_PERIODIC_POLLS: "true"   # keeps the regular check too
+      WATCHTOWER_HTTP_API_TOKEN: <the same secret>
+    command: --interval 21600 --cleanup mjolnir-relay
+```
+
+- **Give Watchtower no `ports:`.** It controls Docker on your host; only the relay, inside the compose network, may reach it.
+- **Create your account before you set `MJOLNIR_ADMIN`**, and check the spelling: whoever holds that username may update the relay. A server admin can't, unless it is the same account.
+- The relay's container must be named `mjolnir-relay`; the relay never asks for any other.
+- Make up the secret yourself (e.g. `openssl rand -hex 32`) and put the same one in both places. Without all three `MJOLNIR_…` settings the feature is off; the relay's log names a missing one.
+- The person signed in to that account can only move the relay to the newest published version. Someone who broke into the relay itself would also have the secret.
 
 Every release pushes `:latest`, pre-releases included, so the relay is updated even when the apps aren't offered that release. Once the relay is updated, the apps notice the newer relay on their next request and show the update banner.
 

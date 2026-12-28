@@ -275,12 +275,14 @@ fun relayTest(
     pins: PinHasher = PinHasher(ByteArray(32) { it.toByte() }),
     /** Drives the calls' ringing timers; null: the real one (30 s on the clock). */
     callTimer: CallTimer? = null,
+    /** The relay's own updates; null: not set up. */
+    relayUpdates: RelayUpdates? = null,
     block: suspend RelayTestScope.() -> Unit,
 ) = testApplication {
     val deps = RelayDeps(
         store = store, clock = clock, limits = limits, files = files, push = push, pins = pins,
         heartbeatMs = heartbeatMs, roomSweepMs = roomSweepMs, version = version, presenceGraceMs = presenceGraceMs,
-        voiceGraceMs = voiceGraceMs, voicePingMs = voicePingMs,
+        voiceGraceMs = voiceGraceMs, voicePingMs = voicePingMs, relayUpdates = relayUpdates,
     ).let { d -> if (callTimer != null) d.copy(callTimer = callTimer) else d }
     var app: Application? = null
     application { relayModule(deps); app = this }
