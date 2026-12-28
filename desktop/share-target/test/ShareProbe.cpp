@@ -20,7 +20,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) try {
     std::wofstream log(L"probe.log");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = inst; wc.lpszClassName = L"probe"; RegisterClassW(&wc);
     HWND w = CreateWindowW(L"probe", L"Share probe", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 700, 500, nullptr, nullptr, inst, nullptr);
-    SetForegroundWindow(w); pump(1000);
+    // Windows only gives focus to a program that had the last input: press Alt first.
+    INPUT alt[2]{}; alt[0].type = alt[1].type = INPUT_KEYBOARD; alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU; alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, alt, sizeof(INPUT)); SetForegroundWindow(w); pump(1000);
+    if (GetForegroundWindow() != w) { ShowWindow(w, SW_MINIMIZE); ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); pump(1000); }
+    log << L"in front " << (GetForegroundWindow() == w) << std::endl;
     auto interop = get_activation_factory<DataTransferManager, IDataTransferManagerInterop>();
     DataTransferManager dtm{ nullptr };
     check_hresult(interop->GetForWindow(w, guid_of<DataTransferManager>(), put_abi(dtm)));

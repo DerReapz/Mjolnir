@@ -46,13 +46,17 @@ jobs:
           }
           "EnableLUA $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
           whoami /groups | Select-String 'Label' | ForEach-Object Line
-          Probe control
+          if ('${{ matrix.os }}' -eq 'windows-11-arm') {
+            # The runner's first-sign-in screen covers the desktop.
+            Get-Process | Where-Object SessionId -eq (Get-Process -Id $PID).SessionId | ForEach-Object Name | Sort-Object -Unique | Join-String -Separator ' '
+            Stop-Process -Force -ErrorAction Continue -Name WWAHost, CloudExperienceHostBroker, UserOOBEBroker, SystemSettings
+            Start-Sleep 5
+            if (-not (Get-Process explorer -ErrorAction Ignore)) { Start-Process explorer; Start-Sleep 10 }
+          }
           Import-Certificate "$share\Mjolnir.cer" -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
           Reg
-          "=== where"
-          reg query HKCU\Software\Classes /s /f Mjolnir.Share /k 2>&1 | Select-Object -First 15
-          reg query HKLM\SOFTWARE\Classes\Extensions /s /f Mjolnir.Share /k 2>&1 | Select-Object -First 10
           Probe mjolnir
+          Probe again
           "=== args"; Get-Content "$app\Mjolnir.exe.args.txt" -ErrorAction Ignore
           "=== events"
           Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TWinUI/Operational';StartTime=(Get-Date).AddMinutes(-4)} -MaxEvents 15 -ErrorAction Ignore | ForEach-Object { "$($_.Id) $($_.LevelDisplayName) $($_.Message)" }
