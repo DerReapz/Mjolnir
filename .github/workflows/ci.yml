@@ -116,7 +116,15 @@ jobs:
   # Shares a link and a file to Mjolnir through the real panel on Windows 11. Not needed by the release job: it drives
   # the desktop of a hosted runner, whose surprises shouldn't hold up a release.
   share-panel:
-    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            args: ''
+          - os: windows-latest # x64, like most PCs, but a Windows Server: the entry only goes on and off
+            args: -NoPanel
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -126,11 +134,11 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - shell: pwsh
-        run: ./desktop/share-target/test/run.ps1
+        run: ./desktop/share-target/test/run.ps1 ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: share-panel-screenshots
+          name: share-panel-${{ matrix.os }}
           path: ${{ runner.temp }}/share-*.png
   release:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

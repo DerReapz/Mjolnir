@@ -2,6 +2,7 @@
 # folder the MSI installs, turns the entry on with the app's own code, shares a link and a file from another program,
 # picks Mjolnir in the panel, then turns the entry off. Mjolnir.exe is replaced by one that records its arguments.
 # Changes the machine (trusts a throwaway certificate, clears the desktop): not for a PC you use.
+param([switch] $NoPanel) # only on and off: Windows Server's panel lists no apps
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $root = (Resolve-Path "$here\..\..\..").Path; $tmp = $env:RUNNER_TEMP
 . "$here\..\tools.ps1"
@@ -20,6 +21,9 @@ function Set-ShareMenu([string] $on) {
     try { Invoke-Tool "$root\gradlew.bat" -p $root :desktop:test --tests '*ShareMenuWindowsTest*' --rerun }
     finally { "PowerShell said: $(Get-Content -Raw "$tmp\share-menu.log" -ErrorAction Ignore)" | Out-Host }
 }
+
+# Windows PowerShell, as the app uses: PowerShell 7 can't be relied on to list packages.
+function Get-Registered { "$(powershell -NoProfile -NonInteractive -Command '(Get-AppxPackage -Name Mjolnir.Share).Version')".Trim() }
 
 # Shares [what] (a link or a file's path) and checks what Mjolnir.exe was started with.
 function Test-Share([string] $name, [string] $what) {
@@ -56,9 +60,11 @@ Invoke-Cl "$here\FakeMjolnir.cpp" "$app\Mjolnir.exe"
 Invoke-Cl "$here\ShareProbe.cpp" "$tmp\ShareProbe.exe"
 
 Set-ShareMenu true
-$package = Get-AppxPackage Mjolnir.Share
-if ($package.Version -ne '1.0.999.0') { throw "Not registered: $package" }
+$version = Get-Registered
+if ($version -ne '1.0.999.0') { throw "Not registered: '$version'" }
+'PASS on'
 
+if (-not $NoPanel) {
 # The runner's first-sign-in screen covers the desktop.
 Stop-Process -Force -ErrorAction Ignore -Name WWAHost
 Start-Sleep 5
@@ -69,7 +75,8 @@ Stop-Process -Force -ErrorAction Ignore -Name wsl, StartMenuExperienceHost
 Test-Share link 'https://example.com/a?b=1&c=%22x%22'
 $file = "$tmp\a shared file.txt"; Set-Content $file 'hello'
 Test-Share file $file
+}
 
 Set-ShareMenu false
-if (Get-AppxPackage Mjolnir.Share) { throw 'Still registered after turning it off' }
+if (Get-Registered) { throw 'Still registered after turning it off' }
 'PASS off'
