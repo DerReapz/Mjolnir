@@ -23,7 +23,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) try {
     // Windows only gives focus to a program that had the last input: press Alt first.
     INPUT alt[2]{}; alt[0].type = alt[1].type = INPUT_KEYBOARD; alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU; alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(2, alt, sizeof(INPUT)); SetForegroundWindow(w); pump(1000);
-    if (GetForegroundWindow() != w) { ShowWindow(w, SW_MINIMIZE); ShowWindow(w, SW_RESTORE); SetForegroundWindow(w); pump(1000); }
+    if (GetForegroundWindow() != w) { SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetCursorPos(400, 400); INPUT in[2]{}; in[0].type = in[1].type = INPUT_MOUSE; in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN; in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP; SendInput(2, in, sizeof(INPUT)); pump(500); SetForegroundWindow(w); pump(1000); }
     log << L"in front " << (GetForegroundWindow() == w) << std::endl;
     auto interop = get_activation_factory<DataTransferManager, IDataTransferManagerInterop>();
     DataTransferManager dtm{ nullptr };

@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]
+        os: [windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -48,10 +48,11 @@ jobs:
           whoami /groups | Select-String 'Label' | ForEach-Object Line
           if ('${{ matrix.os }}' -eq 'windows-11-arm') {
             # The runner's first-sign-in screen covers the desktop.
-            Get-Process | Where-Object SessionId -eq (Get-Process -Id $PID).SessionId | ForEach-Object Name | Sort-Object -Unique | Join-String -Separator ' '
-            Stop-Process -Force -ErrorAction Continue -Name WWAHost, CloudExperienceHostBroker, UserOOBEBroker, SystemSettings
+            Stop-Process -Force -ErrorAction Ignore -Name WWAHost
             Start-Sleep 5
             if (-not (Get-Process explorer -ErrorAction Ignore)) { Start-Process explorer; Start-Sleep 10 }
+            Stop-Process -Force -ErrorAction Ignore -Name wsl, StartMenuExperienceHost
+            (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 3
           }
           Import-Certificate "$share\Mjolnir.cer" -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
           Reg
