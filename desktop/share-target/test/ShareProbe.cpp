@@ -1,11 +1,15 @@
-// Shares a link the way a browser does, then picks "Mjolnir" in the panel through UI Automation. Exit code 0: picked.
+// Shares its argument (a link or the path of a file) the way a browser does, then picks "Mjolnir" in the panel through UI Automation. Exit code 0: picked.
 #include <windows.h>
 #include <shobjidl_core.h>
 #include <uiautomation.h>
 #include <fstream>
 #include <string>
+#include <vector>
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <shellapi.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Storage.h>
 using namespace winrt;
 using namespace winrt::Windows::ApplicationModel::DataTransfer;
 
@@ -17,6 +21,14 @@ static void pump(int ms) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) try {
     init_apartment(apartment_type::single_threaded);
+    int argc = 0;
+    std::wstring what = CommandLineToArgvW(GetCommandLineW(), &argc)[1];
+    std::vector<winrt::Windows::Storage::IStorageItem> files;
+    if (what.rfind(L"https://", 0) != 0) {
+        auto found = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(what);
+        while (found.Status() == winrt::Windows::Foundation::AsyncStatus::Started) pump(20);
+        files.push_back(found.GetResults());
+    }
     std::wofstream log(L"probe.log");
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = inst; wc.lpszClassName = L"probe"; RegisterClassW(&wc);
     HWND w = CreateWindowW(L"probe", L"Share probe", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 700, 500, nullptr, nullptr, inst, nullptr);
@@ -32,7 +44,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) try {
     dtm.DataRequested([&](auto&&, DataRequestedEventArgs const& e) {
         auto d = e.Request().Data();
         d.Properties().Title(L"Example page");
-        d.SetWebLink(winrt::Windows::Foundation::Uri(L"https://example.com/a?b=1&c=%22x%22"));
+        if (files.empty()) d.SetWebLink(winrt::Windows::Foundation::Uri(what));
+        else d.SetStorageItems(files);
         log << L"data requested" << std::endl;
     });
     dtm.TargetApplicationChosen([&](auto&&, TargetApplicationChosenEventArgs const& e) { log << L"chosen " << e.ApplicationName().c_str() << std::endl; });
@@ -47,6 +60,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) try {
         root->FindFirst(TreeScope_Descendants, byName.get(), hit.put());
         if (!hit) continue;
         BSTR name; hit->get_CurrentName(&name); log << L"found " << name << std::endl;
+        pump(2500); // the test takes a screenshot
         com_ptr<IUIAutomationInvokePattern> invoke;
         hit->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(invoke.put()));
         if (invoke) { log << L"invoke " << std::hex << invoke->Invoke() << std::endl; pump(8000); return 0; }

@@ -154,6 +154,8 @@ class AppController(
     private val launchAtLoginSetter: (Boolean) -> Boolean = { app.mjolnir.desktop.setLaunchAtLogin(it) },
     /** Creates or deletes the Explorer *Send to* shortcut; returns whether it worked. */
     private val sendToSetter: (Boolean) -> Boolean = { setSendToShortcut(it) },
+    /** Shows Mjolnir in the Windows Share panel or not; the second argument allows the administrator prompt. */
+    private val shareMenuSetter: (Boolean, Boolean) -> ShareMenuResult = { on, mayAsk -> setShareMenu(on, mayAsk) },
     /** Tags a downloaded chat file as from the internet (the Mark of the Web), as caught files are. */
     private val markDownloaded: (File) -> Unit = ::markOfTheWeb,
     /** The temp folder of copies opened in the system video player: deleted at start and when the chats are cleared. */
@@ -1233,23 +1235,26 @@ class AppController(
         }
     }
 
-    /** Explorer's *Send to* / a second launch: queues [paths] (scanned off the UI thread), aims at the last target, shows the Send tab. */
-    fun handOff(paths: List<File>): Job = scope.launch {
+    /**
+     * Explorer's *Send to*, the Windows Share panel or a second launch: queues [paths] (scanned off the UI thread) and the
+     * links in [sharedText], aims at the last target and shows the Send tab. Nothing is sent until the user says so.
+     */
+    fun handOff(paths: List<File>, sharedText: String? = null): Job = scope.launch {
         val scan = withContext(Dispatchers.IO) { scanFiles(paths) }
         updateSend { s ->
             val last = _config.value.lastPhoneId
-            (if (last != null) s.selectTarget(last, _config.value.lastSpaceId) else s).withScanned(scan, maxFileBytes())
+            (if (last != null) s.selectTarget(last, _config.value.lastSpaceId) else s).withScanned(scan, maxFileBytes()).withShared(sharedText)
         }
         openWindow(MainTab.SEND)
     }
 
     /**
-     * A later launch (Start menu, or *Send to*): with [paths], queues them; with none, just shows the window on [lastTab].
+     * A later launch (Start menu, *Send to* or the Share panel): with [paths] or [sharedText], queues them; with none, just shows the window on [lastTab].
      * Returns the queueing job, or null when there was nothing to queue.
      */
-    fun onLaunchedAgain(paths: List<File>, lastTab: MainTab): Job? {
-        if (paths.isEmpty()) { openWindow(lastTab); return null }
-        return handOff(paths)
+    fun onLaunchedAgain(paths: List<File>, lastTab: MainTab, sharedText: String? = null): Job? {
+        if (paths.isEmpty() && sharedText == null) { openWindow(lastTab); return null }
+        return handOff(paths, sharedText)
     }
 
     /** Sends links now and queues files; returns the message to show. */
@@ -1609,6 +1614,13 @@ class AppController(
             if (sendToSetter(draft.sendToMenu)) updateConfig { it.copy(sendToMenu = draft.sendToMenu) }
             else problem = problem ?: "Couldn't change Explorer's Send to menu."
         }
+        if (draft.shareMenu != current.shareMenu) {
+            when (shareMenuSetter(draft.shareMenu, true)) {
+                ShareMenuResult.OK -> updateConfig { it.copy(shareMenu = draft.shareMenu) }
+                ShareMenuResult.DECLINED -> problem = problem ?: SHARE_MENU_DECLINED
+                ShareMenuResult.FAILED -> problem = problem ?: SHARE_MENU_FAILED
+            }
+        }
         if (switching) RelayUrls.normalize(draft.relayUrl)?.let { switchRelay(it) }
         return problem
     }
@@ -1616,6 +1628,10 @@ class AppController(
     /** Recreates the *Send to* shortcut at startup when the setting is on (repairs a deleted or moved one). */
     fun ensureSendToShortcut(): Job? =
         if (_config.value.sendToMenu) scope.launch { sendToSetter(true) } else null
+
+    /** Registers the Windows Share panel entry again at startup when the setting is on: an update brings a new package. */
+    fun ensureShareMenu(): Job? =
+        if (_config.value.shareMenu) scope.launch { shareMenuSetter(true, false) } else null
 
     /** Opens the folder holding the bundled font licences (extracted from the jar on first use). */
     fun openLicences() {

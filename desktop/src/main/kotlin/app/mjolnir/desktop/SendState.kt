@@ -92,6 +92,14 @@ data class SendState(
         return copy(text = text, links = links, selected = links.toSet() + selected.intersect(files.mapTo(HashSet()) { uploadUnitKey(it) })).withoutStaleRow()
     }
 
+    /** Adds the links in text shared from another app under what was pasted; links unticked before stay unticked. */
+    fun withShared(shared: String?): SendState {
+        if (shared == null) return this
+        if (extractUrls(shared).isEmpty()) return copy(notice = Messages.NO_LINKS)
+        val unticked = links.toSet() - selected
+        return withText(if (text.isBlank()) shared else "$text\n$shared").let { it.copy(selected = it.selected - (unticked - extractUrls(shared).toSet())) }
+    }
+
     /** Drops [urls] from the pasted text and the link list; the check marks of the remaining links are kept. */
     fun withoutLinks(urls: Set<String>): SendState {
         if (urls.isEmpty()) return this

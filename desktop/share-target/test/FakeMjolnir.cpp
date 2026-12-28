@@ -1,4 +1,4 @@
-// Stands in for Mjolnir.exe: writes the arguments it was started with to %MJOLNIR_SHARE_TEST_OUT% or args.txt beside it.
+// Stands in for Mjolnir.exe: writes the arguments it was started with to Mjolnir.exe.args.txt.
 #include <windows.h>
 #include <shellapi.h>
 #include <fstream>

@@ -21,11 +21,13 @@ data class SettingsDraft(
     val launchAtLogin: Boolean,
     val sendToMenu: Boolean,
     val keepInTray: Boolean,
+    val shareMenu: Boolean = false,
 )
 
 fun DesktopConfig.toDraft() = SettingsDraft(
     relayUrl = relayUrl, deviceName = deviceName, saveDir = saveDirPath().absolutePath,
     openLinksOnArrival = openLinksOnArrival, launchAtLogin = launchAtLogin, sendToMenu = sendToMenu, keepInTray = keepInTray,
+    shareMenu = shareMenu,
 )
 
 /** The message for the first thing wrong with the draft (relay address, name, then save folder), or null when it can be saved. */
