@@ -27,12 +27,13 @@ class AppControllerTest {
     private fun TestScope.controller(
         api: RelayApi, urls: MutableList<String> = mutableListOf(),
         launchAtLogin: (Boolean) -> Boolean = { false }, sendTo: (Boolean) -> Boolean = { false },
+        shareMenu: (Boolean, Boolean) -> ShareMenuResult = { _, _ -> ShareMenuResult.FAILED },
         config: String = """{"relayUrl":"https://a.example","deviceId":"old-id","token":"old-token","deviceName":"PC","saveDir":"${File(dir, "save").path.replace("\\", "\\\\")}"}""",
         voiceAudio: (() -> app.mjolnir.client.voice.clarity.VoiceClaritySettings, (String) -> Unit) -> app.mjolnir.client.voice.VoiceAudioFactory = { s, f -> app.mjolnir.desktop.voice.DesktopAudioFactory(s, f) },
     ): Pair<AppController, CoroutineScope> {
         File(dir, "config.json").writeText(config)
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
-        return AppController(dir, scope, launchAtLoginSetter = launchAtLogin, sendToSetter = sendTo, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = voiceAudio) { url, _ -> urls += url; api } to scope
+        return AppController(dir, scope, launchAtLoginSetter = launchAtLogin, sendToSetter = sendTo, shareMenuSetter = shareMenu, newUpdater = { offlineUpdater(dir, it) }, newVoiceAudio = voiceAudio) { url, _ -> urls += url; api } to scope
     }
 
     private fun TestScope.notes(c: AppController): MutableList<String> {
@@ -212,6 +213,45 @@ class AppControllerTest {
         c.handOff(listOf(f2)).join()
         assertEquals(listOf(MainTab.SEND, MainTab.SEND), opened)
         assertEquals(2, c.send.value.files.size)
+    }
+
+    // The Windows Share panel: the link joins the queue, next to what is there, and nothing is sent.
+    @Test fun sharedLinkJoinsTheQueue() = runTest {
+        val fake = FakeRelayApi().apply { peers += phone }
+        val (c, _) = controller(fake)
+        c.refreshPeers()
+        val opened = mutableListOf<MainTab>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { c.openRequests.collect { opened += it } }
+        c.updateSend { it.withText("https://a.com https://b.com").copy(selected = setOf("https://a.com")) }
+        c.onLaunchedAgain(emptyList(), MainTab.DEVICES, "https://new.example/x")!!.join()
+        assertEquals(listOf("https://a.com", "https://b.com", "https://new.example/x"), c.send.value.links)
+        assertEquals(setOf("https://a.com", "https://new.example/x"), c.send.value.selected) // an unticked link stays unticked
+        assertEquals(listOf(MainTab.SEND), opened)
+        assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test fun sharedTextWithoutALinkSaysSo() = runTest {
+        val (c, _) = controller(FakeRelayApi())
+        c.updateSend { it.withText("https://a.com") }
+        c.handOff(emptyList(), "just words").join()
+        assertEquals(Messages.NO_LINKS, c.send.value.notice)
+        assertEquals("https://a.com", c.send.value.text)
+    }
+
+    @Test fun shareMenuSettingFollowsWhatWindowsAccepted() = runTest {
+        var answer = ShareMenuResult.DECLINED; val asked = mutableListOf<Pair<Boolean, Boolean>>()
+        val (c, scope) = controller(FakeRelayApi(), shareMenu = { on, mayAsk -> asked += on to mayAsk; answer })
+        val on = c.config.value.toDraft().copy(shareMenu = true)
+        assertEquals(SHARE_MENU_DECLINED, c.applySettings(on)); assertFalse(c.config.value.shareMenu)
+        answer = ShareMenuResult.FAILED
+        assertEquals(SHARE_MENU_FAILED, c.applySettings(on)); assertFalse(c.config.value.shareMenu)
+        assertNull(c.ensureShareMenu()) // off: nothing to keep up
+        answer = ShareMenuResult.OK
+        assertNull(c.applySettings(on)); assertTrue(c.config.value.shareMenu)
+        c.ensureShareMenu()!!.join() // at start, after an update: never an administrator prompt
+        assertNull(c.applySettings(c.config.value.toDraft().copy(shareMenu = false))); assertFalse(c.config.value.shareMenu)
+        assertEquals(listOf(true to true, true to true, true to true, true to false, false to true), asked)
+        scope.cancel()
     }
 
     @Test fun uncheckedFileStaysAfterSend() = runTest {

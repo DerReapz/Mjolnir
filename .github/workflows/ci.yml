@@ -88,11 +88,58 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+      # Puts Mjolnir in the Windows Share panel; only on pushes to main with both secrets. Without them the app has no
+      # such setting. See README → *Windows Share menu signing setup*.
+      - name: Build the Share panel entry
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SHARE_PFX_B64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_SHARE_PFX_PASSWORD }}
+        run: |
+          if (-not $env:PFX_B64 -or -not $env:PFX_PASSWORD) {
+            '::warning::The Windows Share menu secrets are missing: this release has no Share menu setting.'
+            exit 0
+          }
+          $pfx = "$env:RUNNER_TEMP\share.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+            ./desktop/share-target/build.ps1 -Version "1.0.$env:MJOLNIR_BUILD" -Pfx $pfx -PfxPassword $env:PFX_PASSWORD -Out desktop/build/share-target/windows/share
+          } finally {
+            Remove-Item $pfx -ErrorAction Ignore
+          }
       - run: ./gradlew :desktop:packageMsi
       - uses: actions/upload-artifact@v4
         with:
           name: mjolnir-msi
           path: desktop/build/compose/binaries/main/msi/*.msi
+  # Shares a link and a file to Mjolnir through the real panel on Windows 11. Not needed by the release job: it drives
+  # the desktop of a hosted runner, whose surprises shouldn't hold up a release.
+  share-panel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            args: ''
+          - os: windows-latest # x64, like most PCs, but a Windows Server: the entry only goes on and off
+            args: -NoPanel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - shell: pwsh
+        run: ./desktop/share-target/test/run.ps1 ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: share-panel-${{ matrix.os }}
+          path: ${{ runner.temp }}/share-*.png
   release:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     needs: [test, windows]

@@ -140,7 +140,7 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             messageIsError = error != null
             // A Windows setting that failed keeps its saved value: show that, not the ticked box.
             val saved = c.config.value
-            draft = draft.copy(launchAtLogin = saved.launchAtLogin, sendToMenu = saved.sendToMenu)
+            draft = draft.copy(launchAtLogin = saved.launchAtLogin, sendToMenu = saved.sendToMenu, shareMenu = saved.shareMenu)
             if (error == null) draft = draft.copy(relayUrl = RelayUrls.normalize(draft.relayUrl) ?: draft.relayUrl, deviceName = draft.deviceName.trim())
         }
     }
@@ -182,6 +182,7 @@ fun SettingsTab(c: AppController, parent: Component? = null) {
             message = message, isError = messageIsError, saving = saving,
             onLicences = c::openLicences, onSave = ::save, liveStatus = liveStatus,
             version = remember { appVersion() }, updateCheck = updateCheck, onCheckUpdates = { c.checkForUpdates() },
+            shareMenuAvailable = remember { app.mjolnir.desktop.shareMenuDir() != null },
             relayUpdate = relayUpdate.takeIf { relayAdmin }, onUpdateRelay = { confirmRelayUpdate = true },
             accountCard = signedIn?.let { s ->
                 {
@@ -267,6 +268,8 @@ fun SettingsTabContent(
     /** The relay's version and its own update, with *Update relay*; null (anyone but the relay's admin) hides the row. */
     relayUpdate: RelayUpdateUi? = null,
     onUpdateRelay: () -> Unit = {},
+    /** True when this build can be shown in the Windows Share panel ([app.mjolnir.desktop.shareMenuDir]). */
+    shareMenuAvailable: Boolean = false,
     /** The Voice card, under the others; it applies at once, not with Save. */
     voiceCard: (@Composable () -> Unit)? = null,
     /** *Privacy* (the people blocked, with *Unblock*) on a relay with friends; it applies at once, not with Save. */
@@ -321,6 +324,7 @@ fun SettingsTabContent(
                 SettingsCard("Windows", Modifier.weight(1f).fillMaxHeight()) {
                     CheckRow("Start Mjolnir when I sign in to Windows", draft.launchAtLogin) { onDraft(draft.copy(launchAtLogin = it)) }
                     CheckRow("Show Mjolnir in Explorer's Send to menu", draft.sendToMenu) { onDraft(draft.copy(sendToMenu = it)) }
+                    if (shareMenuAvailable) CheckRow("Show Mjolnir in the Windows Share menu", draft.shareMenu) { onDraft(draft.copy(shareMenu = it)) }
                     CheckRow("Keep running in the tray when I close this window", draft.keepInTray) { onDraft(draft.copy(keepInTray = it)) }
                 }
             }

@@ -30,6 +30,16 @@ class SettingsTabTest {
         onNodeWithText("Mjolnir $APP_VERSION", substring = true).assertExists()
     }
 
+    // Only a build that carries the signed package can offer it.
+    @Test fun shareMenuBoxOnlyWhenAvailable() = runComposeUiTest {
+        var available by mutableStateOf(false); var d by mutableStateOf(draft)
+        setContent { MjolnirTheme { SettingsTabContent(d, { d = it }, null, RelayTest.Idle, {}, {}, null, {}, {}, shareMenuAvailable = available) } }
+        onAllNodesWithText("Show Mjolnir in the Windows Share menu").assertCountEquals(0)
+        available = true
+        onNodeWithText("Show Mjolnir in the Windows Share menu").performClick()
+        assertEquals(true, d.shareMenu)
+    }
+
     // Item 2: Settings → Keep recent clips: the choices, what the cache holds, Clear clips; a pick applies at once.
     @Test fun keepRecentClipsCard() = runComposeUiTest {
         val gb = 1L shl 30

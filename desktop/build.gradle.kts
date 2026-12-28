@@ -72,6 +72,8 @@ compose.desktop {
             packageVersion = rootProject.extra["mjolnirVersion"] as String
             description = "Send tabs and files between your phone and this PC"
             vendor = "Mjolnir"
+            // Windows only, and only when desktop/share-target/build.ps1 ran first: what puts Mjolnir in the Share panel.
+            appResourcesRootDir.set(layout.buildDirectory.dir("share-target"))
             // From suggestRuntimeModules, plus jdk.crypto.ec, which TLS (ECDHE) needs on JDK 21 but jdeps cannot see.
             // jdk.unsupported.desktop: JavaFX's Swing interop (JFXPanel) for the chat video player.
             modules("java.instrument", "java.management", "jdk.unsupported", "jdk.crypto.ec", "jdk.unsupported.desktop")

@@ -28,6 +28,7 @@ fun main(args: Array<String>) {
     val controller = AppController()
     controller.start()
     controller.ensureSendToShortcut()
+    controller.ensureShareMenu()
     application(exitProcessOnExit = true) {
         TrayApp(controller, primary.incoming, background = launch.background, onQuit = {
             controller.shutdown()

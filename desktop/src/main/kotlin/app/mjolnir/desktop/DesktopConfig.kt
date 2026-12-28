@@ -20,6 +20,8 @@ data class DesktopConfig(
     val saveDir: String? = null,
     val sendToMenu: Boolean = true,
     val openLinksOnArrival: Boolean = true,
+    /** Mjolnir in the Windows Share panel (see ShareMenu.kt). Off by default: turning it on needs an administrator once. */
+    val shareMenu: Boolean = false,
     val keepInTray: Boolean = true,
     /** Noise removal, echo reduction and the chosen microphone and speaker. */
     val voice: VoiceClaritySettings = VoiceClaritySettings(),

@@ -262,3 +262,13 @@ Needs a relay with `MJOLNIR_MAX_STORAGE_MB` and `MJOLNIR_MAX_FILE_MB` raised (e.
 - **The apps follow the relay's limit:** set `MJOLNIR_MAX_FILE_MB` to `50`, redeploy and reopen the apps: a 60 MB file is refused with `(max 50 MB)`.
 - **Offline PC:** quit Mjolnir on the PC, send it a photo and a link, restart the relay, then start Mjolnir: both arrive.
 - **A download doesn't hold up the PC:** while the PC receives a file of several GB, call it from another account: it rings at once, and chat messages appear.
+
+## Windows Share menu
+
+Needs a release built with the `WINDOWS_SHARE_PFX_…` secrets. CI's `share-panel` job shares a link and a file through the real panel on Windows 11, with a stand-in for `Mjolnir.exe`; check the rest by hand.
+
+- **Turn it on:** Settings → *Show Mjolnir in the Windows Share menu* → *Save*: Windows asks for an administrator. Answer *No*: the box unticks and a message says Windows needs an administrator's OK. Tick it again and answer *Yes*: `Saved`.
+- **Share a tab:** in the browser press *Share* and pick *Mjolnir*: the window comes to the front on the Send tab with the link ticked and the last device selected; nothing is sent until *Send*. Repeat with Mjolnir closed.
+- **Share a file** from Explorer the same way.
+- **After an update** the entry still works and Windows doesn't ask again.
+- **Turn it off:** Mjolnir is gone from the panel.

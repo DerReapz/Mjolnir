@@ -290,13 +290,15 @@ The window uses the layout above (minimum size 800×600). The rail's **Send** op
   - *Connection:* relay address, live status and a *Test* button.
   - *This PC:* device name.
   - *Receiving:* save folder (default `Downloads\Mjolnir`) and *Open received links in my browser straight away*.
-  - *Windows:* *Start Mjolnir when I sign in to Windows*, *Show Mjolnir in Explorer's Send to menu*, and *Keep running in the tray when I close this window*.
+  - *Windows:* *Start Mjolnir when I sign in to Windows*, *Show Mjolnir in Explorer's Send to menu*, *Show Mjolnir in the Windows Share menu* (builds signed for it), and *Keep running in the tray when I close this window*.
 
 Closing the window hides it to the tray; with *Keep running in the tray when I close this window* off, closing it quits Mjolnir.
 
 Mjolnir adds itself to Explorer's *Send to* menu (right-click files or folders → *Send to* → *Mjolnir*; on Windows 11 it is under *Show more options*). The selection opens on the Send tab of the running Mjolnir's window (brought to the front), or starts it. Untick *Show Mjolnir in Explorer's Send to menu* in Settings to remove the entry.
 
-**Uninstalling** leaves the *Send to* shortcut behind: untick *Show Mjolnir in Explorer's Send to menu* in Settings first, or delete `%APPDATA%\Microsoft\Windows\SendTo\Mjolnir.lnk` afterwards. Also untick *Start Mjolnir when I sign in to Windows* before uninstalling, or its sign-in entry (a `Run` registry value) stays behind.
+**Windows Share menu:** tick *Show Mjolnir in the Windows Share menu* and Mjolnir appears in the panel that a browser's or another app's *Share* button opens (Windows 10 version 2004 or later). Pick it and the link or files join the Send tab with your last device selected; nothing is sent until you press *Send*. Windows asks for an administrator once, to trust the certificate the entry is signed with; updates don't ask again. Text without a link, and pictures that aren't files, aren't taken. The setting is missing in builds made without the certificate (see *Windows Share menu signing setup*).
+
+**Uninstalling** leaves the *Send to* shortcut behind: untick *Show Mjolnir in Explorer's Send to menu* in Settings first, or delete `%APPDATA%\Microsoft\Windows\SendTo\Mjolnir.lnk` afterwards. Untick *Show Mjolnir in the Windows Share menu* first too (or run `Get-AppxPackage Mjolnir.Share | Remove-AppxPackage` in PowerShell); to stop trusting the certificate as well, delete *Mjolnir* under *Trusted People* in `certlm.msc`. Also untick *Start Mjolnir when I sign in to Windows* before uninstalling, or its sign-in entry (a `Run` registry value) stays behind.
 
 Settings and state live in `%APPDATA%\Mjolnir` (`config.json`, `seen.json`, `outbox.json`). Delete that folder to start over.
 
@@ -355,6 +357,27 @@ Then on GitHub open the repository's **Settings → Secrets and variables → Ac
 Type these into GitHub yourself; never commit the keystore or put the passwords anywhere else. Delete the `.b64` file afterwards and keep `mjolnir-release.jks` and its password somewhere safe (a password manager and a backup). Losing the key means every phone has to uninstall and reinstall once more.
 
 With the secrets set, CI builds `:android:assembleRelease` on `main`; without them it falls back to the debug APK, warns in the run summary and marks the release a pre-release. To sign a release build locally, set the same values as Gradle properties or environment variables, with `ANDROID_KEYSTORE_FILE` pointing at the `.jks` file; without all four the release APK is left unsigned.
+
+### Windows Share menu signing setup
+
+Optional: without it, releases work but have no *Show Mjolnir in the Windows Share menu* setting. Windows only lists signed apps in its Share panel, so CI signs a small package with your own certificate. Create it once, in PowerShell on your PC; it asks you to choose a password:
+
+```powershell
+$password = Read-Host 'Choose a password' -AsSecureString
+$cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Mjolnir' -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(30) -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+Export-PfxCertificate $cert -FilePath "$HOME\mjolnir-share.pfx" -Password $password
+Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\mjolnir-share.pfx")) | Set-Clipboard
+```
+
+Then add two repository secrets under **Settings → Secrets and variables → Actions**:
+
+| Secret | Value |
+| --- | --- |
+| `WINDOWS_SHARE_PFX_B64` | paste: the last command put it on the clipboard |
+| `WINDOWS_SHARE_PFX_PASSWORD` | the password you chose |
+
+Never commit the certificate. Keep `mjolnir-share.pfx` and its password somewhere safe: anyone with both can sign apps that a PC with the setting on will trust, and with a new certificate every PC has to turn the setting off and on again.
 
 ### The first updatable version needs one last reinstall
 
