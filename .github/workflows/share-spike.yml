@@ -1,0 +1,54 @@
+name: Share spike
+on:
+  push:
+    branches: [claude/kind-lamport-l0pg1l]
+permissions:
+  contents: read
+jobs:
+  spike:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Environment]::OSVersion.Version
+          cd desktop/share-target
+          . ./tools.ps1
+          $c = New-SelfSignedCertificate -Type Custom -Subject 'CN=Mjolnir' -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}')
+          $p = ConvertTo-SecureString throwaway -AsPlainText -Force
+          Export-PfxCertificate $c -FilePath $env:RUNNER_TEMP\t.pfx -Password $p | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($c.Thumbprint)"
+          $app = "$env:RUNNER_TEMP\Mjolnir app"; $share = "$app\app\resources\share"
+          ./build.ps1 -Version 1.0.999 -Pfx $env:RUNNER_TEMP\t.pfx -PfxPassword throwaway -Out $share
+          Invoke-Cl (Resolve-Path test/FakeMjolnir.cpp) "$app\Mjolnir.exe"
+          Invoke-Cl (Resolve-Path test/ShareProbe.cpp) "$env:RUNNER_TEMP\ShareProbe.exe"
+          dir $share
+          function Reg { powershell -NoProfile -NonInteractive -Command "`$ErrorActionPreference='Stop'; Add-AppxPackage -Path '$share\Mjolnir.msix' -ExternalLocation '$app'; Get-AppxPackage Mjolnir.Share | Format-List Name,Version,Status,SignatureKind,InstallLocation"; $LASTEXITCODE }
+          foreach ($store in 'none','CurrentUser','LocalMachine') {
+            "=== trust: $store"
+            if ($store -ne 'none') { Import-Certificate "$share\Mjolnir.cer" -CertStoreLocation "Cert:\$store\TrustedPeople" | Out-Null }
+            $r = Reg; $r
+            if ($r[-1] -eq 0) { "REGISTERED WITH: $store"; break }
+          }
+          "=== share targets"
+          Get-ChildItem 'HKCU:\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId' -ErrorAction Continue | ForEach-Object Name
+          "=== probe"
+          cd $env:RUNNER_TEMP
+          $pr = Start-Process .\ShareProbe.exe -PassThru; Start-Sleep 5
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = [Drawing.Bitmap]::new($b.Width,$b.Height); [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0,0,0,0,$bmp.Size); $bmp.Save("$env:RUNNER_TEMP\shot.png")
+          $pr.WaitForExit(60000); "probe exit $($pr.ExitCode)"
+          Get-Content probe*.log
+          "=== args"; Get-Content "$app\Mjolnir.exe.args.txt" -ErrorAction Continue
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shot-${{ matrix.os }}
+          path: ${{ runner.temp }}/shot.png
