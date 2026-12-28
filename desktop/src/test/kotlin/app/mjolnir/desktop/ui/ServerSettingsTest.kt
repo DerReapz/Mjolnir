@@ -372,8 +372,15 @@ class ServerSettingsTest {
                 )
             }
         }
-        onAllNodesWithText("$base/i/NEWCODE1").assertCountEquals(2) // the new link and its row
-        for (node in onAllNodesWithText(base, substring = true).fetchSemanticsNodes()) assertWhole(node, "link")
+        onAllNodesWithText("$base/i/NEWCODE1", useUnmergedTree = true).assertCountEquals(2) // the new link and its row
+        val links = onAllNodesWithText(base, substring = true, useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals(3, links.size)
+        for (node in links) {
+            assertWhole(node, "link")
+            val laidOut = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(laidOut)
+            assertTrue(!laidOut.single().hasVisualOverflow, "the whole link shows, without an ellipsis")
+        }
         mainClock.autoAdvance = false
         onAllNodesWithText(Messages.COPY)[0].performScrollTo().performClick()
         onAllNodesWithText(Messages.COPY).onLast().performScrollTo().performClick()

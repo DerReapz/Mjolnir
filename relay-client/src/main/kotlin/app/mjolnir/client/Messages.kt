@@ -69,7 +69,6 @@ object Messages {
     fun notSent(reason: String) = "Not sent: $reason."
 
     // ---- The phone's Send tab ----
-    const val SEND = "Send"
     const val HOLD_TO_SEND = "Hold and swipe up, or tap Send"
     const val ARMED = "Swipe up or flick!"
     const val NOTHING_CHOSEN = "Choose something to send"

@@ -175,7 +175,7 @@ fun ThrowScreen(
     BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { overlayOrigin = it.positionInWindow() }) {
         val compact = maxHeight < 600.dp // a small phone: a smaller hammer, so the tray keeps some room
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = if (compact) 4.dp else 20.dp, bottom = if (compact) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 HammerImage(Modifier.size(32.dp))
                 Text(
                     "MJOLNIR", Modifier.padding(start = 10.dp).weight(1f),
@@ -192,7 +192,7 @@ fun ThrowScreen(
             val throwing = state.phase == ThrowPhase.Throwing
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (compact) 8.dp else 18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (state.tray.isNotEmpty()) {
