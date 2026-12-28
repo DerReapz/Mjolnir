@@ -16,7 +16,9 @@ function Save-Screen([string] $name) {
 
 function Set-ShareMenu([string] $on) {
     $env:MJOLNIR_SHARE_TEST_APP = $app; $env:MJOLNIR_SHARE_TEST_ON = $on
-    Invoke-Tool "$root\gradlew.bat" -p $root :desktop:test --tests '*ShareMenuWindowsTest*' --rerun
+    Remove-Item "$tmp\share-menu.log" -ErrorAction Ignore
+    try { Invoke-Tool "$root\gradlew.bat" -p $root :desktop:test --tests '*ShareMenuWindowsTest*' --rerun }
+    finally { "PowerShell said: $(Get-Content -Raw "$tmp\share-menu.log" -ErrorAction Ignore)" | Out-Host }
 }
 
 # Shares [what] (a link or a file's path) and checks what Mjolnir.exe was started with.

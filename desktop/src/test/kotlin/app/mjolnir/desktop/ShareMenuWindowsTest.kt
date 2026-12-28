@@ -12,8 +12,16 @@ class ShareMenuWindowsTest {
         val app = File(System.getenv("MJOLNIR_SHARE_TEST_APP"))
         val dir = shareMenuDir(File(app, "app/resources").path)
         val on = System.getenv("MJOLNIR_SHARE_TEST_ON") == "true"
-        assertEquals(ShareMenuResult.OK, setShareMenu(on, mayAsk = true, dir = dir, exePath = File(app, "Mjolnir.exe").path, version = "1.0.999"))
+        fun set(on: Boolean, mayAsk: Boolean) = setShareMenu(on, mayAsk, dir, File(app, "Mjolnir.exe").path, "1.0.999", exec = ::runAndPrint)
+        assertEquals(ShareMenuResult.OK, set(on, mayAsk = true))
         // As at the next start: nothing to ask, nothing to change.
-        if (on) assertEquals(ShareMenuResult.OK, setShareMenu(true, mayAsk = false, dir = dir, exePath = File(app, "Mjolnir.exe").path, version = "1.0.999"))
+        if (on) assertEquals(ShareMenuResult.OK, set(true, mayAsk = false))
+    }
+
+    /** As [runProcess], but what PowerShell said (why it failed) lands in the test's output. */
+    private fun runAndPrint(command: List<String>): Int {
+        val p = ProcessBuilder(command).redirectErrorStream(true).start()
+        File(System.getenv("RUNNER_TEMP"), "share-menu.log").appendText(p.inputStream.readBytes().decodeToString() + "\n")
+        return p.waitFor().also { println("exit $it") }
     }
 }

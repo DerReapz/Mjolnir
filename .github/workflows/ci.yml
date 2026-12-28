@@ -124,7 +124,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          architecture: x64 # Compose and JavaFX: the same program people install, run through emulation
       - uses: gradle/actions/setup-gradle@v4
       - shell: pwsh
         run: ./desktop/share-target/test/run.ps1
