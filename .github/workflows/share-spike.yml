@@ -36,11 +36,16 @@ jobs:
           }
           function Probe($n) {
             "=== probe $n"; Push-Location $env:RUNNER_TEMP; Remove-Item probe*.log -ErrorAction Ignore
-            $pr = Start-Process .\ShareProbe.exe -PassThru; Start-Sleep 6; Shot "$n-6s"; Start-Sleep 9; Shot "$n-15s"
-            $null = $pr.WaitForExit(30000); "exit $($pr.ExitCode)"; Get-Content probe*.log -ErrorAction Ignore; Pop-Location
+            # Not elevated, like a browser: a scheduled task of the signed-in user with a limited token.
+            $a = New-ScheduledTaskAction -Execute "$env:RUNNER_TEMP\ShareProbe.exe" -WorkingDirectory $env:RUNNER_TEMP
+            $u = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+            Register-ScheduledTask "probe-$n" -Action $a -Principal $u -Force | Out-Null
+            Start-ScheduledTask "probe-$n"; Start-Sleep 6; Shot "$n-6s"; Start-Sleep 9; Shot "$n-15s"
+            for ($i = 0; $i -lt 20 -and (Get-Process ShareProbe -ErrorAction Ignore); $i++) { Start-Sleep 1 }
+            "exit $((Get-ScheduledTaskInfo "probe-$n").LastTaskResult)"; Get-Content probe*.log -ErrorAction Ignore; Pop-Location
           }
           "EnableLUA $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
-          whoami /groups | Select-String 'Label|S-1-5-32-544'
+          whoami /groups | Select-String 'Label' | ForEach-Object Line
           Probe control
           Import-Certificate "$share\Mjolnir.cer" -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
           Reg
