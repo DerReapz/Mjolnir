@@ -52,6 +52,8 @@ class VoiceHub {
     private val roomByPerson = HashMap<String, String>()
     /** Participants that said they are muted; a person is unmuted again when they leave their room. */
     private val muted = HashSet<String>()
+    /** The most people each room held at once, recorded with the join itself, so no leave can come in between. */
+    private val peaks = HashMap<String, Int>()
 
     /** The voice routes set this to close the voice sockets of [personIds] that were removed from [roomId] by the relay. */
     @Volatile var onRemoved: (roomId: String, personIds: List<String>) -> Unit = { _, _ -> }
@@ -117,12 +119,21 @@ class VoiceHub {
             return JoinResult.FULL
         }
         members.add(personId)
+        peaks[roomId] = maxOf(peaks[roomId] ?: 0, members.size)
         roomByPerson[personId] = roomId
         if (current != null) {
             removeLocked(current, personId)
             muted.remove(personId) // a new room starts unmuted (the app says so again if it is muted)
             JoinResult.MOVED(current)
         } else JoinResult.JOINED
+    }
+
+    /** The most people [roomId] held at once, also when they have left since; kept until [closeRoom] or [forgetPeak]. */
+    internal fun peakOf(roomId: String): Int = synchronized(lock) { peaks[roomId] ?: 0 }
+
+    /** [roomId] is no call's room (any more): nobody asks for its peak. */
+    internal fun forgetPeak(roomId: String) {
+        synchronized(lock) { peaks.remove(roomId) }
     }
 
     /** Removes [personId] from [roomId]; false when they were not there. */
@@ -140,6 +151,7 @@ class VoiceHub {
      */
     fun closeRoom(roomId: String, reason: String? = null): List<String> {
         val gone = synchronized(lock) {
+            peaks.remove(roomId)
             val members = rooms.remove(roomId)?.toList() ?: emptyList()
             members.forEach { roomByPerson.remove(it); muted.remove(it) }
             members

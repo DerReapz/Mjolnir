@@ -204,12 +204,14 @@ private fun RelayDeps.onCallTimeout(call: CallService.Call) {
  * still rang is missed: the caller hung up), or, in a DM that held both, as soon as one of them is gone.
  */
 fun RelayDeps.callParticipantsChanged(roomId: String) {
-    val call = calls.callOfRoom(roomId) ?: return
+    val call = calls.callOfRoom(roomId) ?: return voice.forgetPeak(roomId)
     val people = voice.participants(roomId)
+    val peak = voice.peakOf(roomId)
     if (call.ringing && call.calleeId != null && call.calleeId in people) acceptCall(call.chatId, call.calleeId, null)
     synchronized(calls.lock) {
         if (calls.callOfRoom(roomId) !== call) return
-        call.peak = maxOf(call.peak, people.size)
+        // Not from [people]: someone may have left between a join and this look, and the call must still end.
+        call.peak = maxOf(call.peak, peak)
         if (call.kind == ChatKind.GROUP_DM && people.isNotEmpty() && call.answeredAtMs == null) {
             call.answeredAtMs = clock.nowMs()
             call.cancelTimer?.invoke()

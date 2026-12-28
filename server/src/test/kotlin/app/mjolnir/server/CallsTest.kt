@@ -260,6 +260,24 @@ class CallsTest {
         listOf(la, lb).forEach { it.ws.close() }
     }
 
+    /** The caller goes after the callee took their seat, but before the relay looked at who is in the room. */
+    @Test fun hangUpWhileTheOtherJoinsEndsTheCall() = relayTest(limits = many, callTimer = ManualCallTimer()) {
+        val a = register("Ann"); val b = register("Bo")
+        val dm = friendsWithDm(a, b)
+        val la = listen(a); val lb = listen(b)
+        val room = roomOf(a, dm.id)
+        val sa = voice(a, room); sa.awaitRoster(accountOf(a))
+        assertIs<RelayEvent.CallRinging>(lb.nextCall())
+        assertEquals(HttpStatusCode.OK, accept(b, dm.id).status)
+        assertEquals(RelayEvent.CallAnswered(dm.id), la.nextCall())
+        deps.voice.afterJoin = { _, device -> if (device == b.deviceId) deps.leaveCallOf(dm.id, accountOf(a)) }
+        val sb = voice(b, room)
+        assertEquals(CloseReason(VOICE_CLOSE_CODE, "call_ended"), sb.closedWith())
+        for (l in listOf(la, lb)) assertEquals(listOf<RelayEvent>(RelayEvent.CallEnded(dm.id, CallEndReason.ENDED)), l.callsWithin())
+        assertNull(deps.calls.callOfRoom(room))
+        listOf(la, lb).forEach { it.ws.close() }
+    }
+
     @Test fun blockedCallerNeverRings() = relayTest(limits = many, callTimer = ManualCallTimer()) {
         val timer = deps.callTimer as ManualCallTimer
         val a = register("Ann"); val b = register("Bo"); val c = register("Cy")
