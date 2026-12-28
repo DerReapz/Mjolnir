@@ -67,16 +67,16 @@ if ($version -ne '1.0.999.0') { throw "Not registered: '$version'" }
 'PASS on'
 
 if (-not $NoPanel) {
-# The runner's first-sign-in screen covers the desktop.
-Stop-Process -Force -ErrorAction Ignore -Name WWAHost
-Start-Sleep 5
-if (-not (Get-Process explorer -ErrorAction Ignore)) { Start-Process explorer; Start-Sleep 10 }
-Stop-Process -Force -ErrorAction Ignore -Name wsl, StartMenuExperienceHost
-(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 3
+    # The runner's first-sign-in screen covers the desktop.
+    Stop-Process -Force -ErrorAction Ignore -Name WWAHost
+    Start-Sleep 5
+    if (-not (Get-Process explorer -ErrorAction Ignore)) { Start-Process explorer; Start-Sleep 10 }
+    Stop-Process -Force -ErrorAction Ignore -Name wsl, StartMenuExperienceHost
+    (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 3
 
-Test-Share link 'https://example.com/a?b=1&c=%22x%22'
-$file = "$tmp\a shared file.txt"; Set-Content $file 'hello'
-Test-Share file $file
+    Test-Share link 'https://example.com/a?b=1&c=%22x%22'
+    $file = "$tmp\a shared file.txt"; Set-Content $file 'hello'
+    Test-Share file $file
 }
 
 Set-ShareMenu false

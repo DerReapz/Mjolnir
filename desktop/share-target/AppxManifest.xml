@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Gives the installed app the identity Windows asks of anything in its Share panel. Holds no program: Windows finds
-     that in the install folder, given when the package is registered (ShareTarget.kt). build.ps1 fills in @VERSION@. -->
+     that in the install folder, given when the package is registered (ShareMenu.kt). build.ps1 fills in @VERSION@. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"

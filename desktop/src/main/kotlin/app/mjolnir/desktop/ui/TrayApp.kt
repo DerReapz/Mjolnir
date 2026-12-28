@@ -31,9 +31,9 @@ import androidx.compose.ui.window.Notification
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberTrayState
-import app.mjolnir.desktop.launchItems
 import app.mjolnir.desktop.AppController
 import app.mjolnir.desktop.MainTab
+import app.mjolnir.desktop.launchItems
 import app.mjolnir.desktop.showWindowAtStart
 import app.mjolnir.protocol.RelayEvent
 import javax.imageio.ImageIO
@@ -70,7 +70,8 @@ fun ApplicationScope.TrayApp(c: AppController, incoming: Flow<List<String>> = em
     LaunchedEffect(Unit) {
         c.openRequests.collect { tab -> showMain = true; mainTab = tab }
     }
-    // Paths from Explorer's *Send to* and links from the Windows Share panel (this launch or a later one): the controller queues them and asks for the window.
+    // Paths from Explorer's *Send to* and links from the Windows Share panel (this launch or a later one): the controller queues
+    // them and asks for the window.
     LaunchedEffect(Unit) {
         incoming.collect { paths ->
             val items = launchItems(paths)
