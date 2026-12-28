@@ -244,3 +244,10 @@ Needs the relay and both apps on this version, a PC and a phone on Wi-Fi, and a 
 - **Defaults:** *New voice channel* on a channel in a locked category opens *New channel* on *Voice channel* with that category's lock hint, and the new voice channel lands in that category. The *New channel* link and a category's **+** open *New channel* on *Text channel*. *Invite people* opens the Invite window. *Edit channel* renames and moves the channel; *Delete* asks first.
 - **Pins follow you:** pin two channels on the PC: they show in *Pinned* at the top, in that order, and within seconds on the phone signed in to the same account. Another person sees no change. Unpin on the phone: it goes from the PC too.
 
+## The phone's Send tab and invite links
+Needs a phone and another paired device, and a server where you may create invites.
+- **Send button:** attach one image, pick the device, tap *Send*: a row appears under *On the way*, then the image arrives on the other device.
+- **Swipe up:** the same with a hold on the hammer and a swipe up; one image arrives, not two. Repeat holding the hammer and flicking the phone.
+- **Letting go:** hold the hammer and let go without moving: `Not sent. Swipe up or tap Send.` shows and nothing is sent. Slide the finger sideways off the hammer first: it stays armed until you lift.
+- **Small phone:** the *Send* button is whole on screen, with at least one tray row above the hammer.
+- **Invite link (PC and phone):** *Create link* shows the whole `https://…/i/…` link, wrapped if long; *Copy* reads *Copied* for a moment and pastes that exact link. Each link in the list below has its own *Copy*.

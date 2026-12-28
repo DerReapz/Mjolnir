@@ -68,6 +68,14 @@ object Messages {
     fun leftOut(n: Int) = if (n == 1) "1 file over 100 MB was left out" else "$n files over 100 MB were left out"
     fun notSent(reason: String) = "Not sent: $reason."
 
+    // ---- The phone's Send tab ----
+    const val SEND = "Send"
+    const val HOLD_TO_SEND = "Hold and swipe up, or tap Send"
+    const val ARMED = "Swipe up or flick!"
+    const val NOTHING_CHOSEN = "Choose something to send"
+    /** The hammer was let go without a throw. */
+    const val LET_GO = "Not sent. Swipe up or tap Send."
+
     // ---- Updates ----
     const val INSTALL = "Install"
     const val INSTALLING = "Installing…"
@@ -189,6 +197,9 @@ object Messages {
     const val REMOVED_BY_ADMIN = "Removed by the server admin"
     const val ADMIN_VIEW = "admin view"
     const val COPY_LINK = "Copy link"
+    const val COPY = "Copy"
+    /** What a copy button reads for a moment after a tap. */
+    const val COPIED = "Copied"
     const val SHARE = "Share…"
     const val EDIT = "Edit"
     const val DELETE = "Delete"

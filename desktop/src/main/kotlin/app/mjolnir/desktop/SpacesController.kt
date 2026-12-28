@@ -162,10 +162,13 @@ class SpacesController(
     fun createInvite(spaceId: String, expiresInMinutes: Int?, maxUses: Int?): Job = scope.launch {
         serverAction { api ->
             val invite = api.createInvite(spaceId, expiresInMinutes, maxUses)
-            _createdLink.value = api.inviteLink(invite.code) ?: invite.code
+            _createdLink.value = inviteLink(invite.code)
             fetchInvites(api, spaceId)
         }
     }
+
+    /** The whole link of an invite [code], to show and copy; the bare code when there is no relay address. */
+    fun inviteLink(code: String): String = api()?.inviteLink(code) ?: code
 
     fun dismissCreatedLink() { _createdLink.value = null }
 

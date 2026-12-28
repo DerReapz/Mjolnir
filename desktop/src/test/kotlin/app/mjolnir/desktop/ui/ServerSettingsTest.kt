@@ -359,6 +359,34 @@ class ServerSettingsTest {
         shot.writeBytes(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
     }
 
+    @Test fun inviteLinksShowWholeWithCopy() = androidx.compose.ui.test.runDesktopComposeUiTest(800, 700) {
+        val base = "https://a-rather-long-relay-name.my-home-network.example-dynamic-dns.org:8443"
+        fun invite(code: String) = app.mjolnir.protocol.Invite(code, "s1", ann, 0, null, now + 3_600_000, now)
+        val copied = mutableListOf<String>()
+        setContent {
+            MjolnirTheme {
+                ServerSettingsDialog(
+                    ServerSettingsUi(server(), "ann", chats, rooms["s1"].orEmpty(), listOf(invite("NEWCODE1"), invite("OLDCODE2")),
+                        "$base/i/NEWCODE1", now, { it.name }, linkOf = { "$base/i/$it" }),
+                    ServerSettingsActions(onCopy = { copied += it }), initialTab = ServerSettingsTab.INVITES, onClose = {},
+                )
+            }
+        }
+        onAllNodesWithText("$base/i/NEWCODE1").assertCountEquals(2) // the new link and its row
+        for (node in onAllNodesWithText(base, substring = true).fetchSemanticsNodes()) assertWhole(node, "link")
+        mainClock.autoAdvance = false
+        onAllNodesWithText(Messages.COPY)[0].performScrollTo().performClick()
+        onAllNodesWithText(Messages.COPY).onLast().performScrollTo().performClick()
+        assertEquals(listOf("$base/i/NEWCODE1", "$base/i/OLDCODE2"), copied)
+        mainClock.advanceTimeBy(500)
+        onAllNodesWithText(Messages.COPIED).assertCountEquals(2)
+        val image = org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap())
+        File("build/screenshots").apply { mkdirs() }.resolve("server-settings-invites.png")
+            .writeBytes(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
+        mainClock.advanceTimeBy(2500)
+        onAllNodesWithText(Messages.COPIED).assertCountEquals(0)
+    }
+
     @Test fun rowButtonsNeverClippedWhenNarrow() = androidx.compose.ui.test.runDesktopComposeUiTest(360, 600) {
         val long = chats + chat("c9", "a channel whose name is far too long for the row it sits in", "g", 2)
         setContent {

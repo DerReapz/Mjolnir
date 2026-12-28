@@ -67,6 +67,7 @@ import app.mjolnir.protocol.ROLE_COLORS
 import app.mjolnir.protocol.Role
 import app.mjolnir.protocol.Space
 import app.mjolnir.protocol.UpdateRoleRequest
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** The theme colour of a role colour token ([ROLE_COLORS]); the text colour for none. */
@@ -281,10 +282,21 @@ private fun RolesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettingsViewM
     ) { Text(Messages.NEW_ROLE) }
 }
 
+/** Copies the invite [link]; reads *Copied* for two seconds after a tap. */
 @Composable
-private fun InvitesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettingsViewModel) {
+private fun CopyButton(link: String) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
+    var taps by remember(link) { mutableStateOf(0) }
+    var copied by remember(link) { mutableStateOf(false) }
+    LaunchedEffect(taps) { if (taps > 0) { copied = true; delay(2000); copied = false } }
+    SmallButton(if (copied) Messages.COPIED else Messages.COPY) {
+        scope.launch { clipboard.setClipEntry(ClipData.newPlainText(Messages.INVITES, link).toClipEntry()); taps++ }
+    }
+}
+
+@Composable
+private fun InvitesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettingsViewModel) {
     if (Permissions.can(space, Permission.CREATE_INVITES, ui.selfId)) {
         var expiry by rememberSaveable { mutableStateOf<Int?>(InviteCode.DEFAULT_EXPIRY_MINUTES) }
         var uses by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -301,8 +313,8 @@ private fun InvitesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettingsVie
                 Modifier.fillMaxWidth().background(Forge.Surface, ButtonShape).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(link, Modifier.weight(1f), color = Forge.Accent, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                SmallButton(Messages.COPY_LINK) { scope.launch { clipboard.setClipEntry(ClipData.newPlainText(Messages.INVITES, link).toClipEntry()) } }
+                Text(link, Modifier.weight(1f).padding(vertical = 8.dp), color = Forge.Accent, fontSize = 13.sp) // whole: wraps, never cut
+                CopyButton(link)
             }
         }
     }
@@ -310,15 +322,17 @@ private fun InvitesTab(ui: ServerSettingsUi, space: Space, vm: ServerSettingsVie
     if (ui.invites.isEmpty()) Text(Messages.NO_INVITES, color = Forge.Muted)
     val now = rememberMinuteClock(vm::now)
     for (invite in ui.invites) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(invite.code, fontWeight = FontWeight.SemiBold)
+        val link = vm.linkOf(invite)
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Text(link, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "${Messages.inviteBy(ui.nameOf(invite.createdBy))} · ${Messages.inviteUses(invite.uses, invite.maxUses)} · ${Messages.inviteTimeLeft(now, invite.expiresAtMs)}",
-                    color = Forge.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Modifier.weight(1f), color = Forge.Muted, fontSize = 12.sp,
                 )
+                CopyButton(link)
+                if (Permissions.canRevoke(space, ui.selfId, invite)) SmallButton(Messages.REVOKE, muted = true) { vm.revokeInvite(invite) }
             }
-            if (Permissions.canRevoke(space, ui.selfId, invite)) SmallButton(Messages.REVOKE, muted = true) { vm.revokeInvite(invite) }
         }
     }
 }

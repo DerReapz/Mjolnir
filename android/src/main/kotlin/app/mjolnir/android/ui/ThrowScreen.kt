@@ -26,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -170,7 +172,8 @@ fun ThrowScreen(
     val flight = rememberHammerFlight(state.phase)
     var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
     var hammerCentre by remember { mutableStateOf<Offset?>(null) } // in window coordinates
-    Box(modifier.fillMaxSize().onGloballyPositioned { overlayOrigin = it.positionInWindow() }) {
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { overlayOrigin = it.positionInWindow() }) {
+        val compact = maxHeight < 600.dp // a small phone: a smaller hammer, so the tray keeps some room
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 HammerImage(Modifier.size(32.dp))
@@ -209,13 +212,23 @@ fun ThrowScreen(
                 }
             }
             HammerButton(
-                vm, sensor, state.phase, hasTarget = state.targetKey != null, flight = flight,
-                modifier = Modifier.padding(vertical = 12.dp), onCentre = { hammerCentre = it },
+                vm, sensor, state.phase, hasTarget = state.targetKey != null, hasSelection = state.selected.isNotEmpty(), flight = flight,
+                modifier = Modifier.padding(top = if (compact) 6.dp else 12.dp), compact = compact, onCentre = { hammerCentre = it },
             )
+            SendButton(enabled = state.canThrow, onClick = vm::sendNow)
         }
         FlyingHammer(flight, state.phase, start = hammerCentre?.let { it - overlayOrigin }) // above everything, unclipped, so it can leave the top of the screen
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 260.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (compact) 230.dp else 310.dp))
     }
+}
+
+/** Sends the selection with a tap, for when the hammer isn't wanted (or the phone has no motion sensor). */
+@Composable
+internal fun SendButton(enabled: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).heightIn(min = 48.dp), enabled,
+        shape = ButtonShape,
+    ) { Text(Messages.SEND, fontWeight = FontWeight.SemiBold) }
 }
 
 /** An uppercase muted section heading. */

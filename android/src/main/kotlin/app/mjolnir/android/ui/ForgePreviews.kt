@@ -39,7 +39,8 @@ private fun ThrowPreview() = Forged {
         OutgoingCard("12 files to Laptop", OutgoingStatus(running = true, progressPct = 45, currentName = "IMG_2041.jpg", waitingForWifi = false), onSendNow = {})
         OutgoingCard("report.pdf to Laptop", OutgoingStatus(running = true, progressPct = null, currentName = null, waitingForWifi = false), onSendNow = {})
     }
-    HammerDisc("Hold & flick to throw", enabled = true, armed = false, restAlpha = 1f, Modifier.padding(top = 16.dp))
+    HammerDisc(app.mjolnir.client.Messages.HOLD_TO_SEND, enabled = true, armed = false, restAlpha = 1f, Modifier.padding(top = 16.dp))
+    SendButton(enabled = true, onClick = {})
 }
 
 @Preview(widthDp = 390, heightDp = 600, showBackground = true)

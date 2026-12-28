@@ -1075,7 +1075,7 @@ fun ChatsTab(
             if (space == null) close() else ServerSettingsDialog(
                 ServerSettingsUi(
                     space, selfId, chats.filter { it.spaceId == space.id }, voiceRooms[space.id].orEmpty(),
-                    serverInvites[space.id].orEmpty(), createdLink, now, nicknameOf, notice = spaceNotice,
+                    serverInvites[space.id].orEmpty(), createdLink, now, nicknameOf, notice = spaceNotice, linkOf = c.spaces::inviteLink,
                 ),
                 serverSettingsActions(c, space), initialTab = d.tab, onClose = close,
             )

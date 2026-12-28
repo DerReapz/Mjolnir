@@ -47,25 +47,46 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import app.mjolnir.android.throwing.FlickSensor
+import app.mjolnir.client.Messages
 
 /** The label under the hammer: what the button says in each state. */
-fun hammerLabel(phase: ThrowPhase, hasTarget: Boolean): String = when {
+fun hammerLabel(phase: ThrowPhase, hasTarget: Boolean, hasSelection: Boolean): String = when {
     !hasTarget -> "Pair a device first"
-    phase == ThrowPhase.Armed -> "Flick!"
+    phase == ThrowPhase.Armed -> Messages.ARMED
     phase == ThrowPhase.Throwing -> "Throwing…"
-    else -> "Hold & flick to throw"
+    !hasSelection -> Messages.NOTHING_CHOSEN
+    else -> Messages.HOLD_TO_SEND
+}
+
+/** How far up the finger moves to throw. */
+private val SwipeUp = 64.dp
+
+/**
+ * One hold of the hammer, from the press at [startY]: follows the finger wherever it goes (off the disc too) until it
+ * lifts, and calls [onSwipe] once when it has moved up by [upPx].
+ */
+class HammerHold(private val startY: Float, private val upPx: Float, private val onSwipe: () -> Unit) {
+    private var swiped = false
+
+    /** The finger is at [y], still [pressed] or lifted; returns whether the hold goes on. */
+    fun onPointer(y: Float, pressed: Boolean): Boolean {
+        if (!swiped && startY - y >= upPx) { // counts on the lifting event too: a fast swipe may have few others
+            swiped = true
+            onSwipe()
+        }
+        return pressed
+    }
 }
 
 /**
- * Press and hold to arm, flick the phone to throw. [sensor] counts flicks only while held; the view model decides
+ * Press and hold to arm, then swipe up or flick the phone to throw. [sensor] counts flicks only while held; the view model decides
  * whether a press arms (needs a target and a selection). [onCentre] reports the circle's centre in window coordinates.
  */
 @Composable
 fun HammerButton(
-    vm: ThrowViewModel, sensor: FlickSensor, phase: ThrowPhase, hasTarget: Boolean, flight: HammerFlight,
-    modifier: Modifier = Modifier, onCentre: (Offset) -> Unit = {},
+    vm: ThrowViewModel, sensor: FlickSensor, phase: ThrowPhase, hasTarget: Boolean, hasSelection: Boolean, flight: HammerFlight,
+    modifier: Modifier = Modifier, compact: Boolean = false, onCentre: (Offset) -> Unit = {},
 ) {
     val view = LocalView.current
     val enabled = hasTarget
@@ -78,7 +99,7 @@ fun HammerButton(
         .pointerInput(enabled) {
             if (!enabled) return@pointerInput
             awaitEachGesture {
-                awaitFirstDown()
+                val down = awaitFirstDown()
                 currentVm.onHoldStart()
                 val armed = currentVm.state.value.phase == ThrowPhase.Armed
                 if (armed) {
@@ -86,7 +107,20 @@ fun HammerButton(
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
                 try {
-                    waitForUpOrCancellation()
+                    val hold = HammerHold(down.position.y, SwipeUp.toPx()) {
+                        if (currentVm.state.value.phase == ThrowPhase.Armed) {
+                            currentVm.onFlick()
+                            currentSensor.stop()
+                            confirmHaptic(view)
+                        }
+                    }
+                    down.consume()
+                    while (true) {
+                        val finger = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        val held = hold.onPointer(finger.position.y, finger.pressed)
+                        finger.consume() // the hold is the hammer's: nothing around it scrolls
+                        if (!held) break
+                    }
                 } finally { // also runs when this coroutine is cancelled mid-hold (e.g. `enabled` flips)
                     if (armed) {
                         currentSensor.stop()
@@ -95,27 +129,27 @@ fun HammerButton(
                 }
             }
         }
-    HammerDisc(hammerLabel(phase, hasTarget), enabled, armed = phase == ThrowPhase.Armed, restAlpha = flight.restAlpha.value, modifier, gesture)
+    HammerDisc(hammerLabel(phase, hasTarget, hasSelection), enabled, armed = phase == ThrowPhase.Armed, restAlpha = flight.restAlpha.value, modifier, gesture, compact)
 }
 
-/** The look of the hammer button: a 176 dp disc with an accent border and a glow ring, and its label below. */
+/** The look of the hammer button: a 176 dp disc ([compact]: 112 dp) with an accent border and a glow ring, and its label below. */
 @Composable
-fun HammerDisc(label: String, enabled: Boolean, armed: Boolean, restAlpha: Float, modifier: Modifier = Modifier, disc: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+fun HammerDisc(label: String, enabled: Boolean, armed: Boolean, restAlpha: Float, modifier: Modifier = Modifier, disc: Modifier = Modifier, compact: Boolean = false) {
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp)) {
         Box(
-            Modifier.size(196.dp).background(if (armed) Forge.AccentGlow.copy(alpha = 0.3f) else Forge.AccentGlow, CircleShape),
+            Modifier.size(if (compact) 126.dp else 196.dp).background(if (armed) Forge.AccentGlow.copy(alpha = 0.3f) else Forge.AccentGlow, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 Modifier
-                    .size(176.dp)
+                    .size(if (compact) 112.dp else 176.dp)
                     .then(disc)
                     .background(Forge.Surface, CircleShape)
                     .border(3.dp, if (!enabled) Forge.Border else if (armed) Forge.AccentPressed else Forge.Accent, CircleShape)
                     .semantics { contentDescription = label },
                 contentAlignment = Alignment.Center,
             ) {
-                HammerImage(Modifier.size(120.dp).alpha(restAlpha))
+                HammerImage(Modifier.size(if (compact) 76.dp else 120.dp).alpha(restAlpha))
             }
         }
         Text(label, style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.5.sp), textAlign = TextAlign.Center)

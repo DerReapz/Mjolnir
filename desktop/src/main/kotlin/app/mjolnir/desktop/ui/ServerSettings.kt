@@ -77,6 +77,8 @@ class ServerSettingsUi(
     val nicknameOf: (Peer) -> String,
     /** A refused action's copy ([Messages.serverError]), shown at the top of the dialog where the person acted. */
     val notice: String? = null,
+    /** The whole link of an invite code, to show and copy. */
+    val linkOf: (String) -> String = { it },
 )
 
 class ServerSettingsActions(
@@ -308,6 +310,15 @@ private fun RolesTab(ui: ServerSettingsUi, actions: ServerSettingsActions, open:
     }
 }
 
+/** Copies [text]; reads *Copied* for two seconds after a click. */
+@Composable
+private fun CopyButton(text: String, onCopy: (String) -> Unit) {
+    var clicks by remember(text) { mutableStateOf(0) }
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(clicks) { if (clicks > 0) { copied = true; kotlinx.coroutines.delay(2000); copied = false } }
+    ForgeTextButton(if (copied) Messages.COPIED else Messages.COPY, onClick = { onCopy(text); clicks++ })
+}
+
 @Composable
 private fun InvitesTab(ui: ServerSettingsUi, actions: ServerSettingsActions) {
     LaunchedEffect(ui.space.id) { actions.onLoadInvites() }
@@ -325,8 +336,8 @@ private fun InvitesTab(ui: ServerSettingsUi, actions: ServerSettingsActions) {
         }
         ui.createdLink?.let { link ->
             Row(Modifier.fillMaxWidth().forgeRow().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(link, Modifier.weight(1f), style = small(13, Forge.accent), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                ForgeTextButton(Messages.COPY_LINK, onClick = { actions.onCopy(link) })
+                Text(link, Modifier.weight(1f), style = small(13, Forge.accent)) // whole: wraps, never cut
+                CopyButton(link, actions.onCopy)
             }
         }
     }
@@ -334,13 +345,15 @@ private fun InvitesTab(ui: ServerSettingsUi, actions: ServerSettingsActions) {
     if (ui.invites.isEmpty()) Text(Messages.NO_INVITES, style = small(13, Forge.muted))
     for (invite in ui.invites) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val link = ui.linkOf(invite.code)
             Column(Modifier.weight(1f)) {
-                Text(invite.code, style = small(14, family = ForgeFonts.inter600))
+                Text(link, style = small(13, family = ForgeFonts.inter600))
                 Text(
                     "${Messages.inviteBy(ui.nicknameOf(invite.createdBy))} · ${Messages.inviteUses(invite.uses, invite.maxUses)} · ${Messages.inviteTimeLeft(ui.nowMs, invite.expiresAtMs)}",
                     style = small(12, Forge.muted), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
+            CopyButton(link, actions.onCopy)
             if (Permissions.canRevoke(ui.space, ui.selfId, invite)) ForgeTextButton(Messages.REVOKE, muted = true, onClick = { actions.onRevokeInvite(invite) })
         }
     }

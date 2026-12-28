@@ -186,11 +186,14 @@ class ServerSettingsViewModel(
         viewModelScope.launch {
             act { space ->
                 val invite = api.createInvite(space.id, expiresInMinutes, maxUses)
-                core.update { it.copy(createdLink = api.inviteLink(invite.code) ?: invite.code) }
+                core.update { it.copy(createdLink = linkOf(invite)) }
                 loadInvites(space)
             }
         }
     }
+
+    /** The whole link of [invite], to show and copy; the bare code when there is no relay address. */
+    fun linkOf(invite: Invite): String = api.inviteLink(invite.code) ?: invite.code
 
     fun revokeInvite(invite: Invite) { viewModelScope.launch { act { api.revokeInvite(invite.code); loadInvites(it) } } }
 

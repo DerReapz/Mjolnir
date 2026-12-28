@@ -261,6 +261,7 @@ class ServerSettingsViewModelTest {
         val invite = vm.state.value.invites.single()
         assertEquals(5, invite.maxUses)
         assertEquals(api.inviteLink(invite.code), vm.state.value.createdLink)
+        assertEquals(api.inviteLink(invite.code), vm.linkOf(invite)) // each row shows and copies the whole link
         vm.revokeInvite(invite); advanceUntilIdle()
         assertTrue(vm.state.value.invites.isEmpty())
 

@@ -20,6 +20,7 @@ import app.mjolnir.client.DestinationKey
 import app.mjolnir.protocol.Tab
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -75,6 +76,57 @@ class ThrowViewModelTest {
     private fun newVm() = ThrowViewModel(api, trayStore, configStore, outbox, nicknames, { scheduled += it }, main.dispatcher)
 
     private fun throwNow() { vm.onHoldStart(); vm.onFlick() }
+
+    @Test fun sendButtonQueuesTheImageOnceWithoutAFlick() = runTest {
+        vm.addShared(listOf(f)); vm.refreshTargets(); advanceUntilIdle()
+        vm.sendNow(); vm.sendNow(); advanceUntilIdle()
+        val queued = outbox.pending().single()
+        assertEquals("pc1", queued.to)
+        assertEquals(listOf(queued.id), scheduled)
+        assertEquals(ThrowPhase.Idle, vm.state.value.phase)
+    }
+
+    @Test fun sendButtonNeedsATargetAndASelection() = runTest {
+        vm.addShared(listOf(f)); advanceUntilIdle()
+        vm.sendNow(); advanceUntilIdle() // no target yet
+        vm.refreshTargets(); advanceUntilIdle(); vm.toggle(f.id)
+        vm.sendNow(); advanceUntilIdle() // nothing selected
+        assertTrue(outbox.pending().isEmpty())
+        assertEquals(ThrowPhase.Idle, vm.state.value.phase)
+    }
+
+    @Test fun lettingGoWithoutAThrowSaysSo() = runTest {
+        vm.addShared(listOf(f)); vm.refreshTargets(); advanceUntilIdle()
+        vm.onHoldStart(); vm.onHoldEnd(); advanceUntilIdle()
+        assertEquals("Not sent. Swipe up or tap Send.", vm.state.value.notice)
+        assertTrue(outbox.pending().isEmpty())
+        vm.clearNotice(); throwNow(); vm.onHoldEnd() // let go after the throw: no hint
+        assertEquals(null, vm.state.value.notice)
+        advanceUntilIdle()
+        assertEquals(1, outbox.pending().size)
+    }
+
+    @Test fun swipeUpThrowsOnceEvenOffTheDiscAndWithAFlick() = runTest {
+        vm.addShared(listOf(f)); vm.refreshTargets(); advanceUntilIdle()
+        vm.onHoldStart()
+        val hold = HammerHold(startY = 100f, upPx = 64f) { vm.onFlick() }
+        assertTrue(hold.onPointer(400f, pressed = true)) // slid down, off the disc: still armed
+        assertEquals(ThrowPhase.Armed, vm.state.value.phase)
+        assertTrue(hold.onPointer(40f, pressed = true)) // 60 px up: not yet
+        assertEquals(ThrowPhase.Armed, vm.state.value.phase)
+        assertTrue(hold.onPointer(30f, pressed = true))
+        assertEquals(ThrowPhase.Throwing, vm.state.value.phase)
+        vm.onFlick(); hold.onPointer(-200f, pressed = true); advanceUntilIdle() // the phone jerks too
+        assertFalse(hold.onPointer(-200f, pressed = false)); vm.onHoldEnd(); advanceUntilIdle()
+        assertEquals(1, outbox.pending().size)
+    }
+
+    @Test fun hammerLabelSaysWhatToDo() {
+        assertEquals("Pair a device first", hammerLabel(ThrowPhase.Idle, hasTarget = false, hasSelection = true))
+        assertEquals("Choose something to send", hammerLabel(ThrowPhase.Idle, hasTarget = true, hasSelection = false))
+        assertEquals("Hold and swipe up, or tap Send", hammerLabel(ThrowPhase.Idle, hasTarget = true, hasSelection = true))
+        assertEquals("Swipe up or flick!", hammerLabel(ThrowPhase.Armed, hasTarget = true, hasSelection = true))
+    }
 
     @Test fun targetsKeepRealNamesAndShowNicknames() = runTest {
         nicknames.set("pc1", "Work PC")

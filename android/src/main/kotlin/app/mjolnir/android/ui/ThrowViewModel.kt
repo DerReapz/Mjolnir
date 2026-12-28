@@ -294,12 +294,22 @@ class ThrowViewModel(
         _state.update { if (it.canThrow) it.copy(phase = ThrowPhase.Armed) else it }
     }
 
+    /** The hammer was let go: a hold that never became a throw says so, rather than doing nothing. */
     fun onHoldEnd() {
-        _state.update { if (it.phase == ThrowPhase.Armed) it.copy(phase = ThrowPhase.Idle) else it }
+        _state.update { if (it.phase == ThrowPhase.Armed) it.copy(phase = ThrowPhase.Idle, notice = Messages.LET_GO) else it }
     }
 
+    /** The armed hammer was thrown, by a swipe up or a flick of the phone. */
     fun onFlick() {
-        if (_state.value.phase != ThrowPhase.Armed) return
+        if (_state.value.phase == ThrowPhase.Armed) startThrow()
+    }
+
+    /** The Send button: throws the selection without the hammer. */
+    fun sendNow() {
+        if (_state.value.canThrow) startThrow()
+    }
+
+    private fun startThrow() {
         _state.update { it.copy(phase = ThrowPhase.Throwing) }
         viewModelScope.launch {
             try {
