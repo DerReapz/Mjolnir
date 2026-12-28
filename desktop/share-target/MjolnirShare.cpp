@@ -21,7 +21,7 @@ using namespace winrt::Windows::ApplicationModel::DataTransfer;
 static constexpr size_t MAX_COMMAND = 32000;
 
 /** Quotes [arg] so that CommandLineToArgvW gives it back unchanged. */
-static std::wstring quoted(std::wstring_view arg) {
+static std::wstring quoteArg(std::wstring_view arg) {
     std::wstring out = L"\"";
     size_t slashes = 0;
     for (wchar_t c : arg) {
@@ -55,9 +55,9 @@ static std::vector<std::wstring> sharedItems(DataPackageView const& data) {
 }
 
 static bool startMjolnir(std::vector<std::wstring> const& items) {
-    std::wstring exe = mjolnirExe(), command = quoted(exe);
+    std::wstring exe = mjolnirExe(), command = quoteArg(exe);
     for (auto const& item : items) {
-        std::wstring next = L" " + quoted(item);
+        std::wstring next = L" " + quoteArg(item);
         if (command.size() + next.size() <= MAX_COMMAND) command += next;
     }
     AllowSetForegroundWindow(ASFW_ANY);
