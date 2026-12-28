@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        os: [windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -30,25 +30,31 @@ jobs:
           Invoke-Cl (Resolve-Path test/ShareProbe.cpp) "$env:RUNNER_TEMP\ShareProbe.exe"
           dir $share
           function Reg { powershell -NoProfile -NonInteractive -Command "`$ErrorActionPreference='Stop'; Add-AppxPackage -Path '$share\Mjolnir.msix' -ExternalLocation '$app'; Get-AppxPackage Mjolnir.Share | Format-List Name,Version,Status,SignatureKind,InstallLocation"; $LASTEXITCODE }
-          foreach ($store in 'none','CurrentUser','LocalMachine') {
-            "=== trust: $store"
-            if ($store -ne 'none') { Import-Certificate "$share\Mjolnir.cer" -CertStoreLocation "Cert:\$store\TrustedPeople" | Out-Null }
-            $r = Reg; $r
-            if ($r[-1] -eq 0) { "REGISTERED WITH: $store"; break }
+          function Shot($n) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = [Drawing.Bitmap]::new($b.Width,$b.Height); [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0,0,0,0,$bmp.Size); $bmp.Save("$env:RUNNER_TEMP\shot-$n.png")
           }
-          "=== share targets"
-          Get-ChildItem 'HKCU:\Software\Classes\Extensions\ContractId\Windows.ShareTarget\PackageId' -ErrorAction Continue | ForEach-Object Name
-          "=== probe"
-          cd $env:RUNNER_TEMP
-          $pr = Start-Process .\ShareProbe.exe -PassThru; Start-Sleep 5
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = [Drawing.Bitmap]::new($b.Width,$b.Height); [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0,0,0,0,$bmp.Size); $bmp.Save("$env:RUNNER_TEMP\shot.png")
-          $pr.WaitForExit(60000); "probe exit $($pr.ExitCode)"
-          Get-Content probe*.log
-          "=== args"; Get-Content "$app\Mjolnir.exe.args.txt" -ErrorAction Continue
+          function Probe($n) {
+            "=== probe $n"; Push-Location $env:RUNNER_TEMP; Remove-Item probe*.log -ErrorAction Ignore
+            $pr = Start-Process .\ShareProbe.exe -PassThru; Start-Sleep 6; Shot "$n-6s"; Start-Sleep 9; Shot "$n-15s"
+            $null = $pr.WaitForExit(30000); "exit $($pr.ExitCode)"; Get-Content probe*.log -ErrorAction Ignore; Pop-Location
+          }
+          "EnableLUA $((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA)"
+          whoami /groups | Select-String 'Label|S-1-5-32-544'
+          Probe control
+          Import-Certificate "$share\Mjolnir.cer" -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
+          Reg
+          "=== where"
+          reg query HKCU\Software\Classes /s /f Mjolnir.Share /k 2>&1 | Select-Object -First 15
+          reg query HKLM\SOFTWARE\Classes\Extensions /s /f Mjolnir.Share /k 2>&1 | Select-Object -First 10
+          Probe mjolnir
+          "=== args"; Get-Content "$app\Mjolnir.exe.args.txt" -ErrorAction Ignore
+          "=== events"
+          Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TWinUI/Operational';StartTime=(Get-Date).AddMinutes(-4)} -MaxEvents 15 -ErrorAction Ignore | ForEach-Object { "$($_.Id) $($_.LevelDisplayName) $($_.Message)" }
+          Get-WinEvent -FilterHashtable @{LogName='Application';Level=1,2;StartTime=(Get-Date).AddMinutes(-4)} -MaxEvents 8 -ErrorAction Ignore | ForEach-Object { "$($_.ProviderName) $($_.Message)" }
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: shot-${{ matrix.os }}
-          path: ${{ runner.temp }}/shot.png
+          path: ${{ runner.temp }}/shot-*.png
